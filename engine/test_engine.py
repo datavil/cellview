@@ -487,6 +487,45 @@ class TestEngine(unittest.TestCase):
         other = self.engine.ask("passing", data="code", params={**finer, "n_neighbors": 20})
         self.assertIn("n_neighbors=20", other["code"])
 
+    def test_a_zarr_folder_is_the_same_as_its_file(self):
+        import anndata
+        import numpy as np
+        import scipy.sparse as sparse
+
+        data = anndata.read_h5ad(SAMPLE)[:400].copy()
+        data.obsm["X_umap"] = np.random.default_rng(0).normal(size=(400, 2))
+        data.obs["half"] = np.repeat(["one", "two"], 200)
+        # Stored gene by gene, as some are.
+        data.X = sparse.csc_matrix(data.X)
+        data.layers["spliced"] = data.X.copy()
+        folder, file = (Path(self.folder.name) / f"same.{e}" for e in ("zarr", "h5ad"))
+        data.write_zarr(folder)
+        data.write_h5ad(file)
+        a = self.engine.ask("open", data="z", path=str(folder))
+        b = self.engine.ask("open", data="h", path=str(file))
+        self.assertEqual(a["format"], "Zarr")
+        for key in ("cells", "genes", "columns", "embeddings", "layer", "has_counts"):
+            self.assertEqual(a[key], b[key], key)
+        by = {"by": "half", "group": "half"}
+        for view in ("embedding", "dotplot", "quality"):
+            self.assertEqual(self.engine.ask("plot", data="z", spec=spec(view, **by))["png"],
+                             self.engine.ask("plot", data="h", spec=spec(view, **by))["png"], view)
+        script = Path(self.folder.name) / "from_zarr.py"
+        self.engine.ask("save_script", data="z", spec=spec("embedding", **by), path=str(script))
+        self.assertIn("read_zarr", script.read_text("utf-8"))
+        ran = subprocess.run([sys.executable, script.name], cwd=script.parent,
+                             capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
+        # What was read is not shown for a folder that was changed inside.
+        data[:300].copy().write_zarr(folder)
+        self.assertEqual(self.engine.ask("open", data="z", path=str(folder))["cells"], 300)
+        # A folder of something else says so.
+        other = Path(self.folder.name) / "other"
+        other.mkdir()
+        self.assertIn("not a folder cellview can read", self.engine.wait(
+            self.engine.post("open", data="o", path=str(other)))["error"])
+
     def test_an_analysis_of_log_values_comes_back(self):
         import anndata
         import numpy as np

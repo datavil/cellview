@@ -129,7 +129,13 @@ def fingerprint(path: Path) -> str:
     # A store is a folder, whose own time says little; its schema is rewritten with it.
     inner = path / "schema.json" if (path / "schema.json").is_file() else path
     stat = inner.stat()
-    text = f"{path.resolve()}|{stat.st_mtime_ns}|{stat.st_size}"
+    changed, size = stat.st_mtime_ns, stat.st_size
+    if is_zarr(path):
+        # A part of it can be written anew without the folder itself showing it.
+        parts = [p.stat() for p in path.rglob("*")]
+        changed = max([changed, *(p.st_mtime_ns for p in parts)])
+        size = sum(p.st_size for p in parts)
+    text = f"{path.resolve()}|{changed}|{size}"
     return hashlib.sha256(text.encode()).hexdigest()[:20]
 
 
@@ -141,6 +147,10 @@ def tidy() -> None:
         used = folder / "used"
         if used.is_file() and used.stat().st_mtime < limit:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def is_zarr(path: Path) -> bool:
+    return any((path / name).is_file() for name in (".zgroup", "zarr.json"))
 
 
 def is_matrix_folder(path: Path) -> bool:
@@ -239,6 +249,12 @@ class Dataset:
         if suffix == ".h5ad" or (path.is_dir() and not is_matrix_folder(path)):
             self.format = "Zarr" if path.is_dir() else "H5AD"
             self.scan_arguments = {"on_duplicate_ids": "suffix"}
+            if path.is_dir():
+                # Cytoplex 0.3 reads no AnnData from a folder.
+                report("Converting the folder")
+                return self._with_symbols(self._rewrite(Problem(
+                    f"{path.name} is not a folder cellview can read. It opens .cpx, a .zarr "
+                    "saved by anndata, and the matrix folders of 10x.")))
             try:
                 atlas = cp.scan(path, **self.scan_arguments)
             except StoreInputError:
@@ -246,8 +262,6 @@ class Dataset:
                 self.scan_arguments["layer"] = "X"
                 atlas = cp.scan(path, **self.scan_arguments)
             except InputFileError as error:
-                if path.is_dir():
-                    raise
                 # Written by an old anndata, or stored gene by gene.
                 report("Converting the file")
                 atlas = self._rewrite(error)
@@ -270,13 +284,15 @@ class Dataset:
         import anndata
         import cytoplex as cp
         import scipy.sparse as sparse
+        from cytoplex.errors import StoreInputError
 
         copy = self.home / "source.h5ad"
         if not copy.is_file():
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    data = anndata.read_h5ad(self.path)
+                    read = anndata.read_zarr if self.path.is_dir() else anndata.read_h5ad
+                    data = read(self.path)
             except Exception:
                 raise error from None
             if sparse.issparse(data.X):
@@ -289,7 +305,11 @@ class Dataset:
             data.write_h5ad(part)
             os.replace(part, copy)
         self.source = copy
-        return cp.scan(copy, **self.scan_arguments)
+        try:
+            return cp.scan(copy, **self.scan_arguments)
+        except StoreInputError:
+            self.scan_arguments["layer"] = "X"
+            return cp.scan(copy, **self.scan_arguments)
 
     def _with_symbols(self, atlas):
         """Read gene symbols from the column that holds them, where the IDs are Ensembl's."""
@@ -314,7 +334,7 @@ class Dataset:
             return
         # Cytoplex calls X "counts" unless told otherwise.
         kind = self.kinds.get("counts")
-        if kind not in (None, "counts") and self.format == "H5AD":
+        if kind not in (None, "counts"):
             import h5py
 
             with h5py.File(self.source, "r") as file:
@@ -323,19 +343,18 @@ class Dataset:
                 self.scan_arguments["layer"] = "X"
                 self.raw = cp.scan(self.source, **self.scan_arguments)
                 self.kinds = {("X" if n == "counts" else n): k for n, k in self.kinds.items()}
-        if self.format == "H5AD":
-            have = {e["name"] for e in self.raw.schema()["embeddings"]}
-            # Velocities last: the analysis starts from what there is without them.
-            found = sorted(read_embeddings(self.source), key=lambda e: e[0].lower() in VELOCITIES)
-            for name, values in found:
-                if name.lower() in VELOCITIES and self.start is None:
-                    self.start = self.raw
-                if name in have:
-                    continue
-                try:
-                    self.raw = self.raw.with_embedding(name, values)
-                except Exception as error:
-                    self.notes.append(f"The embedding {name} was left out: {explain(error)}")
+        have = {e["name"] for e in self.raw.schema()["embeddings"]}
+        # Velocities last: the analysis starts from what there is without them.
+        found = sorted(read_embeddings(self.source), key=lambda e: e[0].lower() in VELOCITIES)
+        for name, values in found:
+            if name.lower() in VELOCITIES and self.start is None:
+                self.start = self.raw
+            if name in have:
+                continue
+            try:
+                self.raw = self.raw.with_embedding(name, values)
+            except Exception as error:
+                self.notes.append(f"The embedding {name} was left out: {explain(error)}")
 
     def _first(self, kind: str, prefer=()) -> str | None:
         names = [name for name, k in self.kinds.items() if k == kind]
@@ -1387,11 +1406,16 @@ class Dataset:
         else:
             if self.source != self.path:
                 copy = quoted(self.path.stem + "-rewritten.h5ad")
+                folder = self.format == "Zarr"
                 out += [
-                    "# Written by an older anndata, so it is saved again first.",
+                    "# Cytoplex 0.3 reads no AnnData folder, so it is saved as a file first."
+                    if folder else "# Written by an older anndata, so it is saved again first.",
                     "import anndata",
-                    f"data = anndata.read_h5ad({source})",
-                    "data.X = data.X.tocsr()",
+                    "from scipy.sparse import csr_matrix",
+                    f"data = anndata.read_{'zarr' if folder else 'h5ad'}({source})",
+                    "data.X = csr_matrix(data.X)",
+                    "for name in list(data.layers):",
+                    "    data.layers[name] = csr_matrix(data.layers[name])",
                     f"data.write_h5ad({copy})",
                 ]
                 source = copy
@@ -1413,7 +1437,7 @@ class Dataset:
                     "})",
                     'atlas = atlas.join_cells(names, on="cell_id")',
                 ]
-        if self.format == "H5AD" and self.params is None:
+        if self.format in ("H5AD", "Zarr") and self.params is None:
             for e in self.schema["embeddings"]:
                 if e["axis"] == "cells":
                     out.append(f"# The stored embedding {e['name']} is attached with with_embedding().")
