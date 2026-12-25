@@ -228,6 +228,21 @@ class TestEngine(unittest.TestCase):
         self.engine.ask("analyse", data="v", params={})
         out = self.engine.ask("plot", data="v", spec=streams)
         self.assertIn("its own map", self.troubles(out)["layers"])
+        # Nor are they saved with it, where they would be taken for its own.
+        for name in ("after.h5ad", "after.cpx"):
+            to = str(Path(self.folder.name) / name)
+            self.engine.ask("save_data", data="v", path=to)
+            saved = self.engine.ask("open", data=name, path=to)["embeddings"]
+            self.assertEqual(sorted(saved), ["X_pca", "X_umap"])
+        # They come back with the file as it was, and are saved with that.
+        self.assertIn("velocity_umap", self.engine.ask("forget", data="v")["embeddings"])
+        to = str(Path(self.folder.name) / "before.cpx")
+        self.engine.ask("save_data", data="v", path=to)
+        self.assertIn("velocity_umap", self.engine.ask("open", data="b", path=to)["embeddings"])
+        # A .cpx cannot be read without them, so once analysed it is not saved.
+        self.engine.ask("analyse", data="b", params={})
+        refused = self.engine.wait(self.engine.post("save_data", data="b", path=to + "2.cpx"))
+        self.assertIn("before the analysis", refused["error"])
 
     def test_whatever_can_be_changed_of_a_plot_changes_it(self):
         self.change_everything(VIEWS[::3], {"values", "title", "theme"})

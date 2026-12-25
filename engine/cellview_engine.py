@@ -52,6 +52,8 @@ CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / ".cellview" / 
 # A cached file nobody has opened for this long is dropped at the start.
 KEEP_DAYS = 60
 
+# Where cells of the maps the analysis makes anew were heading in the file's own ones.
+VELOCITIES = {"velocity_umap": "X_umap", "velocity_pca": "X_pca"}
 METRICS = ("n_genes_by_counts", "total_counts", "pct_counts_mt")
 SYMBOLS = ("feature_name", "gene_symbols", "gene_symbol", "gene_names", "gene_name", "SYMBOL")
 # The column cluster names given in the window are kept in.
@@ -214,6 +216,8 @@ class Dataset:
         self.kinds = {}
         for layer in self.raw.schema()["layers"]:
             self.kinds[layer["name"]] = layer_kind(self.raw, layer["name"])
+        # What the analysis starts from, where that is not all of the file.
+        self.start = None
         self._name_layers()
         self.counts = self._first("counts", prefer=("counts", "raw_counts"))
         self.atlas = self.raw
@@ -321,7 +325,11 @@ class Dataset:
                 self.kinds = {("X" if n == "counts" else n): k for n, k in self.kinds.items()}
         if self.format == "H5AD":
             have = {e["name"] for e in self.raw.schema()["embeddings"]}
-            for name, values in read_embeddings(self.source):
+            # Velocities last: the analysis starts from what there is without them.
+            found = sorted(read_embeddings(self.source), key=lambda e: e[0].lower() in VELOCITIES)
+            for name, values in found:
+                if name.lower() in VELOCITIES and self.start is None:
+                    self.start = self.raw
                 if name in have:
                     continue
                 try:
@@ -633,7 +641,7 @@ class Dataset:
                 "and this file has neither."
             )
         code = self.steps(p)
-        return self._planned(code, self.raw), p, code
+        return self._planned(code, self.start or self.raw), p, code
 
     def _start_layer(self) -> str | None:
         return self._first("log", ("log1p", "lognorm", "X"))
@@ -1109,11 +1117,10 @@ class Dataset:
     def _refuse_old_velocities(self, spec: dict) -> None:
         """Velocities point where the cells of the file's own embedding go. The analysis puts
         the cells elsewhere under the same name, and streams there would be wrong."""
-        name = str(spec.get("embedding"))
         layers = (spec.get("tune") or {}).get("layers", "")
-        if (self.params is not None and name in ("X_umap", "X_pca")
+        if (self.params is not None
                 and re.search(r"\b(stream|geom_streamline|stat_streamline)\s*\(", layers)
-                and any(e["name"].lower() == f"velocity_{name[2:]}"
+                and any(VELOCITIES.get(e["name"].lower()) == spec.get("embedding")
                         for e in self.raw.schema()["embeddings"])):
             raise Problem("The velocities in the file go with its own map of the cells, not with "
                           "the one made here. Press Back to the file to draw them.")
@@ -1333,6 +1340,12 @@ class Dataset:
 
         if target.resolve() == self.path.resolve():
             raise Problem("That is the file being read. Choose another name.")
+        if self.params is not None and any(
+                e["name"].lower() in VELOCITIES for e in self.shown.schema()["embeddings"]):
+            # Of a .cpx, or analysed by a cellview that kept them.
+            raise Problem("The velocities in these data go with the map from before the analysis, and "
+                          "would be saved with the new one. Open the .h5ad they come from, run the "
+                          "analysis there, and save that.")
         if target.suffix.lower() == ".h5ad":
             self.shown.sink_h5ad(target, overwrite=True)
         else:
