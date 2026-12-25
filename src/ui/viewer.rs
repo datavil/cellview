@@ -3797,7 +3797,9 @@ impl Viewer {
                         div()
                             .flex()
                             .items_baseline()
-                            .gap(px(8.))
+                            // The values make a column of their own, at the right.
+                            .justify_between()
+                            .gap(px(16.))
                             .child(
                                 div()
                                     .text_size(px(10.))
