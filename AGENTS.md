@@ -31,6 +31,8 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
   and nowhere else: the window draws whatever the engine lists for the plot shown, and
   sends back `tune`. A new option is a line in `options`, and either a name in `ARGUMENTS`
   or a `Call` in `additions`, which makes it in the plot and in the script alike. List
+  none that would do nothing: a test changes each and compares the pictures. What belongs
+  to a layer goes in `layer_details`: it is listed `under` its switch while that is on.
 - The picture of a whole plot is at most `LARGEST` pixels; beyond that `look_closer` draws
   the part in sight from the op `shapes`. `assets/fonts/LiberationSans` are ggrust's fonts, so
   its text is the same: update them with ggrust.

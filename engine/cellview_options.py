@@ -11,6 +11,8 @@ a script says what the window did.
 
 from __future__ import annotations
 
+import re
+
 ACCENT, INK = "#e4572e", "#1f1f1f"
 
 # The axes that are numbers. Of an embedding they mean nothing, and are left alone.
@@ -30,6 +32,12 @@ THEMES = (("bw", "Framed"), ("classic", "Classic"), ("minimal", "Minimal"), ("li
           ("gray", "Grey"), ("linedraw", "Line drawing"))
 TRANSFORMS = (("sqrt", "Square root"), ("log1p", "Log of 1 + x"), ("log10", "Log 10"),
               ("log2", "Log 2"), ("reverse", "Reversed"))
+LINES = (("solid", "Solid"), ("dashed", "Dashed"), ("dotted", "Dotted"), ("dotdash", "Dot and dash"),
+         ("longdash", "Long dashes"))
+SHAPES = ((21, "Circle"), (22, "Square"), (23, "Diamond"), (24, "Triangle"), (4, "Cross"))
+# The colours at hand for a layer. Any other is typed.
+COLORS = ("#1f1f1f", "#6b6b6b", "#bfbfbf", "#ffffff", "#e4572e", "#c61c71", "#8e44ad", "#2f6fe8",
+          "#17a2b8", "#00b3a1", "#42a85f", "#ffbd00")
 
 
 # --------------------------------------------------------------------------------------
@@ -62,6 +70,105 @@ def choice(key, label, choices, default=None, unset="As drawn"):
     if all(c["value"] != default for c in choices):
         choices.insert(0, {"value": default, "name": unset})
     return {"key": key, "label": label, "kind": "choice", "default": default, "choices": choices}
+
+
+def color(key, label, default):
+    """A colour, as #rrggbb. Without a default the plot has one of its own."""
+    return {"key": key, "label": label, "kind": "color", "default": default,
+            "choices": [{"value": c, "name": c} for c in COLORS]}
+
+
+def under(parent: str, *items) -> list[dict]:
+    """Options of a layer, which are there while the layer is."""
+    return [{**item, "under": parent} for item in items]
+
+
+def stroke(key, ink, size, line=None) -> list[dict]:
+    """What a line of a layer can have: its colour, how thick it is and how it is drawn."""
+    return [color(f"{key}_color", "Colour", ink), number(f"{key}_size", "Thickness", size, 0.1, 6.0, 0.1),
+            *([choice(f"{key}_linetype", "Line", LINES, line)] if line else [])]
+
+
+def layer_details(view: str, facts: dict) -> list[dict]:
+    """What can be changed of the layers that are added to a plot, each under its own."""
+    ink = ACCENT if view == "scatter" else INK
+    bars = {"tracks": ("#bfbfbf", 0.4)}.get(view, ("#ffffff", 0.6))
+    points = [
+        number("point_size", "Size", 0.5, 0.1, 6.0, 0.1),
+        number("point_alpha", "Opacity", 0.7, 0.05, 1.0, 0.05),
+        color("point_color", "Colour", INK),
+    ]
+    out = [
+        *under("outline",
+               number("outline_size", "Thickness", 0.3, 0.05, 2.0, 0.05),
+               color("outline_color", "Colour", "#000000")),
+        *under("contours", *stroke("contours", ink, 0.4, "solid"),
+               number("contours_alpha", "Opacity", 1.0, 0.05, 1.0, 0.05),
+               number("contours_bins", "Levels", None, 2, 40, 1, start=10)),
+        *under("names",
+               number("names_size", "Size", 12, 4, 40, 1),
+               color("names_color", "Colour", None)),
+        *under("points", *points),
+        *under("box",
+               number("box_width", "Width", 0.12, 0.02, 1.0, 0.02),
+               color("box_fill", "Fill", "#ffffff"), color("box_color", "Outline", None),
+               number("box_alpha", "Opacity", 1.0, 0.05, 1.0, 0.05)),
+        *under("mean",
+               choice("mean_shape", "Shape", SHAPES, 21),
+               number("mean_size", "Size", 3.0, 0.5, 12.0, 0.5),
+               *([color("mean_fill", "Fill", "#ffffff")]
+                 if (facts.get("tune") or {}).get("mean_shape") != 4 else []),
+               color("mean_color", "Outline", INK)),
+        *under("test",
+               choice("test_method", "Test", (("anova", "ANOVA"),), unset="By ranks"),
+               number("test_size", "Size", None, 1.0, 14.0, 0.5, start=4.0),
+               color("test_color", "Colour", INK)),
+        *under("trend", *stroke("trend", ACCENT, 1.0, "solid"),
+               switch("trend_band", "Confidence band", True)),
+        *under("correlation",
+               choice("correlation_method", "Method", (("pearson", "Pearson"), ("spearman", "Spearman"),
+                                                       ("kendall", "Kendall")), "pearson"),
+               number("correlation_size", "Size", None, 1.0, 14.0, 0.5, start=4.0),
+               color("correlation_color", "Colour", INK)),
+        *under("sides",
+               color("sides_fill", "Fill", None),
+               number("sides_alpha", "Opacity", None, 0.05, 1.0, 0.05, start=0.5)),
+        *under("rug",
+               choice("rug_sides", "At", (("bl", "Bottom and left"), ("b", "Bottom"), ("l", "Left"),
+                                          ("tr", "Top and right")), "bl"),
+               color("rug_color", "Colour", None),
+               number("rug_alpha", "Opacity", 0.2, 0.05, 1.0, 0.05)),
+        *under("counts",
+               number("counts_size", "Size", None, 1.0, 14.0, 0.5, start=4.0),
+               color("counts_color", "Colour", INK)),
+        *under("cutoffs", *stroke("cutoffs", ACCENT, 0.7, "dashed")),
+        *under("line_x", *stroke("line_x", ACCENT, 0.7, "dashed")),
+        *under("line_y", *stroke("line_y", ACCENT, 0.7, "dashed")),
+        *under("split", number("split_ncol", "Columns", None, 1, 12, 1, start=2)),
+        *under("group_lines", *stroke("group_lines", *bars)),
+        *under("group_bars", number("group_bars_size", "Thickness", 6, 1, 20, 1)),
+        *under("threshold_lines", *stroke("threshold", "#3f3f3f", 0.4, "dashed")),
+        *under("top_n",
+               number("label_size", "Size", 4.0, 1.0, 12.0, 0.5),
+               color("label_color", "Colour", INK)),
+    ]
+    return out
+
+
+def is_on(option: dict, tune: dict) -> bool:
+    """Whether what an option adds to the plot is there."""
+    value = tune.get(option["key"], option["default"])
+    return value is not None and value is not False and not (option["key"] == "top_n" and value == 0)
+
+
+def with_details(layers: list[dict], details: list[dict], tune: dict) -> list[dict]:
+    """The layers, each followed by what can be changed of it while it is there."""
+    out = []
+    for option in layers:
+        out.append(option)
+        if is_on(option, tune):
+            out += [d for d in details if d["under"] == option["key"]]
+    return out
 
 
 def options(view: str, facts: dict) -> list[dict]:
@@ -98,7 +205,8 @@ def options(view: str, facts: dict) -> list[dict]:
                   switch("contours", "Density contours")],
         "blend": [size, alpha],
         "elbow": [
-            number("n_pcs", "Components", None, 2, 200, 1, start=20),
+            {**number("n_pcs", "Components", None, 2, max(facts["components"] - 1, 2), 1,
+                      start=facts["components"]), "unset": "all"},
             switch("label", "Number them"),
             choice("linetype", "Line", (("solid", "Solid"), ("dashed", "Dashed"),
                                         ("dotted", "Dotted")), "dashed"),
@@ -106,8 +214,6 @@ def options(view: str, facts: dict) -> list[dict]:
         ],
         "violin": [
             switch("points", "Points", True),
-            number("point_size", "Point size", 0.5, 0.1, 6.0, 0.1),
-            number("point_alpha", "Point opacity", 0.7, 0.05, 1.0, 0.05),
             switch("box", "Box inside"),
             switch("quantile_lines", "Quartile lines"),
             *means,
@@ -178,7 +284,6 @@ def options(view: str, facts: dict) -> list[dict]:
                                                    (1e-10, "1e-10")), 0.05),
             switch("threshold_lines", "Threshold lines", True),
             number("top_n", "Named genes", 10, 0, 60, 1),
-            number("label_size", "Name size", 4.0, 1.0, 12.0, 0.5),
             number("size", "Point size", 2.0, 0.2, 10.0, 0.2),
             number("alpha", "Opacity", 0.8, 0.05, 1.0, 0.05),
         ],
@@ -192,8 +297,6 @@ def options(view: str, facts: dict) -> list[dict]:
         ],
         "quality": [
             switch("points", "Points", True),
-            number("point_size", "Point size", 0.5, 0.1, 6.0, 0.1),
-            number("point_alpha", "Point opacity", 0.7, 0.05, 1.0, 0.05),
         ],
         "scatter": [
             size, alpha,
@@ -209,6 +312,11 @@ def options(view: str, facts: dict) -> list[dict]:
     if view in TABLES and not genes:
         layers = [number("n_genes", "Genes a group", 3, 1, 20, 1), *layers,
                   switch("key_labels", "Name the groups", True)]
+    if view == "embedding" and facts.get("labels") and facts["by"] == "groups":
+        # Turned on by the button under the plot, for every plot of cells.
+        layers.append(switch("names", "Names on cells", True))
+    if facts.get("cutoffs"):
+        layers.append(switch("cutoffs", "Cutoff lines", True))
     axes = AXES.get(view, "")
     if view not in ("quality", "highest"):
         layers = layers + [bound(f"line_{a}", f"Line at {a.upper()}", "none") for a in axes]
@@ -275,14 +383,14 @@ def options(view: str, facts: dict) -> list[dict]:
         look.append(choice("x_angle", "X text", ((0, "Level"), (45, "Slanted"), (90, "Upright")),
                            upright if known else None))
 
+    tune = facts.get("tune") or {}
+    layers = with_details(layers, layer_details(view, facts), tune)
     found = (("Layers", layers), ("Values", values), ("Scales", scales), ("Labels", labels),
              ("Theme", look))
-    tune, idle = facts.get("tune") or {}, set()
-    if tune.get("points") is False:
-        idle |= {"point_size", "point_alpha"}
-    if tune.get("top_n") == 0:
-        idle.add("label_size")
-    if tune.get("legend") == "none":
+    idle = set()
+    if tune.get("legend") == "none" or (
+        view == "embedding" and facts.get("labels") and facts["by"] == "groups"
+        and tune.get("names", True)):
         idle.add("legend_title")
     return [
         {"title": title, "options": [o for o in items if o["key"] not in idle]}
@@ -305,6 +413,9 @@ def cleaned(sections: list[dict], tune: dict | None) -> dict:
                 value = min(max(value, option["low"]), option["high"])
                 if isinstance(option["step"], int):
                     value = int(value)
+        elif kind == "color":
+            if not (isinstance(value, str) and re.fullmatch("#[0-9a-fA-F]{6}", value)):
+                continue
         elif kind == "switch" and not isinstance(value, bool):
             continue
         elif kind == "text" and not (isinstance(value, str) and value.strip()):
@@ -375,11 +486,12 @@ class Themed(Call):
 
 ARGUMENTS = {
     "size", "alpha", "outline", "adjust", "group_by", "n_pcs", "label", "linetype", "points",
-    "point_size", "point_alpha", "quantile_lines", "scale", "trim", "threshold", "notch",
+    "point_size", "point_alpha", "point_color", "quantile_lines", "scale", "trim", "threshold", "notch",
     "width", "bins", "position", "size_scale", "expression_threshold", "rectangle",
     "scale_axis", "group_bars", "group_lines", "fill_statistic", "geom", "n_genes",
     "key_labels", "logfoldchange_threshold", "pvalue_threshold", "threshold_lines", "top_n",
-    "label_size", "text_size", "rank_color", "line", "share_axis", "n",
+    "label_size", "label_color", "text_size", "group_lines_color", "group_lines_size",
+    "group_bars_size", "threshold_color", "threshold_size", "threshold_linetype", "rank_color", "line", "share_axis", "n",
 }
 
 
@@ -395,6 +507,15 @@ def arguments(view: str, tune: dict) -> dict:
         out["add_keys"] = [tune["split"]]
     if view == "embedding" and ("across" in tune or "up" in tune):
         out["xy"] = (tune.get("across", 1), tune.get("up", 2))
+    if "outline_size" in tune:
+        # The rim, and the gap between it and the cells.
+        out["outline_width"] = (tune["outline_size"], 0.05)
+    if "outline_color" in tune:
+        out["outline_color"] = (tune["outline_color"], "white")
+    if "names_size" in tune:
+        out["ondata_size"] = tune["names_size"]
+    if "names_color" in tune:
+        out["ondata_color"] = tune["names_color"]
     if view == "markers" and "ncol" in tune:
         out["ncol"] = tune["ncol"]
     return out
@@ -408,41 +529,62 @@ def additions(view: str, tune: dict, plot, colors) -> list[Call]:
     def across(**more) -> Call:
         return Call("aes", x=Column("x"), y=Column("y"), **more)
 
+    def had(**options) -> dict:
+        """Options by the key of the tune they are from; those not changed are left out."""
+        return {k: tune[key] for k, key in options.items() if key in tune}
+
     out = []
     if tune.get("box"):
-        out.append(Call("geom_boxplot", across(), width=0.12, fill="white", outlier_alpha=0))
+        out.append(Call("geom_boxplot", across(), **{
+            "width": 0.12, "fill": "white", "outlier_alpha": 0,
+            **had(width="box_width", fill="box_fill", color="box_color", alpha="box_alpha")}))
     if tune.get("mean"):
-        out.append(Call("stat_summary", across(), fun="mean", geom="point", size=3, shape=21,
-                        fill="white", color=INK))
+        out.append(Call("stat_summary", across(), **{
+            "fun": "mean", "geom": "point", "size": 3, "shape": 21, "fill": "white", "color": INK,
+            **had(size="mean_size", shape="mean_shape", fill="mean_fill", color="mean_color")}))
     if tune.get("test"):
-        out.append(Call("stat_compare_means", across(), color=INK))
+        out.append(Call("stat_compare_means", across(), **{
+            "color": INK, **had(method="test_method", size="test_size", color="test_color")}))
     if tune.get("contours"):
-        color = ACCENT if view == "scatter" else INK
-        out.append(Call("geom_density_2d", across(), color=color, size=0.4))
+        out.append(Call("geom_density_2d", across(), **{
+            "color": ACCENT if view == "scatter" else INK, "size": 0.4,
+            **had(color="contours_color", size="contours_size", linetype="contours_linetype",
+                  alpha="contours_alpha", bins="contours_bins")}))
     if tune.get("trend"):
-        out.append(Call("geom_smooth", across(), method=tune["trend"], color=ACCENT))
+        out.append(Call("geom_smooth", across(), **{
+            "method": tune["trend"], "color": ACCENT,
+            **had(color="trend_color", size="trend_size", linetype="trend_linetype",
+                  se="trend_band")}))
     if tune.get("correlation"):
-        out.append(Call("stat_cor", across(), color=INK))
+        out.append(Call("stat_cor", across(), **{
+            "color": INK, **had(method="correlation_method", size="correlation_size",
+                                color="correlation_color")}))
     if tune.get("rug"):
-        out.append(Call("geom_rug", across(), alpha=0.2))
+        out.append(Call("geom_rug", across(), **{
+            "alpha": 0.2, **had(alpha="rug_alpha", color="rug_color", sides="rug_sides")}))
     if tune.get("sides"):
-        out += [Call("geom_xsidedensity", Call("aes", x=Column("x"))),
-                Call("geom_ysidedensity", Call("aes", y=Column("y")))]
+        more = had(fill="sides_fill", alpha="sides_alpha")
+        out += [Call("geom_xsidedensity", Call("aes", x=Column("x")), **more),
+                Call("geom_ysidedensity", Call("aes", y=Column("y")), **more)]
     if tune.get("counts"):
         label = Call("after_stat", "count")
-        out.append(Call("geom_text", Call("aes", x=Column("x"), label=label), stat="count",
-                        vjust=1.3 if tune.get("y_trans") == "reverse" else -0.4,
-                        hjust=-0.2 if tune.get("flip") else 0.5, color=INK))
+        out.append(Call("geom_text", Call("aes", x=Column("x"), label=label), **{
+            "stat": "count", "vjust": 1.3 if tune.get("y_trans") == "reverse" else -0.4,
+            "hjust": -0.2 if tune.get("flip") else 0.5, "color": INK,
+            **had(size="counts_size", color="counts_color")}))
         if tune.get("flip"):
             out[-1].options["vjust"] = 0.5
     for axis, geom in (("y", "geom_hline"), ("x", "geom_vline")):
-        if f"line_{axis}" in tune:
-            at = {f"{axis}intercept": float(tune[f"line_{axis}"])}
-            out.append(Call(geom, **at, color=ACCENT, linetype="dashed", size=0.7))
+        line = f"line_{axis}"
+        if line in tune:
+            out.append(Call(geom, **{
+                f"{axis}intercept": float(tune[line]), "color": ACCENT, "linetype": "dashed",
+                "size": 0.7,
+                **had(color=f"{line}_color", linetype=f"{line}_linetype", size=f"{line}_size")}))
 
     if tune.get("split"):
         free = {"scales": "free_x"} if view in ("violin", "box") else {}
-        out.append(Call("facet_wrap", tune["split"], **free))
+        out.append(Call("facet_wrap", tune["split"], **free, **had(ncol="split_ncol")))
 
     for axis in "xy":
         scale = {"trans": tune[f"{axis}_trans"]} if f"{axis}_trans" in tune else {}
@@ -526,3 +668,11 @@ def titles(tune: dict) -> list[Call]:
     if "caption" in tune:
         out.append(Call("labs", caption=tune["caption"]))
     return out
+
+
+def cutoff_lines(tune: dict) -> dict | None:
+    """How the lines at the cutoffs are drawn, or None where they are put away."""
+    if tune.get("cutoffs") is False:
+        return None
+    return {"color": tune.get("cutoffs_color", ACCENT), "size": tune.get("cutoffs_size", 0.7),
+            "linetype": tune.get("cutoffs_linetype", "dashed")}

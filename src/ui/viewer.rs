@@ -3294,9 +3294,10 @@ impl Viewer {
                     .into_any_element()
             }
             OptKind::Choice => self.option_choices(o, &value, place, cx),
-            OptKind::Number | OptKind::Text => {
+            OptKind::Number | OptKind::Text | OptKind::Color => {
                 let wide = match (o.kind, o.step) {
-                    (OptKind::Text, _) => 112.,
+                    (OptKind::Text, _) => 170.,
+                    (OptKind::Color, _) => 62.,
                     (_, Some(_)) => 44.,
                     _ => 80.,
                 };
@@ -3325,7 +3326,7 @@ impl Viewer {
                         .whitespace_nowrap()
                         .cursor_text()
                         .text_size(px(10.5))
-                        .when(o.kind == OptKind::Number, |d| {
+                        .when(o.kind != OptKind::Text, |d| {
                             d.justify_center().font_family(theme::MONO)
                         })
                         // What is only typed looks like somewhere to type.
@@ -3370,6 +3371,10 @@ impl Viewer {
                     .when(steps, |d| d.child(button(false)))
                     .child(field)
                     .when(steps, |d| d.child(button(true)))
+                    .when(o.kind == OptKind::Color, |d| {
+                        d.gap(px(5.))
+                            .child(self.option_colors(o, &value, place, cx))
+                    })
                     .into_any_element()
             }
         };
@@ -3379,8 +3384,76 @@ impl Viewer {
             .items_center()
             .gap(px(4.))
             .h(px(24.))
+            // What belongs to a layer is set in under it.
+            .when(o.under.is_some(), |d| {
+                d.ml(px(5.))
+                    .pl(px(9.))
+                    .border_l_1()
+                    .border_color(theme::border())
+            })
             .child(name)
             .child(div().flex_none().child(control))
+            .into_any_element()
+    }
+
+    /// A colour, which opens those at hand.
+    fn option_colors(
+        &self,
+        o: &Opt,
+        value: &Value,
+        place: (usize, usize),
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let which = Dropdown::Option(place.0, place.1);
+        let square = |color: Option<&str>| {
+            let color = color.and_then(|c| gpui::Rgba::try_from(c).ok());
+            div()
+                .size(px(16.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::border())
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme::ink()))
+                .when(color.is_none(), |d| d.bg(theme::sunken()))
+                .when_some(color, |d, color| d.bg(color))
+        };
+        let list = (self.open == Some(which)).then(|| {
+            let squares = o.choices.iter().enumerate().map(|(i, c)| {
+                let (option, to) = (o.clone(), c.value.clone());
+                let id = format!("color-{}-{i}", o.key);
+                square(c.value.as_str())
+                    .size(px(22.))
+                    .id(SharedString::from(id.clone()))
+                    .debug_selector(move || id)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open = None;
+                        this.tune(&option, to.clone(), cx)
+                    }))
+            });
+            let card = menu(172.).relative().top_0().left_0().child(
+                div()
+                    .p(px(4.))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .children(squares),
+            );
+            self.closing(card, cx)
+        });
+        let selector = format!("colors-{}", o.key);
+        div()
+            .relative()
+            .child(
+                square(value.as_str())
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .on_mouse_down(MouseButton::Left, swallow)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.finish_editing(cx);
+                        this.toggle(which, cx)
+                    })),
+            )
+            .children(list.map(|list| hang(list, false)))
             .into_any_element()
     }
 

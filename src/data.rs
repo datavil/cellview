@@ -599,6 +599,8 @@ pub struct Opt {
     pub start: Option<f64>,
     /// What a figure is called while there is none.
     pub unset: Option<String>,
+    /// The option of the layer this one is about.
+    pub under: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -608,6 +610,20 @@ pub enum OptKind {
     Number,
     Choice,
     Text,
+    Color,
+}
+
+/// A colour as it was typed, `#abc` and `aabbcc` too.
+fn hex(text: &str) -> Option<String> {
+    let text = text.trim().trim_start_matches('#').to_lowercase();
+    if !text.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match text.len() {
+        6 => Some(format!("#{text}")),
+        3 => Some(text.chars().fold("#".into(), |s, c| format!("{s}{c}{c}"))),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -650,6 +666,7 @@ impl Opt {
         }
         match self.kind {
             OptKind::Text => Some(json!(text)),
+            OptKind::Color => hex(text).map(Value::String),
             _ => {
                 let v: f64 = text.replace(',', "").parse().ok()?;
                 v.is_finite().then(|| self.within(v))
@@ -667,6 +684,7 @@ impl Opt {
             Value::Null if self.kind == OptKind::Number => {
                 self.unset.clone().unwrap_or("auto".into())
             }
+            Value::Null if self.kind == OptKind::Color => "own".into(),
             Value::Null => String::new(),
             Value::String(s) => s.clone(),
             v => match v.as_f64() {
@@ -1037,6 +1055,10 @@ mod tests {
         let title = read(r#"{"key": "title", "label": "", "kind": "text", "default": null}"#);
         assert_eq!(title.read(" T cells "), Some(json!("T cells")));
         assert_eq!(title.show(&Value::Null), "");
+        let ink = read(r#"{"key": "ink", "label": "", "kind": "color", "default": null}"#);
+        assert_eq!(ink.read("2F6fe8"), Some(json!("#2f6fe8")));
+        assert_eq!(ink.read("#fa0"), Some(json!("#ffaa00")));
+        assert_eq!((ink.read("red"), ink.read("#12")), (None, None));
     }
 
     #[test]

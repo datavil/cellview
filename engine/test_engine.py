@@ -71,12 +71,14 @@ def spec(view, **rest):
 TUNE = {"title": "It's \"quoted\"", "caption": "Below", "theme": "light", "text_size": 9,
         "legend": "bottom", "size": 1.2, "alpha": 0.5, "points": False, "box": True, "mean": True,
         "contours": True, "y_trans": "sqrt", "y_from": 0.5, "c_reverse": True, "c_from": 0.5,
-        "values": "normalized", "ncol": 1, "counts": True, "trend": "lm", "line_y": 1}
+        "values": "normalized", "ncol": 1, "counts": True, "trend": "lm", "line_y": 1,
+        "line_y_color": "#2f6fe8", "mean_shape": 23, "box_fill": "#ffbd00", "contours_bins": 5,
+        "counts_size": 6, "trend_band": False, "point_color": "#c61c71"}
 
 
 def listed(plot):
-    """How many options there are for a plot."""
-    return sum(len(s["options"]) for s in plot["options"])
+    """How many options there are for a plot, without those of its added layers."""
+    return sum("under" not in o for s in plot["options"] for o in s["options"])
 
 
 TUTORIAL = {"min_genes": 200, "max_genes": 2499, "max_mito": 5, "min_cells": 3}
@@ -131,46 +133,81 @@ class TestEngine(unittest.TestCase):
                         png = base64.b64decode(out["png"])
                         self.assertEqual(int.from_bytes(png[16:20], "big"), 700)
 
-    def changes(self, view, **rest):
-        """The plot as it is, and each change that can be made to it."""
-        first = self.engine.ask("plot", spec=spec(view, **rest))
-        for option in (o for s in first["options"] for o in s["options"]):
-            usual = option["default"]
-            if option["kind"] == "switch":
-                to = not usual
-            elif option["kind"] == "text":
-                to = "Something"
-            elif option["kind"] == "choice":
-                to = [c["value"] for c in option["choices"] if c["value"] != usual][-1]
-            elif "step" in option:
-                to = option["low"] if option["low"] != usual else option["high"]
-            else:
-                # An end of an axis, where most of them have something on either side.
-                to = {"x_from": 1, "x_to": 2, "y_from": 0.01, "y_to": 4000}.get(option["key"], 1.5)
-            yield first, option["key"], to
+    @staticmethod
+    def another(option):
+        """A value that is not the usual one."""
+        usual, kind = option["default"], option["kind"]
+        if option["key"] == "top_n":
+            return 3
+        if kind == "switch":
+            return not usual
+        if kind == "text":
+            return "Something"
+        if kind == "color":
+            return "#17a2b8"
+        if kind == "choice":
+            return [c["value"] for c in option["choices"] if c["value"] != usual][-1]
+        if "step" in option:
+            return option["high"] if option["high"] != usual else option["low"]
+        # An end of an axis, where most of them have something on either side.
+        return {"x_from": 1, "x_to": 2, "y_from": 0.01, "y_to": 4000}.get(option["key"], 1.5)
 
     def test_whatever_can_be_changed_of_a_plot_changes_it(self):
-        self.change_everything(VIEWS[::2], {"size", "values", "c_from", "title", "theme"})
+        self.change_everything(VIEWS[::3], {"values", "title", "theme"})
 
     def test_whatever_can_be_changed_of_the_others_changes_them(self):
-        self.change_everything(VIEWS[1::2], {"split", "values", "y_trans", "legend", "flip"})
+        self.change_everything(VIEWS[1::3], {"values", "legend"})
+
+    def test_whatever_can_be_changed_of_the_rest_changes_them(self):
+        self.change_everything(VIEWS[2::3], {"title", "legend"})
 
     def change_everything(self, views, some):
         seen = set()
+        cutoffs = {"min_genes": 300, "max_genes": 2000, "max_mito": 5}
         for view in views:
-            for more in ([{"by": "CST3"}, {"embedding": "X_pca"}] if view == "embedding" else
-                         [{}, {"genes": []}] if view in ("dotplot", "heatmap") else [{}]):
+            for more in ([{"by": "CST3"}, {"embedding": "X_pca"}, {"labels": True}]
+                         if view == "embedding" else
+                         [{}, {"genes": []}] if view in ("dotplot", "heatmap") else
+                         [{"cutoffs": cutoffs}] if view in ("quality", "scatter") else [{}]):
                 more = {"genes": ["CST3"] if view in SPREADS else ["CST3", "NKG7"], **more}
-                for first, key, to in self.changes(view, **more):
+
+                def ask(tune):
+                    return self.engine.ask("plot", spec=spec(view, tune=tune, **more))
+
+                first = ask({})
+                options = [o for s in first["options"] for o in s["options"]]
+                for option in options:
+                    key, to = option["key"], self.another(option)
                     with self.subTest(view=view, key=key, to=to, **more):
                         seen.add(key)
-                        out = self.engine.ask("plot", spec=spec(view, tune={key: to}, **more))
+                        out = ask({key: to})
                         self.assertNotEqual(out["png"], first["png"])
+                        if "under" in option:
+                            continue
                         # What the change leaves without effect is no longer listed.
-                        idle = {"points": 2 if view in ("violin", "quality") else 0, "top_n": 1,
-                                "legend": to == "none" and "legend_title" in json.dumps(first["options"])}
-                        self.assertEqual(listed(first) - listed(out), idle.get(key, 0), key)
+                        had = "legend_title" in json.dumps(options)
+                        gone = int(key == "legend" and had) - int(key == "names" and not had)
+                        self.assertEqual(listed(first) - listed(out), gone, key)
+                        # A layer that was added has settings of its own, and each does something.
+                        there = {o["key"] for o in options}
+                        for detail in (o for s in out["options"] for o in s["options"]):
+                            if detail.get("under") != key or detail["key"] in there:
+                                continue
+                            with self.subTest(detail=detail["key"]):
+                                seen.add(detail["key"])
+                                other = ask({key: to, detail["key"]: self.another(detail)})
+                                self.assertNotEqual(other["png"], out["png"])
         self.assertLessEqual(some, seen)
+
+    def test_a_layer_put_away_takes_its_settings_along(self):
+        def keys(tune):
+            out = self.engine.ask("plot", spec=spec("violin", genes=["CST3"], tune=tune))
+            return {o["key"] for s in out["options"] for o in s["options"]}
+
+        self.assertNotIn("mean_color", keys({}))
+        self.assertLessEqual({"mean_shape", "mean_size", "mean_fill", "mean_color"}, keys({"mean": True}))
+        self.assertNotIn("point_size", keys({"points": False}))
+        self.assertIn("line_y_color", keys({"line_y": 0}))
 
     def test_the_most_variable_genes_come_first(self):
         ranked = self.engine.ask("rank_genes")

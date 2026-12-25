@@ -818,9 +818,16 @@ class Dataset:
                 (e["width"] or 2 for e in schema["embeddings"] if e["name"] == spec.get("embedding")),
                 2,
             ),
+            "components": next(
+                (e["width"] or 50 for e in schema["embeddings"] if e["name"] == "X_pca"), 50),
             "columns": [c["name"] for c in self.columns() if c["kind"] == "groups"],
             "layers": [layer["name"] for layer in schema["layers"]],
             "layer": self.layer,
+            "labels": bool(spec.get("labels")),
+            "cutoffs": view in ("scatter", "quality") and any(
+                (spec.get("cutoffs") or {}).get(k) is not None
+                for k in (("min_genes", "max_genes") if view == "scatter"
+                          else ("min_genes", "max_genes", "max_mito"))),
             "tune": spec.get("tune"),
             **more,
         })
@@ -999,11 +1006,12 @@ class Dataset:
         name, options = spec["embedding"], self._axes(spec)
         tune = self.tuned(spec)
         atlas = self.read_from(tune)
-        options |= tuning.arguments(spec["view"], tune)
+        told = tuning.arguments(spec["view"], tune)
         if grouped:
-            options["legend_ondata"] = bool(spec.get("labels"))
+            options["legend_ondata"] = bool(spec.get("labels")) and tune.get("names", True)
             if spec.get("dark"):
                 options |= {"ondata_color": "#ffffff", "halo_color": PAGE}
+        options |= told
         short = {"X_umap": cl.umap, "X_pca": cl.pca, "X_tsne": cl.tsne}.get(name)
         if short is not None:
             plot = short(atlas, by, **options)
@@ -1028,11 +1036,10 @@ class Dataset:
         genes, counts, mito = METRICS
         plot = cl.xyplot(self.with_metrics(), counts, genes, mapping=aes(color=mito),
                          **tuning.arguments("scatter", self.tuned(spec)))
+        lines = tuning.cutoff_lines(self.tuned(spec))
         for value in (cutoffs.get("min_genes"), cutoffs.get("max_genes")):
-            if value is not None:
-                plot += geom_hline(
-                    yintercept=float(value), color="#e4572e", linetype="dashed", size=0.7
-                )
+            if value is not None and lines is not None:
+                plot += geom_hline(yintercept=float(value), **lines)
         plot = ramped(plot, spec, "color", default=SCATTER_RAMP)
         return plot + labs(x="Counts in a cell", y="Genes in a cell", color="Mitochondrial, %")
 
@@ -1050,15 +1057,13 @@ class Dataset:
             "pct_counts_mt": [cutoffs.get("max_mito")],
         }
         said = dict(zip(METRICS, ("Genes in a cell", "Counts in a cell", "Mitochondrial, %")))
-        plots = []
+        plots, drawn = [], tuning.cutoff_lines(self.tuned(spec))
         for key in METRICS:
             plot = cl.violin(atlas, key, geom_fill="#2b4a6f" if spec.get("dark") else "#dbe9fb",
                              **tuning.arguments("quality", self.tuned(spec)))
             for value in lines[key]:
-                if value is not None:
-                    plot = plot + geom_hline(
-                        yintercept=float(value), color="#e4572e", linetype="dashed", size=0.7
-                    )
+                if value is not None and drawn is not None:
+                    plot = plot + geom_hline(yintercept=float(value), **drawn)
             plots.append(plot + labs(y=said[key], x=""))
         return gggrid(plots, ncol=3)
 
@@ -1244,7 +1249,8 @@ class Dataset:
         if view == "embedding":
             name = spec["embedding"]
             short = {"X_umap": "umap", "X_pca": "pca", "X_tsne": "tsne"}.get(name)
-            options = ", legend_ondata=True" if spec.get("labels") else ""
+            named = spec.get("labels") and tune.get("names", True)
+            options = ", legend_ondata=True" if named else ""
             options += ', axis_type="arrow"' if spec.get("arrows") else ""
             options += more()
             if short:
