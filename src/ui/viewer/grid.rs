@@ -222,12 +222,7 @@ impl Viewer {
                 .child(title)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.finish_editing(cx);
-                    this.open = None;
-                    this.shelf = i;
-                    if i == KINDS.len() {
-                        this.show(View::Grid, cx);
-                    }
-                    cx.notify();
+                    this.open_shelf(i, cx);
                 }))
         });
         let tabs: Vec<_> = tabs.collect();
@@ -277,6 +272,27 @@ impl Viewer {
                     .overflow_x_scroll()
                     .children(plots),
             )
+    }
+
+    /// Opens a kind of plots with one of them shown: the last one of the kind, or else the
+    /// first that can be drawn as things are.
+    fn open_shelf(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.open = None;
+        if i != self.view.shelf() {
+            let views: Vec<View> = match KINDS.get(i) {
+                None => vec![View::Grid],
+                Some((_, views)) if i == 0 => {
+                    [View::Embedding].iter().chain(*views).copied().collect()
+                }
+                Some((_, views)) => views.to_vec(),
+            };
+            let last = self.last.get(&i).copied().filter(|v| self.can_show(*v));
+            let first = || views.iter().copied().find(|v| self.can_add(*v));
+            // Where none can be, trying says why.
+            self.show(last.or_else(first).unwrap_or(views[0]), cx);
+        }
+        self.shelf = i;
+        cx.notify();
     }
 
     /// The embeddings there are, and the two an analysis makes, with whether each is there.

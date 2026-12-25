@@ -166,6 +166,8 @@ pub struct Viewer {
     panel_options: Arc<Vec<Vec<Section>>>,
     /// The kind of plots that is open over the view: its place in `KINDS`, or the grid's.
     shelf: usize,
+    /// The plot last shown of each kind, to come back to.
+    last: HashMap<usize, View>,
     /// The plots of the grid, which of them is being changed, and which was taken out of it
     /// to be shown alone.
     grid: Vec<Look>,
@@ -283,6 +285,7 @@ impl Viewer {
             options: None,
             panel_options: Arc::default(),
             shelf: 0,
+            last: HashMap::new(),
             grid: Vec::new(),
             panel: None,
             taken: None,
@@ -950,6 +953,7 @@ impl Viewer {
             self.taken = None;
         }
         self.shelf = view.shelf();
+        self.last.insert(self.shelf, view);
         if self.view != view {
             self.view = view;
             self.editing = None;

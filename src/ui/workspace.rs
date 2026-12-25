@@ -1059,6 +1059,7 @@ mod tests {
         click(cx, "view-violin");
         click(cx, "view-X_umap");
         assert_eq!(seen(&view, cx).view, View::Quality);
+        click(cx, "shelf-4");
         let drawn = |s: &Seen| s.drawn.iter().cloned().collect::<Vec<_>>().join(" ");
         assert_eq!(drawn(&now), "quality");
 
@@ -1555,6 +1556,18 @@ mod tests {
         assert_eq!(lit.lit.as_deref(), Some("1"));
         click(cx, "group-1");
         until(&view, cx, "all groups", |s| s.picture == last.picture);
+
+        // A kind of plots opens with one of them, and later with the one last looked at.
+        click(cx, "shelf-3");
+        let first = until(&view, cx, "a plot of the kind", |s| s.view == View::Volcano);
+        assert_eq!(first.error, None);
+        click(cx, "view-markers");
+        until(&view, cx, "another", |s| s.view == View::Markers);
+        click(cx, "shelf-1");
+        let one = until(&view, cx, "a distribution", |s| s.view.shelf() == 1);
+        assert_eq!(one.error, None);
+        click(cx, "shelf-3");
+        until(&view, cx, "the last one", |s| s.view == View::Markers);
 
         // Numbers have colours of their own, for every plot that shows them.
         for id in [
