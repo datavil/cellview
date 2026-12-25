@@ -21,6 +21,9 @@ is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
   matrix, tracks), differential expression (volcano, marker genes) and quality control.
   Those already drawn of a file are bold, the rest pale. Point at a mark to read it,
   scroll to zoom.
+- **Colours** are ggrust's palettes, all of them: for groups the journals' (ggsci),
+  ColorBrewer's and its own; for numbers ColorBrewer's and the viridis family. The menu
+  under a plot has those that plot can take. Press a group to light it up on the map.
 - **Marker genes** of each group; press one to see it on the cells. Double-click a
   cluster to name it.
 - **Saves** the plot (PNG, SVG, PDF), the data (h5ad, cpx), the markers (CSV), and the

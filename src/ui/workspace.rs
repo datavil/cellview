@@ -13,7 +13,7 @@ use gpui::{
 };
 use serde_json::{json, Value};
 
-use crate::data::View;
+use crate::data::{View, KINDS};
 use crate::settings::{self, Settings};
 use crate::theme;
 use crate::ui::parts::{swallow, Tip};
@@ -53,17 +53,13 @@ actions!(
         ToggleFullScreen,
         Minimize,
         Zoom,
-        ShowEmbedding,
-        ShowViolin,
-        ShowDots,
-        ShowHeatmap,
-        ShowMatrix,
-        ShowStacked,
-        ShowVolcano,
-        ShowMarkers,
-        ShowQuality,
     ]
 );
+
+/// Shows a plot. One for all of them, so the menu has every plot the list has.
+#[derive(Clone, Copy, PartialEq, gpui::Action)]
+#[action(namespace = cellview, no_json)]
+pub struct ShowPlot(pub View);
 
 /// The tab bar, which is also the title bar.
 pub const TAB_BAR: f32 = 40.;
@@ -103,15 +99,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-l", ToggleLayout, None),
         KeyBinding::new("secondary-shift-p", TogglePlots, None),
         // The plain digits are the tabs, so the views take Alt with them.
-        KeyBinding::new("alt-secondary-1", ShowEmbedding, None),
-        KeyBinding::new("alt-secondary-2", ShowViolin, None),
-        KeyBinding::new("alt-secondary-3", ShowDots, None),
-        KeyBinding::new("alt-secondary-4", ShowHeatmap, None),
-        KeyBinding::new("alt-secondary-5", ShowMatrix, None),
-        KeyBinding::new("alt-secondary-6", ShowStacked, None),
-        KeyBinding::new("alt-secondary-7", ShowVolcano, None),
-        KeyBinding::new("alt-secondary-8", ShowMarkers, None),
-        KeyBinding::new("alt-secondary-9", ShowQuality, None),
+        KeyBinding::new("alt-secondary-1", ShowPlot(View::Embedding), None),
+        KeyBinding::new("alt-secondary-2", ShowPlot(View::Violin), None),
+        KeyBinding::new("alt-secondary-3", ShowPlot(View::Dots), None),
+        KeyBinding::new("alt-secondary-4", ShowPlot(View::Heatmap), None),
+        KeyBinding::new("alt-secondary-5", ShowPlot(View::Matrix), None),
+        KeyBinding::new("alt-secondary-6", ShowPlot(View::Stacked), None),
+        KeyBinding::new("alt-secondary-7", ShowPlot(View::Volcano), None),
+        KeyBinding::new("alt-secondary-8", ShowPlot(View::Markers), None),
+        KeyBinding::new("alt-secondary-9", ShowPlot(View::Quality), None),
     ]);
     #[cfg(target_os = "macos")]
     cx.bind_keys([
@@ -171,16 +167,19 @@ pub fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Run the Analysis", Analyse),
                 MenuItem::separator(),
-                MenuItem::action("Embedding", ShowEmbedding),
-                MenuItem::action("Violin Plot", ShowViolin),
-                MenuItem::action("Dot Plot", ShowDots),
-                MenuItem::action("Heatmap", ShowHeatmap),
-                MenuItem::action("Matrix Plot", ShowMatrix),
-                MenuItem::action("Stacked Violins", ShowStacked),
-                MenuItem::action("Volcano Plot", ShowVolcano),
-                MenuItem::action("Marker Genes", ShowMarkers),
-                MenuItem::action("Quality Control", ShowQuality),
-            ],
+                MenuItem::action("Embedding", ShowPlot(View::Embedding)),
+            ]
+            .into_iter()
+            .chain(KINDS.iter().map(|(title, views)| {
+                MenuItem::submenu(Menu {
+                    name: (*title).into(),
+                    items: views
+                        .iter()
+                        .map(|v| MenuItem::action(v.label(), ShowPlot(*v)))
+                        .collect(),
+                })
+            }))
+            .collect(),
         },
         Menu {
             name: "View".into(),
@@ -910,45 +909,40 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Tab7, window, cx| this.go_to(7, window, cx)))
             .on_action(cx.listener(|this, _: &Tab8, window, cx| this.go_to(8, window, cx)))
             .on_action(cx.listener(|this, _: &Tab9, window, cx| this.go_to(9, window, cx)))
-            .on_action(cx.listener(|this, _: &SavePlot, _, cx| {
-                this.active()
-                    .update(cx, |tab, cx| tab.save_plot("plot.png", cx))
-            }))
-            .on_action(cx.listener(|this, _: &SaveData, _, cx| {
-                this.active()
-                    .update(cx, |tab, cx| tab.save_data("cellview.h5ad", cx))
-            }))
-            .on_action(cx.listener(|this, _: &Analyse, _, cx| {
-                this.active().update(cx, |tab, cx| tab.analyse(cx))
-            }))
             .on_action(cx.listener(|this, _: &Find, window, cx| {
                 this.active()
                     .update(cx, |tab, cx| tab.focus_input(window, cx))
             }))
-            .on_action(cx.listener(|this, _: &ResetView, _, cx| {
-                this.active().update(cx, |tab, cx| {
-                    tab.reset_zoom();
-                    cx.notify();
-                })
-            }))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
-                this.active().update(cx, |tab, cx| tab.magnify(1.25, cx))
-            }))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
-                this.active().update(cx, |tab, cx| tab.magnify(0.8, cx))
-            }))
             .on_action(cx.listener(|this, _: &ToggleDark, _, cx| this.toggle_theme(cx)))
             .on_action(cx.listener(|this, _: &ToggleLayout, _, cx| this.toggle_layout(cx)))
             .on_action(cx.listener(|this, _: &TogglePlots, _, cx| this.toggle_plots(cx)))
-            .on_action(cx.listener(|this, _: &ShowEmbedding, _, cx| this.show(View::Embedding, cx)))
-            .on_action(cx.listener(|this, _: &ShowViolin, _, cx| this.show(View::Violin, cx)))
-            .on_action(cx.listener(|this, _: &ShowDots, _, cx| this.show(View::Dots, cx)))
-            .on_action(cx.listener(|this, _: &ShowHeatmap, _, cx| this.show(View::Heatmap, cx)))
-            .on_action(cx.listener(|this, _: &ShowMatrix, _, cx| this.show(View::Matrix, cx)))
-            .on_action(cx.listener(|this, _: &ShowStacked, _, cx| this.show(View::Stacked, cx)))
-            .on_action(cx.listener(|this, _: &ShowVolcano, _, cx| this.show(View::Volcano, cx)))
-            .on_action(cx.listener(|this, _: &ShowMarkers, _, cx| this.show(View::Markers, cx)))
-            .on_action(cx.listener(|this, _: &ShowQuality, _, cx| this.show(View::Quality, cx)))
+            // Without data these have nothing to act on, and the menu bar shows them grey.
+            .when(self.active().read(cx).is_ready(), |d| {
+                d.on_action(cx.listener(|this, _: &SavePlot, _, cx| {
+                    this.active()
+                        .update(cx, |tab, cx| tab.save_plot("plot.png", cx))
+                }))
+                .on_action(cx.listener(|this, _: &SaveData, _, cx| {
+                    this.active()
+                        .update(cx, |tab, cx| tab.save_data("cellview.h5ad", cx))
+                }))
+                .on_action(cx.listener(|this, _: &Analyse, _, cx| {
+                    this.active().update(cx, |tab, cx| tab.analyse(cx))
+                }))
+                .on_action(cx.listener(|this, _: &ResetView, _, cx| {
+                    this.active().update(cx, |tab, cx| {
+                        tab.reset_zoom();
+                        cx.notify();
+                    })
+                }))
+                .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                    this.active().update(cx, |tab, cx| tab.magnify(1.25, cx))
+                }))
+                .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                    this.active().update(cx, |tab, cx| tab.magnify(0.8, cx))
+                }))
+                .on_action(cx.listener(|this, a: &ShowPlot, _, cx| this.show(a.0, cx)))
+            })
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
@@ -1030,7 +1024,7 @@ mod tests {
                 return now;
             }
             assert!(
-                start.elapsed() < Duration::from_secs(120),
+                start.elapsed() < Duration::from_secs(25),
                 "waited in vain for {what}: {now:?}"
             );
             std::thread::sleep(Duration::from_millis(5));
@@ -1219,6 +1213,161 @@ mod tests {
         let dark = until(&view, cx, "a dark plot", |s| s.picture != now.picture);
         assert_eq!(dark.error, None);
         cx.simulate_keystrokes("secondary-shift-d");
+    }
+
+    /// The actions of the menu bar that nothing would answer now.
+    fn dead(cx: &mut VisualTestContext) -> Vec<String> {
+        fn walk(items: Vec<MenuItem>, window: &Window, cx: &mut App, dead: &mut Vec<String>) {
+            for item in items {
+                match item {
+                    MenuItem::Submenu(menu) => walk(menu.items, window, cx, dead),
+                    // The Edit menu is the text field's; the application's own is the app's.
+                    MenuItem::Action {
+                        name,
+                        action,
+                        os_action: None,
+                    } if !window.is_action_available(action.as_ref(), cx)
+                        && !cx.is_action_available(action.as_ref()) =>
+                    {
+                        dead.push(name.to_string())
+                    }
+                    _ => {}
+                }
+            }
+        }
+        cx.update(|window, cx| {
+            let mut dead = Vec::new();
+            for menu in menus() {
+                walk(menu.items, window, cx, &mut dead);
+            }
+            dead
+        })
+    }
+
+    #[gpui::test]
+    fn whatever_can_be_pressed_does_something(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("pressed");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1100.)));
+
+        // With nothing open, the menu bar shows grey what needs data, and only that.
+        let grey = dead(cx);
+        for name in [
+            "Save Plot…",
+            "Run the Analysis",
+            "Zoom In",
+            "Violin",
+            "Heatmap",
+        ] {
+            assert!(grey.iter().any(|g| g == name), "{name}: {grey:?}");
+        }
+        for name in ["Open…", "New Tab", "Find a Gene", "Dark Mode"] {
+            assert!(!grey.iter().any(|g| g == name), "{name}");
+        }
+        view.update_in(cx, |w, window, cx| {
+            w.open_paths(vec![data.clone()], window, cx)
+        });
+        until(&view, cx, "the file", |s| s.passing.is_some());
+
+        // A plot that cannot be had yet says why.
+        click(cx, "view-volcano");
+        let error = seen(&view, cx).error.expect("a reason");
+        assert!(error.contains("Run the analysis first"), "{error}");
+
+        cx.simulate_keystrokes("secondary-r");
+        let mut last = until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        assert_eq!(last.error, None);
+        assert_eq!(dead(cx), Vec::<String>::new());
+
+        // Each palette is another plot, and the panel has its colours. The menu stays.
+        click(cx, "palette");
+        for id in [
+            "palette-aaas:default",
+            "palette-d3:category10",
+            "palette-d3:category20b",
+        ] {
+            click(cx, id);
+            let now = until(&view, cx, id, |s| {
+                s.picture != last.picture && s.hues != last.hues
+            });
+            assert!(now.menu, "{id}");
+            assert_eq!(now.error, None);
+            last = now;
+        }
+        // The wheel over it moves the menu, not the plot.
+        let over = cx.debug_bounds("palette-aaas:default").unwrap().center();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: over,
+            delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        });
+        assert_eq!(seen(&view, cx).zoom, 1.);
+        cx.simulate_keystrokes("escape");
+        click(cx, "stage");
+        assert!(!seen(&view, cx).menu);
+
+        // Every switch of the row under the plot and of the Image menu.
+        for (menu, id) in [
+            (None, "labels"),
+            (None, "arrows"),
+            (Some("menu-image"), "menu-labels"),
+            (Some("menu-image"), "menu-arrows"),
+        ] {
+            if let Some(menu) = menu {
+                click(cx, menu);
+            }
+            click(cx, id);
+            last = until(&view, cx, id, |s| s.picture != last.picture);
+        }
+
+        // A group stands out when pressed, and no longer when pressed again.
+        click(cx, "group-1");
+        let lit = until(&view, cx, "a group", |s| s.picture != last.picture);
+        assert_eq!(lit.lit.as_deref(), Some("1"));
+        click(cx, "group-1");
+        until(&view, cx, "all groups", |s| s.picture == last.picture);
+
+        // Numbers have colours of their own, for every plot that shows them.
+        for id in [
+            "view-dotplot",
+            "view-matrix",
+            "view-density",
+            "view-scatter",
+        ] {
+            click(cx, id);
+            let mut last = until(&view, cx, id, |_| true);
+            click(cx, "palette");
+            for ramp in ["ramp-brewer:Greens", "ramp-brewer:Blues"] {
+                if cx.debug_bounds(ramp).is_none() {
+                    panic!("{ramp} is not listed for {id}");
+                }
+                click(cx, ramp);
+                last = until(&view, cx, ramp, |s| s.picture != last.picture);
+            }
+            click(cx, "stage");
+        }
+
+        // The menu bar shows a plot like the list does.
+        cx.dispatch_action(ShowPlot(View::Sizes));
+        let now = until(&view, cx, "the menu bar", |s| s.view == View::Sizes);
+        assert_eq!(now.error, None);
+
+        // Another tab follows a palette chosen here.
+        cx.simulate_keystrokes("secondary-t");
+        click(cx, "sample");
+        until(&view, cx, "another tab", |s| s.passing.is_some());
+        cx.update(|_, cx| settings::change(cx, |s| s.palette = "igv:default".into()));
+        click(cx, "tab-0");
+        until(&view, cx, "the first tab", |s| {
+            s.hues != now.hues && s.picture != now.picture
+        });
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Picks a line of the Save menu, names the file, and waits until it is there.

@@ -27,7 +27,36 @@ pub struct Info {
     pub names: BTreeMap<String, BTreeMap<String, String>>,
     /// The plots drawn of this file, now or when it was open before, by `drawn_key`.
     pub drawn: Vec<String>,
+    pub palettes: Palettes,
     pub notes: Vec<String>,
+}
+
+/// The colours there are to choose from, as the engine has them of ggrust.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Palettes {
+    pub groups: Vec<Palette>,
+    pub numbers: Vec<Palette>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Palette {
+    pub key: String,
+    pub name: String,
+    /// What it is listed under.
+    pub family: String,
+    /// A few of its colours, to show it by.
+    pub colors: Vec<String>,
+}
+
+/// The palette meant by a name in the settings. The first version wrote `magma` for what
+/// is `viridis:magma` now, and a palette may be gone; Cellestial's is always there.
+pub fn palette_key(list: &[Palette], name: &str) -> String {
+    let (after, before) = (format!(":{name}"), format!("{name}:"));
+    let is = |test: &dyn Fn(&str) -> bool| list.iter().find(|p| test(&p.key));
+    is(&|k| k == name)
+        .or_else(|| is(&|k| k.ends_with(&after)))
+        .or_else(|| is(&|k| k.starts_with(&before)))
+        .map_or("cellestial".into(), |p| p.key.clone())
 }
 
 /// The column the engine puts named groups in.
@@ -493,9 +522,21 @@ impl View {
         )
     }
 
-    /// Whether it fills the groups with their colours.
-    pub fn fills_groups(self) -> bool {
-        self.is_spread() || self == View::Sizes
+    /// Whether it has colours to choose for groups, and for numbers. Those of a map of
+    /// the cells depend on what they are coloured by.
+    pub fn colors(self, by: Option<Kind>) -> (bool, bool) {
+        match self {
+            View::Embedding => (by == Some(Kind::Groups), by == Some(Kind::Numbers)),
+            View::Heatmap => (true, true),
+            View::Sizes | View::Tracks => (true, false),
+            View::Density
+            | View::Genes
+            | View::Scatter
+            | View::Stacked
+            | View::Dots
+            | View::Matrix => (false, true),
+            _ => (self.is_spread(), false),
+        }
     }
 }
 
@@ -529,7 +570,11 @@ pub struct Look {
     pub chosen: Option<String>,
     pub labels: bool,
     pub arrows: bool,
-    pub palette: String,
+    /// The colours of groups and of numbers, where the view has any to choose.
+    pub palette: Option<String>,
+    pub ramp: Option<String>,
+    /// The group that stands out among the cells.
+    pub lit: Option<String>,
     pub cutoffs: (Option<f64>, Option<f64>, Option<f64>),
     pub dark: bool,
 }
@@ -546,6 +591,12 @@ impl Look {
             "scale": scale,
         });
         let mut put = |k: &str, v: Value| spec[k] = v;
+        if let Some(palette) = &self.palette {
+            put("palette", json!(palette));
+        }
+        if let Some(ramp) = &self.ramp {
+            put("ramp", json!(ramp));
+        }
         match self.view {
             view if view.on_cells() => {
                 put("embedding", json!(self.embedding));
@@ -553,12 +604,10 @@ impl Look {
                 if view == View::Embedding {
                     put("by", json!(self.by));
                     put("labels", json!(self.labels));
+                    put("lit", json!(self.lit));
                 }
                 if view.takes_genes() {
                     put("genes", json!(self.genes));
-                }
-                if matches!(view, View::Embedding | View::Genes) {
-                    put("palette", json!(self.palette));
                 }
             }
             View::Quality | View::Scatter => {
@@ -576,9 +625,6 @@ impl Look {
                 }
                 if self.view.is_spread() {
                     put("by", json!(self.by));
-                }
-                if self.view.fills_groups() {
-                    put("palette", json!(self.palette));
                 }
                 if self.view == View::Volcano {
                     put("chosen", json!(self.chosen));
@@ -800,13 +846,17 @@ mod tests {
             chosen: None,
             labels: true,
             arrows: false,
-            palette: "cellestial".into(),
+            palette: None,
+            ramp: Some("brewer:Blues".into()),
+            lit: None,
             cutoffs: (None, None, None),
             dark: false,
         };
         let spec = look.spec(10, 10, 1.);
         assert!(spec.get("by").is_none());
         assert_eq!(spec["genes"], json!(["LYZ"]));
+        assert_eq!(spec["ramp"], json!("brewer:Blues"));
+        assert!(spec.get("palette").is_none());
         look.view = View::Embedding;
         assert_eq!(look.spec(10, 10, 1.)["by"], json!("LYZ"));
         look.view = View::Blend;
@@ -814,6 +864,26 @@ mod tests {
         assert_eq!(spec["embedding"], json!("X_umap"));
         assert_eq!(spec["genes"], json!(["LYZ"]));
         assert!(spec.get("group").is_none() && spec.get("by").is_none());
+    }
+
+    #[test]
+    fn a_palette_of_the_first_version_is_found() {
+        let list: Vec<Palette> = ["cellestial", "npg:nrc", "viridis:magma", "viridis:viridis"]
+            .map(|key| Palette {
+                key: key.into(),
+                name: String::new(),
+                family: String::new(),
+                colors: Vec::new(),
+            })
+            .into();
+        for (was, is) in [
+            ("npg", "npg:nrc"),
+            ("viridis", "viridis:viridis"),
+            ("viridis:magma", "viridis:magma"),
+            ("mako", "cellestial"),
+        ] {
+            assert_eq!(palette_key(&list, was), is);
+        }
     }
 
     #[test]

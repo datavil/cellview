@@ -19,11 +19,14 @@ cache folder given as the first argument.
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
+import inspect
 import json
 import math
 import os
 import queue
+import re
 import shutil
 import sys
 import threading
@@ -53,8 +56,6 @@ MAX_GROUPS = 100
 
 # The views of how a value is spread within groups, and what each calls what it draws.
 SPREADS = {"violin": "violins", "box": "boxes", "ridge": "ridges", "histogram": "histogram"}
-# The colours of numbers besides Cellestial's own.
-RAMPS = ("viridis", "magma", "mako")
 
 DEFAULTS = {
     "min_genes": 200,
@@ -473,6 +474,7 @@ class Dataset:
             "params": self.params or DEFAULTS,
             "names": self.names,
             "drawn": self.drawn,
+            "palettes": palettes(),
             "notes": self.notes,
         }
 
@@ -658,9 +660,9 @@ class Dataset:
             order = values.dtype.categories.to_list()
         else:
             order = [str(v) for v in values.drop_nulls().unique().sort().cast(pl.String).to_list()]
-        # A short palette would give two groups one colour.
-        if len(order) <= len(PALETTES.get(palette, ())):
-            colors = PALETTES[palette]
+        if known(palette, "groups"):
+            # Past as many as every palette here can tell apart, they come round again.
+            colors = colors_of(palette, min(len(order), MANY))
         return [
             {"name": name, "cells": sizes[name], "color": colors[i % len(colors)]}
             for i, name in enumerate(order)
@@ -739,7 +741,7 @@ class Dataset:
 
     def build(self, spec: dict):
         import cellestial as cl
-        from ggrust import aes, gggrid, labs, scale_fill_manual, theme
+        from ggrust import aes, labs, scale_color_manual, scale_fill_manual, theme
 
         atlas, view = self.shown, spec["view"]
         by, group = spec.get("by"), spec.get("group")
@@ -757,9 +759,9 @@ class Dataset:
             return self.cells_figure(spec, by)
         if view == "density":
             name = spec["embedding"]
-            return cl.embedding_density(
+            return ramped(cl.embedding_density(
                 atlas, dimensions=name, embedding_key=name, **self._axes(spec)
-            )
+            ), spec, "color", name="density")
         if view == "genes":
             if not genes:
                 raise Problem("Search for genes to see each of them on the cells.")
@@ -777,9 +779,10 @@ class Dataset:
         if group is None:
             raise Problem("Choose a column to group the cells by.")
         # The groups in the colours they have among the cells.
-        colors = scale_fill_manual([g["color"] for g in self.groups(group, spec.get("palette"))])
+        hues = [g["color"] for g in self.groups(group, spec.get("palette"))]
+        colors = scale_fill_manual(hues)
         if view in SPREADS:
-            keys = genes or ([by] if by and self._is_number(by) else [])
+            keys = self._spread_of(genes, by)
             if not keys:
                 raise Problem(f"Search for a gene, or choose a number, to see its {SPREADS[view]}.")
             draw = {
@@ -791,7 +794,7 @@ class Dataset:
             }[view]
             # Only a histogram does not write the groups on an axis.
             plain = theme() if view == "histogram" else theme(legend_position="none")
-            return in_grid([draw(key) + colors + plain for key in keys[:12]])
+            return in_grid([draw(key) + colors + plain for key in keys])
         if view == "sizes":
             return (
                 cl.bar(atlas, aes(x=group, fill=group))
@@ -811,11 +814,16 @@ class Dataset:
             "tracks": cl.tracksplot,
         }[view]
         if genes:
-            return draw(atlas, genes, group)
-        with warnings.catch_warnings():
-            # A gene that marks two groups is drawn once, which is as it should be.
-            warnings.simplefilter("ignore")
-            return draw(atlas, markers=True, group_by=group, n_genes=3)
+            plot = draw(atlas, genes, group)
+        else:
+            with warnings.catch_warnings():
+                # A gene that marks two groups is drawn once, which is as it should be.
+                warnings.simplefilter("ignore")
+                plot = draw(atlas, markers=True, group_by=group, n_genes=3)
+        if view in ("heatmap", "tracks"):
+            # The bars that tell the groups apart.
+            plot += scale_color_manual(hues)
+        return plot if view == "tracks" else ramped(plot, spec, "fill")
 
     @staticmethod
     def _axes(spec: dict) -> dict:
@@ -826,7 +834,7 @@ class Dataset:
     def cells_figure(self, spec: dict, by: str | None):
         """The cells of an embedding, coloured by a column or a gene."""
         import cellestial as cl
-        from ggrust import scale_color_manual, scale_color_viridis
+        from ggrust import scale_color_manual
 
         grouped = by is not None and self._groups_things(by)
         name, options = spec["embedding"], self._axes(spec)
@@ -839,17 +847,19 @@ class Dataset:
             plot = short(self.shown, by, **options)
         else:
             plot = cl.dimensional(self.shown, by, dimensions=name, embedding_key=name, **options)
-        palette = spec.get("palette")
-        if palette in PALETTES and grouped:
-            plot += scale_color_manual([g["color"] for g in self.groups(by, palette)])
-        elif palette in RAMPS:
-            plot += scale_color_viridis(option=palette)
+        if not grouped:
+            return plot if by is None else ramped(plot, spec, "color")
+        groups = self.groups(by, spec.get("palette"))
+        if known(spec.get("palette"), "groups"):
+            plot += scale_color_manual([g["color"] for g in groups])
+        if spec.get("lit") in {g["name"] for g in groups}:
+            plot += cl.highlight(spec["lit"])
         return plot
 
     def scatter_figure(self, spec: dict):
         """Counts against genes, a cell a point, with the cutoffs on the genes."""
         import cellestial as cl
-        from ggrust import aes, geom_hline, labs, scale_color_viridis
+        from ggrust import aes, geom_hline, labs
 
         self.quality()
         cutoffs = spec.get("cutoffs") or {}
@@ -860,9 +870,8 @@ class Dataset:
                 plot += geom_hline(
                     yintercept=float(value), color="#e4572e", linetype="dashed", size=0.7
                 )
-        return plot + scale_color_viridis(option="viridis") + labs(
-            x="Counts in a cell", y="Genes in a cell", color="Mitochondrial, %"
-        )
+        plot = ramped(plot, spec, "color", default="viridis:viridis")
+        return plot + labs(x="Counts in a cell", y="Genes in a cell", color="Mitochondrial, %")
 
     def quality_figure(self, spec: dict):
         """The three measures of a cell, with the cutoffs drawn across them."""
@@ -1019,6 +1028,11 @@ class Dataset:
     def _groups_things(self, name: str | None) -> bool:
         return any(c["name"] == name and c["kind"] == "groups" for c in self.columns())
 
+    def _spread_of(self, genes: list[str], by: str | None) -> list[str]:
+        """What the violins and their like show: the genes, and the number chosen."""
+        more = [by] if by and by not in genes and self._is_number(by) else []
+        return (genes + more)[-12:]
+
     def _is_number(self, name: str) -> bool:
         """Whether a violin can be drawn of it: a column of numbers, or a gene."""
         return name in self.gene_set or any(
@@ -1029,6 +1043,11 @@ class Dataset:
         quoted = json.dumps
         view, by, group = spec["view"], spec.get("by"), spec.get("group")
         genes = [g for g in spec.get("genes") or [] if g in self.gene_set]
+        palette = written(spec.get("palette"), "groups", "color")
+
+        def ramp(aesthetic: str) -> str:
+            return written(spec.get("ramp"), "numbers", aesthetic)
+
         if view == "embedding":
             name = spec["embedding"]
             short = {"X_umap": "umap", "X_pca": "pca", "X_tsne": "tsne"}.get(name)
@@ -1039,21 +1058,22 @@ class Dataset:
             else:
                 out = [f"plot = cl.dimensional(atlas, {by!r}, dimensions={quoted(name)}, "
                        f"embedding_key={quoted(name)}{options})"]
-            chosen = spec.get("palette")
-            if chosen in PALETTES and self._groups_things(by):
-                colors = [g["color"] for g in self.groups(by, chosen)]
-                out.append(f"plot += ggrust.scale_color_manual({colors!r})")
-            elif chosen in RAMPS:
-                out.append(f"plot += ggrust.scale_color_viridis(option={chosen!r})")
+            grouped = self._groups_things(by)
+            out[0] += palette if grouped else ramp("color") if by else ""
+            if grouped and spec.get("lit"):
+                out.append(f"plot += cl.highlight({spec['lit']!r})")
             return out
         place = f"dimensions={spec.get('embedding')!r}, embedding_key={spec.get('embedding')!r}"
         place += ', axis_type="arrow"' if spec.get("arrows") else ""
         if view == "density":
-            return [f"plot = cl.embedding_density(atlas, {place})"]
+            return [f"plot = cl.embedding_density(atlas, {place}){ramp('color')}"]
         if view == "genes":
             if not genes:
                 raise Problem("Choose genes first: there is no plot to write down yet.")
-            return [f"plot = cl.dimensionals(atlas, {genes[:12]!r}, {place})"]
+            return ["plot = ggrust.gggrid([",
+                    f"    cl.dimensional(atlas, key, {place}){ramp('color')}",
+                    f"    for key in {genes[:12]!r}",
+                    f"], ncol={math.ceil(len(genes[:12]) ** 0.5)})"]
         if view == "blend":
             if len(genes) < 2:
                 raise Problem("Choose two genes first: there is no plot to write down yet.")
@@ -1069,14 +1089,16 @@ class Dataset:
             genes_in, counts, mito = METRICS
             return ["# The cells after filtering; the window shows them before it.",
                     f"plot = cl.xyplot(atlas, {counts!r}, {genes_in!r}, "
-                    f"mapping=ggrust.aes(color={mito!r}))"]
+                    f"mapping=ggrust.aes(color={mito!r})){ramp('color')}"]
         if view == "quality":
             return ["# The cells after filtering; the window shows them before it.",
                     f"plot = cl.violins(atlas, {list(METRICS)!r})"]
-        fills = [g["color"] for g in self.groups(group, spec.get("palette"))] if group else []
-        fills = f" + ggrust.scale_fill_manual({fills!r})"
+        fills = written(spec.get("palette"), "groups", "fill")
+        if not fills and group:
+            fills = [g["color"] for g in self.groups(group)]
+            fills = f" + ggrust.scale_fill_manual({fills!r})"
         if view in SPREADS:
-            keys = genes or ([by] if by and self._is_number(by) else [])
+            keys = self._spread_of(genes, by)
             if not keys:
                 raise Problem("Choose a gene first: there is no plot to write down yet.")
             draw = {"box": "boxplot"}.get(view, view)
@@ -1086,8 +1108,8 @@ class Dataset:
                         f"fill={group!r}{more}){fills}"]
             return ["plot = ggrust.gggrid([",
                     f"    cl.{draw}(atlas, key, group_by={group!r}, fill={group!r}{more}){fills}",
-                    f"    for key in {keys[:12]!r}",
-                    f"], ncol={math.ceil(len(keys[:12]) ** 0.5)})"]
+                    f"    for key in {keys!r}",
+                    f"], ncol={math.ceil(len(keys) ** 0.5)})"]
         if view == "sizes":
             return [f"plot = cl.bar(atlas, ggrust.aes(x={group!r}, fill={group!r})){fills}"]
         if view == "volcano":
@@ -1097,9 +1119,11 @@ class Dataset:
             return [f"plot = cl.markers(atlas, group_by={group!r}, n_genes=10)"]
         draw = {"dotplot": "dotplot", "heatmap": "heatmap", "matrix": "matrixplot",
                 "stacked": "stacked_violin", "tracks": "tracksplot"}[view]
+        scales = palette if view in ("heatmap", "tracks") else ""
+        scales += "" if view == "tracks" else ramp("fill")
         if genes:
-            return [f"plot = cl.{draw}(atlas, {genes!r}, {group!r})"]
-        return [f"plot = cl.{draw}(atlas, markers=True, group_by={group!r}, n_genes=3)"]
+            return [f"plot = cl.{draw}(atlas, {genes!r}, {group!r}){scales}"]
+        return [f"plot = cl.{draw}(atlas, markers=True, group_by={group!r}, n_genes=3){scales}"]
 
 
 def in_grid(plots: list):
@@ -1118,13 +1142,126 @@ def finite(value) -> float | None:
 # --------------------------------------------------------------------------------------
 
 
-# Colours for groups besides Cellestial's own: those of Nature's journals, and D3's.
-PALETTES = {
-    "npg": ["#e64b35", "#4dbbd5", "#00a087", "#3c5488", "#f39b7f",
-            "#8491b4", "#91d1c2", "#dc0000", "#7e6148", "#b09c85"],
-    "d3": ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
-           "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf"],
-}
+# Which colours there are is ggrust's to say, and so is what they are: this asks it, and
+# keeps no list of its own. A palette goes by the scale that makes it and its name there,
+# `brewer:Set2` for `scale_color_brewer(palette="Set2")`; anything else is Cellestial's.
+
+
+MANY = 30
+
+
+def scale_of(key: str, aesthetic: str, **options):
+    import ggrust
+
+    family, _, name = key.partition(":")
+    if name:
+        options["option" if family == "viridis" else "palette"] = name
+    return getattr(ggrust, f"scale_{aesthetic}_{family}")(**options)
+
+
+@functools.lru_cache(maxsize=512)
+def colors_of(key: str, count: int, numbers: bool = False) -> list[str]:
+    """The colours ggrust gives so many groups, or as many steps of a range of numbers."""
+    from ggrust import aes, geom_point, ggplot
+
+    if numbers:
+        # At its ticks, which are the only places a colour bar names.
+        data = {"at": [0.0, 1.0]}
+        options = {"breaks": [i / (count - 1) for i in range(count)]}
+    else:
+        data, options = {"at": [f"{i:04}" for i in range(count)]}, {}
+    with warnings.catch_warnings():
+        # More groups than the palette has colours: ggrust makes further ones of them.
+        warnings.simplefilter("ignore")
+        plot = ggplot(data, aes("at", "at", color="at")) + geom_point()
+        return (plot + scale_of(key, "color", **options)).build()["guides"][0]["values"]
+
+
+def _names_in_refusal(family: str) -> list[tuple[str, str]]:
+    """The names a scale takes, each after its kind. ggrust gives those of ColorBrewer and
+    the viridis family only when it refuses a name, so it is given one to refuse."""
+    try:
+        colors_of(f"{family}:?", 3, numbers=True)
+    except Exception as error:
+        said = str(error).split("?", 1)[-1]
+    else:
+        return []
+    out, kind = [], ""
+    for part in re.finditer(r"([A-Z][a-z]+): |['\"]([A-Za-z][A-Za-z0-9]+)['\"]", said):
+        if part[1]:
+            kind = part[1]
+        else:
+            out.append((kind, part[2]))
+    return out
+
+
+@functools.cache
+def palettes() -> dict:
+    """What there is for groups and for numbers, with a few colours of each to show."""
+    from typing import get_args
+
+    from cellestial.util.utilities import _CATEGORY_COLORS
+    from ggrust.plot import scale_dusk, scale_ggsci
+
+    found = []
+    for module, heading in ((scale_ggsci, "Journals (ggsci)"), (scale_dusk, "ggrust")):
+        for function in module.__all__:
+            if not function.startswith("scale_color_"):
+                continue
+            family = function.removeprefix("scale_color_")
+            # Its names are the alias the argument is typed with.
+            typed = inspect.signature(getattr(module, function)).parameters["palette"]
+            names = get_args(getattr(module, str(typed.annotation).split("|")[0].strip()))
+            for name in names:
+                title = family if len(names) == 1 else f"{family} {name}"
+                found.append((heading, f"{family}:{name}", title, None))
+    found.append(("ggrust", "hue", "hue", True))
+    for kind, name in _names_in_refusal("brewer"):
+        found.append((f"ColorBrewer, {kind.lower()}", f"brewer:{name}", name,
+                      kind == "Qualitative"))
+    for _, name in _names_in_refusal("viridis"):
+        found.append(("Viridis", f"viridis:{name}", name, False))
+
+    own = {"key": "cellestial", "name": "Cellestial", "family": ""}
+    ramp = ["#ececec", "#b3d4ff", "#70adfb", "#2885ef", "#0161bd", "#004387", "#012854"]
+    out = {"groups": [{**own, "colors": list(_CATEGORY_COLORS[:8])}],
+           "numbers": [{**own, "colors": ramp}]}
+    for heading, key, title, grouped in found:
+        try:
+            colors = colors_of(key, 8)
+            if grouped is None:
+                # A ramp is stretched to its last colour, however many are asked for; colours
+                # for groups are taken one after another.
+                grouped = colors_of(key, 5)[-1] != colors_of(key, 7)[-1]
+            if grouped:
+                colors_of(key, MANY)
+            else:
+                colors = colors_of(key, 8, numbers=True)
+        except Exception:
+            # One for a few groups and no more.
+            continue
+        kind = "groups" if grouped else "numbers"
+        out[kind].append({"key": key, "name": title, "family": heading, "colors": colors})
+    return out
+
+
+def known(key: str | None, kind: str) -> bool:
+    return key != "cellestial" and any(p["key"] == key for p in palettes()[kind])
+
+
+def ramped(plot, spec: dict, aesthetic: str, default: str | None = None, **options):
+    """The plot with the colours chosen for numbers, or as it was."""
+    key = spec.get("ramp") if known(spec.get("ramp"), "numbers") else default
+    return plot + scale_of(key, aesthetic, **options) if key else plot
+
+
+def written(key: str | None, kind: str, aesthetic: str) -> str:
+    """The scale as a script adds it."""
+    if not known(key, kind):
+        return ""
+    family, _, name = key.partition(":")
+    argument = "option" if family == "viridis" else "palette"
+    return f" + ggrust.scale_{aesthetic}_{family}({f'{argument}={name!r}' if name else ''})"
 
 
 PAGE, INK, SOFT, FAINT = "#1c1c1b", "#d9d6ce", "#8f8b83", "#33322f"

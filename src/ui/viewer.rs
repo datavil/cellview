@@ -17,8 +17,8 @@ use gpui::{
 use serde_json::{json, Value};
 
 use crate::data::{
-    drawn_key, embedding_label, search, thousands, Column, Group, Hit, Info, Kind, Knob, Look,
-    MarkerSet, Params, Suggested, Tips, View, KINDS, NAMED,
+    drawn_key, embedding_label, palette_key, search, thousands, Column, Group, Hit, Info, Kind,
+    Knob, Look, MarkerSet, Params, Suggested, Tips, View, KINDS, NAMED,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -26,7 +26,7 @@ use crate::theme;
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
     card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, plot_row,
-    primary, secondary, spaced, swallow, tab, tile, tip, Standing,
+    primary, secondary, spaced, swallow, swatch, tab, tile, tip, Standing,
 };
 
 pub const TOOLBAR: f32 = 36.;
@@ -49,19 +49,6 @@ const MANY_GENES: usize = 40;
 
 const SAMPLE: &str = "sample:pbmc3k";
 static PBMC3K: &[u8] = include_bytes!("../../samples/pbmc3k.h5ad");
-
-/// The colours on offer, as the engine names them and as they are shown.
-const PALETTES: [(&str, &str); 3] = [
-    ("cellestial", "Cellestial"),
-    ("npg", "Nature"),
-    ("d3", "D3"),
-];
-const RAMPS: [(&str, &str); 4] = [
-    ("cellestial", "Cellestial"),
-    ("viridis", "Viridis"),
-    ("magma", "Magma"),
-    ("mako", "Mako"),
-];
 
 /// A line of the hover card: a name and its value.
 type Line = (String, String);
@@ -145,6 +132,10 @@ pub struct Viewer {
     grouping: Option<String>,
     genes: Vec<String>,
     chosen: Option<String>,
+    /// The group that stands out among the cells.
+    lit: Option<String>,
+    /// The palette `groups` have their colours of.
+    painted_in: String,
 
     groups: Arc<Vec<Group>>,
     markers: Option<(String, Arc<Vec<MarkerSet>>)>,
@@ -205,6 +196,14 @@ impl Viewer {
             InputEvent::Up => this.step_hit(-1, cx),
             InputEvent::Down => this.step_hit(1, cx),
         });
+        // Every tab follows the settings, whichever of them they are changed in.
+        cx.observe_global::<Settings>(|this, cx| {
+            if this.painted_in != cx.global::<Settings>().palette {
+                this.regroup(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         // A closed tab lets go of its data and its picture.
         cx.on_release_in(window, |this, window, _| {
             engine::shared().close(this.data);
@@ -237,6 +236,8 @@ impl Viewer {
             grouping: None,
             genes: Vec::new(),
             chosen: None,
+            lit: None,
+            painted_in: String::new(),
             groups: Arc::default(),
             markers: None,
             finding: false,
@@ -283,6 +284,11 @@ impl Viewer {
     /// Whether something runs, and how far it is where that is known.
     pub fn activity(&self) -> Option<Option<f32>> {
         self.busy.as_ref().map(|b| b.fraction)
+    }
+
+    /// Whether there are data to do something with, and nothing being done.
+    pub fn is_ready(&self) -> bool {
+        self.info.is_some() && self.busy.is_none()
     }
 
     pub fn is_blank(&self) -> bool {
@@ -586,6 +592,8 @@ impl Viewer {
             self.embedding = info.embeddings.first().cloned();
         }
         self.info = Some(Arc::new(info));
+        self.lit = None;
+        self.check_palettes(cx);
         if !self.can_show(self.view) {
             self.view = Some(View::Quality)
                 .filter(|v| self.can_show(*v))
@@ -624,12 +632,12 @@ impl Viewer {
 
     /// Fetches the groups the cells are split into, with their sizes and colours.
     fn regroup(&mut self, cx: &mut Context<Self>) {
+        self.painted_in = cx.global::<Settings>().palette.clone();
         let Some(column) = self.grouping.clone() else {
             self.groups = Arc::default();
             return;
         };
-        let palette = cx.global::<Settings>().palette.clone();
-        let with = json!({ "column": column, "palette": palette });
+        let with = json!({ "column": column, "palette": self.painted_in });
         self.ask_soon("groups", with, cx, move |this, value, _| {
             if this.grouping.as_ref() != Some(&column) {
                 return;
@@ -848,14 +856,21 @@ impl Viewer {
     // -- choosing what to see --------------------------------------------------------
 
     pub fn show(&mut self, view: View, cx: &mut Context<Self>) {
-        if !self.can_show(view) {
+        if self.info.is_none() || self.busy.is_some() {
             return;
+        }
+        self.open = None;
+        // Pressing it is a question why it is pale.
+        self.error = self
+            .why_not(view)
+            .map(|why| format!("{}: {why}", view.label()).into());
+        if self.error.is_some() {
+            return cx.notify();
         }
         if self.view != view {
             self.view = view;
             self.reset_zoom();
         }
-        self.open = None;
         cx.notify();
     }
 
@@ -871,6 +886,7 @@ impl Viewer {
             .as_ref()
             .is_some_and(|i| i.kind(&column) == Some(Kind::Groups));
         self.by = Some(column.clone());
+        self.lit = None;
         self.open = None;
         if grouping {
             self.group_by(column, cx);
@@ -882,6 +898,7 @@ impl Viewer {
         self.open = None;
         if self.grouping.as_ref() != Some(&column) {
             self.grouping = Some(column);
+            self.lit = None;
             self.markers = None;
             self.markers_error = None;
             self.chosen = None;
@@ -919,8 +936,24 @@ impl Viewer {
     pub fn change_settings(&mut self, cx: &mut Context<Self>, with: impl FnOnce(&mut Settings)) {
         settings::change(cx, with);
         self.open = None;
-        self.regroup(cx);
         cx.notify();
+    }
+
+    /// Puts the settings right where they name a palette there is not.
+    fn check_palettes(&self, cx: &mut Context<Self>) {
+        let Some(info) = &self.info else { return };
+        let s = cx.global::<Settings>();
+        let palette = palette_key(&info.palettes.groups, &s.palette);
+        let ramp = palette_key(&info.palettes.numbers, &s.ramp);
+        if (&palette, &ramp) != (&s.palette, &s.ramp) {
+            settings::change(cx, |s| (s.palette, s.ramp) = (palette, ramp));
+        }
+    }
+
+    /// What the cells are coloured by: groups or numbers, as a gene is.
+    fn by_kind(&self) -> Option<Kind> {
+        let by = self.by.as_ref()?;
+        Some(self.info.as_ref()?.kind(by).unwrap_or(Kind::Numbers))
     }
 
     fn typed(&mut self, cx: &mut Context<Self>) {
@@ -1029,13 +1062,7 @@ impl Viewer {
 
     fn look(&self, cx: &App) -> Look {
         let settings = cx.global::<Settings>();
-        let groups = self.view.fills_groups()
-            || self.view != View::Genes
-                && self
-                    .by
-                    .as_ref()
-                    .zip(self.info.as_ref())
-                    .is_some_and(|(by, info)| info.kind(by) == Some(Kind::Groups));
+        let (groups, numbers) = self.view.colors(self.by_kind());
         Look {
             view: self.view,
             embedding: self.embedding.clone(),
@@ -1045,11 +1072,9 @@ impl Viewer {
             chosen: self.chosen.clone(),
             labels: settings.labels,
             arrows: settings.arrows,
-            palette: if groups {
-                settings.palette.clone()
-            } else {
-                settings.ramp.clone()
-            },
+            palette: groups.then(|| settings.palette.clone()),
+            ramp: numbers.then(|| settings.ramp.clone()),
+            lit: self.lit.clone(),
             cutoffs: (
                 self.params.min_genes,
                 self.params.max_genes,
@@ -1361,7 +1386,7 @@ impl Viewer {
     }
 
     pub fn save_plot(&mut self, ending: &'static str, cx: &mut Context<Self>) {
-        if self.info.is_none() {
+        if self.info.is_none() || self.nothing_to_save(cx) {
             return;
         }
         self.save_as(ending, cx, |this, path, cx| {
@@ -1372,7 +1397,21 @@ impl Viewer {
         });
     }
 
+    /// Says so where there is no plot, before a name is asked for one.
+    fn nothing_to_save(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((_, why)) = &self.refused else {
+            return false;
+        };
+        self.error = Some(why.clone());
+        self.open = None;
+        cx.notify();
+        true
+    }
+
     fn save_script(&mut self, cx: &mut Context<Self>) {
+        if self.nothing_to_save(cx) {
+            return;
+        }
         self.save_as("analysis.py", cx, |this, path, cx| {
             let with = json!({ "spec": this.plot_to(&path, cx), "path": path.to_string_lossy() });
             this.ask_soon("save_script", with, cx, |this, r, _| this.saved(path, r));
@@ -1708,62 +1747,128 @@ impl Viewer {
             })
     }
 
+    /// What can be changed of the plot shown, and nothing that would leave it as it is.
     fn image_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (labels, arrows) = {
             let s = cx.global::<Settings>();
             (s.labels, s.arrows)
         };
-        menu(220.)
-            .child(
-                item("menu-labels", "Group names on the cells", labels).on_click(cx.listener(
-                    move |this, _, _, cx| this.change_settings(cx, |s| s.labels = !labels),
-                )),
-            )
-            .child(item("menu-arrows", "Short axes", arrows).on_click(
-                cx.listener(move |this, _, _, cx| this.change_settings(cx, |s| s.arrows = !arrows)),
-            ))
-            .child(divide())
-            .children(self.palette_items(cx))
-            .child(divide())
-            .child(
-                item("menu-reset", "Reset the view", false)
-                    .child(keys("⌘0"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open = None;
-                        this.reset_zoom();
-                        cx.notify();
-                    })),
-            )
-    }
-
-    fn palette_items(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let (palette, ramp) = {
-            let s = cx.global::<Settings>();
-            (s.palette.clone(), s.ramp.clone())
-        };
-        let mut out = vec![heading("GROUPS").into_any_element()];
-        for (key, name) in PALETTES {
-            out.push(
-                item(
-                    SharedString::from(format!("palette-{key}")),
-                    name,
-                    palette == key,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.change_settings(cx, |s| s.palette = key.into())
-                }))
-                .into_any_element(),
-            );
-        }
-        out.push(heading("NUMBERS").into_any_element());
-        for (key, name) in RAMPS {
-            out.push(
-                item(SharedString::from(format!("ramp-{key}")), name, ramp == key)
+        let mut parts: Vec<Vec<gpui::AnyElement>> = Vec::new();
+        let mut first = Vec::new();
+        if self.names_cells() {
+            first.push(
+                item("menu-labels", "Group names on the cells", labels)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change_settings(cx, |s| s.ramp = key.into())
+                        this.change_settings(cx, |s| s.labels = !labels)
                     }))
                     .into_any_element(),
             );
+        }
+        if self.view.on_cells() {
+            first.push(
+                item("menu-arrows", "Short axes", arrows)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_settings(cx, |s| s.arrows = !arrows)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        parts.push(first);
+        parts.push(self.palette_items(cx));
+        if self.zoom > 1.001 {
+            parts.push(vec![item("menu-reset", "Reset the view", false)
+                .child(keys("⌘0"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open = None;
+                    this.reset_zoom();
+                    cx.notify();
+                }))
+                .into_any_element()]);
+        }
+        parts.retain(|p| !p.is_empty());
+        if parts.is_empty() {
+            let none = label("This plot has nothing to change");
+            parts.push(vec![div()
+                .px(px(8.))
+                .py(px(4.))
+                .child(none)
+                .into_any_element()]);
+        }
+        let mut lines: Vec<gpui::AnyElement> = Vec::new();
+        for part in parts {
+            if !lines.is_empty() {
+                lines.push(divide().into_any_element());
+            }
+            lines.extend(part);
+        }
+        menu(260.).child(
+            div()
+                .id("image-items")
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .max_h(px(380.))
+                .overflow_y_scroll()
+                .children(lines),
+        )
+    }
+
+    /// Whether the names of groups can be written on the cells.
+    fn names_cells(&self) -> bool {
+        self.view == View::Embedding && self.by_kind() == Some(Kind::Groups)
+    }
+
+    /// The palettes the plot shown can be drawn in. The menu stays while they are tried.
+    fn palette_items(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let Some(info) = &self.info else {
+            return Vec::new();
+        };
+        let (groups, numbers) = self.view.colors(self.by_kind());
+        let s = cx.global::<Settings>();
+        let (palette, ramp) = (s.palette.clone(), s.ramp.clone());
+        let mut out = Vec::new();
+        for (of_groups, list, now, title) in [
+            (true, &info.palettes.groups, palette, "GROUPS"),
+            (false, &info.palettes.numbers, ramp, "NUMBERS"),
+        ] {
+            if !(if of_groups { groups } else { numbers }) {
+                continue;
+            }
+            if groups && numbers {
+                out.push(heading(title).into_any_element());
+            }
+            let mut family = "";
+            for p in list {
+                if p.family != family {
+                    family = &p.family;
+                    out.push(
+                        div()
+                            .px(px(8.))
+                            .pt(px(6.))
+                            .pb(px(2.))
+                            .child(label(family.to_string()))
+                            .into_any_element(),
+                    );
+                }
+                let key = p.key.clone();
+                let id = format!("{}-{key}", if of_groups { "palette" } else { "ramp" });
+                out.push(
+                    item(SharedString::from(id), p.name.clone(), now == key)
+                        .flex_none()
+                        .child(swatch(&p.colors))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            let key = key.clone();
+                            settings::change(cx, |s| {
+                                *(if of_groups {
+                                    &mut s.palette
+                                } else {
+                                    &mut s.ramp
+                                }) = key
+                            });
+                        }))
+                        .into_any_element(),
+                );
+            }
         }
         out
     }
@@ -2283,7 +2388,18 @@ impl Viewer {
         total: usize,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let chosen = self.view == View::Volcano && self.chosen.as_ref() == Some(&g.name);
+        let on_map = self.view == View::Embedding;
+        let marked = match self.view {
+            View::Volcano => &self.chosen,
+            View::Embedding => &self.lit,
+            _ => &None,
+        };
+        let chosen = marked.as_ref() == Some(&g.name);
+        let does = match self.view {
+            View::Volcano => "click to compare it · ",
+            View::Embedding => "click to light it up · ",
+            _ => "",
+        };
         let editing = match &self.editing {
             Some((Editing::Group(name), field, _)) if *name == g.name => Some(field.clone()),
             _ => None,
@@ -2309,7 +2425,7 @@ impl Viewer {
                     .when(chosen, |d| d.bg(theme::sunken()))
                     .hover(|s| s.bg(theme::sunken()))
                     .tooltip(tip(format!(
-                        "{share:.1}% of the cells · double-click to name"
+                        "{share:.1}% of the cells · {does}double-click to name"
                     )))
                     .child(div().flex_none().size(px(8.)).rounded_full().bg(g.hue()))
                     .child(match editing {
@@ -2344,12 +2460,15 @@ impl Viewer {
                     )
                     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                         if e.click_count() >= 2 {
+                            this.lit = None;
                             return this.edit(Editing::Group(to_edit.clone()), window, cx);
                         }
                         this.chosen = Some(name.clone());
                         // The cells in their groups again, after a gene.
-                        if this.view == View::Embedding && this.by != this.grouping {
+                        if on_map && this.by != this.grouping {
                             this.by = this.grouping.clone();
+                        } else if on_map {
+                            this.lit = Some(name.clone()).filter(|n| this.lit.as_ref() != Some(n));
                         }
                         cx.notify();
                     })),
@@ -2954,7 +3073,7 @@ impl Viewer {
                     .flex()
                     .flex_col()
                     .gap(px(1.))
-                    .max_h(px(340.))
+                    .max_h(px(400.))
                     .overflow_y_scroll()
                     .children(items),
             );
@@ -3014,7 +3133,7 @@ impl Viewer {
                 },
             ));
             let labels = cx.global::<Settings>().labels;
-            if info.kind(&by) == Some(Kind::Groups) {
+            if self.names_cells() {
                 pills.push(
                     pill("labels", "Names on cells", labels)
                         .debug_selector(|| "labels".into())
@@ -3094,14 +3213,23 @@ impl Viewer {
                 },
             ));
         }
-        if self.view.fills_groups() || matches!(self.view, View::Embedding | View::Genes) {
-            pills.push(self.pill_with_menu(
-                Dropdown::Palette,
-                "palette",
-                "Palette ▾".into(),
-                cx,
-                |this, cx| this.palette_items(cx),
-            ));
+        let (groups, numbers) = self.view.colors(self.by_kind());
+        if groups || numbers {
+            let s = cx.global::<Settings>();
+            let (list, key) = if groups {
+                (&info.palettes.groups, &s.palette)
+            } else {
+                (&info.palettes.numbers, &s.ramp)
+            };
+            let name = match list.iter().find(|p| p.key == *key) {
+                Some(p) if groups != numbers => format!("Palette: {} ▾", p.name),
+                _ => "Palette ▾".into(),
+            };
+            pills.push(
+                self.pill_with_menu(Dropdown::Palette, "palette", name, cx, |this, cx| {
+                    this.palette_items(cx)
+                }),
+            );
         }
         if self.zoom > 1.001 {
             pills.push(
@@ -3504,6 +3632,8 @@ impl Viewer {
             menu: self.open.is_some(),
             listing: self.listing,
             drawn: self.drawn.iter().cloned().collect(),
+            hues: self.groups.iter().map(|g| g.color.clone()).collect(),
+            lit: self.lit.clone(),
             saved: self.saved.clone(),
         }
     }
@@ -3534,5 +3664,7 @@ pub struct Seen {
     pub menu: bool,
     pub listing: bool,
     pub drawn: std::collections::BTreeSet<String>,
+    pub hues: Vec<String>,
+    pub lit: Option<String>,
     pub saved: Option<PathBuf>,
 }

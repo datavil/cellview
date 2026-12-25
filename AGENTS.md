@@ -22,6 +22,9 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
 
 - A new plot is a `View` in `src/data.rs`, placed in `KINDS`, with its drawing in `build`
   and its line in `script_plot` in the engine. The list of plots follows from `KINDS`.
+- No list of palettes is kept here: `palettes()` in the engine asks ggrust. Names are
+  `<scale>:<palette>`, as in `brewer:Set2`. `View::colors` says which kind a plot takes;
+  a menu offers only what changes the plot shown.
 - The engine notes each plot drawn in `drawn.json` beside the file's analysis; the names
   are those of `drawn_key`.
 

@@ -119,9 +119,58 @@ class TestEngine(unittest.TestCase):
 
     def test_a_gene_and_a_number_colour_the_cells(self):
         for by in ("CST3", "total_counts", None):
-            for palette in (None, "viridis", "magma"):
-                out = self.engine.ask("plot", spec=spec("embedding", by=by, palette=palette))
+            for ramp in (None, "viridis:viridis", "viridis:magma"):
+                out = self.engine.ask("plot", spec=spec("embedding", by=by, ramp=ramp))
                 self.assertEqual(len(out["tooltips"][0]["targets"]["x"]), 2638)
+
+    def test_every_palette_of_ggrust_is_offered_and_changes_the_plots(self):
+        offered = self.info["palettes"]
+        for kind, some in (("groups", {"npg:nrc", "d3:category20", "brewer:Set2", "hue"}),
+                           ("numbers", {"viridis:turbo", "brewer:Blues", "brewer:RdBu"})):
+            keys = [p["key"] for p in offered[kind]]
+            self.assertLessEqual(some, set(keys))
+            self.assertEqual(len(keys), len(set(keys)))
+            self.assertTrue(all(len(p["colors"]) > 5 for p in offered[kind]))
+        # No two draw the same.
+        for kind, option, view in (("groups", "palette", "sizes"), ("numbers", "ramp", "dotplot")):
+            drawn = {
+                self.engine.ask("plot", spec=spec(view, genes=["CST3"], **{option: p["key"]}))["png"]
+                for p in offered[kind]
+            }
+            # But for D3's twenty colours, which begin with its ten.
+            self.assertEqual(len(drawn), len(offered[kind]) - (kind == "groups"), kind)
+        # Those for groups alone are not offered for numbers.
+        numbers = {p["key"] for p in offered["numbers"]}
+        self.assertFalse(numbers & {"npg:nrc", "nejm:default", "brewer:Set2", "dusk:distinct"})
+        self.assertLessEqual({"dusk:blue", "dusk:diverging"}, numbers)
+        # Every plot that has colours to choose takes them.
+        for view, option in (
+            ("embedding", "palette"), ("violin", "palette"), ("box", "palette"),
+            ("ridge", "palette"), ("histogram", "palette"), ("sizes", "palette"),
+            ("tracks", "palette"), ("heatmap", "palette"), ("heatmap", "ramp"),
+            ("dotplot", "ramp"), ("matrix", "ramp"), ("stacked", "ramp"), ("density", "ramp"),
+            ("genes", "ramp"), ("scatter", "ramp"),
+        ):
+            key = {"palette": "brewer:Dark2", "ramp": "viridis:plasma"}[option]
+            with self.subTest(view=view, option=option):
+                plain = self.engine.ask("plot", spec=spec(view, genes=["CST3"]))["png"]
+                other = self.engine.ask("plot", spec=spec(view, genes=["CST3"], **{option: key}))
+                self.assertNotEqual(plain, other["png"])
+
+    def test_a_palette_shorter_than_the_groups_is_still_used(self):
+        def colors(palette):
+            groups = self.engine.ask("groups", column="leiden", palette=palette)["groups"]
+            return [g["color"] for g in groups]
+
+        short = colors("brewer:Set2")
+        self.assertGreater(len(short), 8)
+        self.assertEqual(len(set(short)), len(short))
+        self.assertEqual(short[0].lower(), "#66c2a5")
+
+    def test_a_group_is_lit_among_the_rest(self):
+        plain = self.engine.ask("plot", spec=spec("embedding"))["png"]
+        self.assertNotEqual(plain, self.engine.ask("plot", spec=spec("embedding", lit="2"))["png"])
+        self.assertEqual(plain, self.engine.ask("plot", spec=spec("embedding", lit="no"))["png"])
 
     def test_naming_clusters_adds_a_column_and_outlives_the_window(self):
         first = self.engine.ask("groups", column="leiden")["groups"][0]
@@ -186,13 +235,16 @@ class TestEngine(unittest.TestCase):
         folder = Path(self.folder.name) / "plots"
         folder.mkdir()
         lines = []
-        for view in ("density", "genes", "blend", "violin", "box", "ridge", "histogram", "sizes",
+        for view in ("embedding", "heatmap", "density", "genes", "blend", "violin", "box", "ridge", "histogram", "sizes",
                      "tracks", "scatter", "highest", "stacked"):
             for genes in (["CST3", "NKG7"], ["CST3"]):
                 if view == "blend" and len(genes) < 2:
                     continue
                 to = folder / f"{view}{len(genes)}.py"
-                self.engine.ask("save_script", spec=spec(view, genes=genes), path=str(to))
+                # Once in the usual colours and once in others.
+                other = {} if len(genes) == 1 else {
+                    "palette": "brewer:Set2", "ramp": "viridis:magma", "lit": "1"}
+                self.engine.ask("save_script", spec=spec(view, genes=genes, **other), path=str(to))
                 text = to.read_text()
                 # The analysis is the same in each, and is made once.
                 head, plot = text[: text.index("plot = ")], text[text.index("plot = "):]

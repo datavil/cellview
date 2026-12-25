@@ -151,6 +151,8 @@ pub fn menu(width: f32) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(1.))
+        // What is under it hears nothing of the pointer: the wheel would magnify the plot.
+        .occlude()
         .on_mouse_down(MouseButton::Left, swallow)
 }
 
@@ -232,8 +234,21 @@ pub fn divide() -> impl IntoElement {
     div().flex_none().my(px(3.)).h(px(1.)).bg(theme::border())
 }
 
+/// A few colours in a row, to show a palette by.
+pub fn swatch(colors: &[String]) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .rounded(px(3.))
+        .overflow_hidden()
+        .children(colors.iter().map(|c| {
+            let color = gpui::Rgba::try_from(c.as_str()).unwrap_or(gpui::rgb(0x999999));
+            div().w(px(9.)).h(px(11.)).bg(color)
+        }))
+}
+
 /// The heading of a group of menu items.
-pub fn heading(text: &'static str) -> impl IntoElement {
+pub fn heading(text: &str) -> impl IntoElement {
     div()
         .px(px(8.))
         .pt(px(4.))
