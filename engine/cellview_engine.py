@@ -238,6 +238,8 @@ class Dataset:
             self.kinds[layer["name"]] = layer_kind(self.raw, layer["name"])
         # What the analysis starts from, where that is not all of the file.
         self.start = None
+        # The embeddings Cytoplex left in the file, which the script has to attach as well.
+        self.attached: list[str] = []
         self._name_layers()
         self.counts = self._first("counts", prefer=("counts", "raw_counts"))
         self.atlas = self.raw
@@ -372,6 +374,7 @@ class Dataset:
                 continue
             try:
                 self.raw = self.raw.with_embedding(name, values)
+                self.attached.append(name)
             except Exception as error:
                 self.notes.append(f"The embedding {name} was left out: {explain(error)}")
 
@@ -1447,6 +1450,13 @@ class Dataset:
                 source = copy
             options = "".join(f", {k}={quoted(v)}" for k, v in self.scan_arguments.items())
             out.append(f"atlas = cp.scan({source}{options})")
+            kept = [n for n in self.attached
+                    if self.params is None or n.lower() not in VELOCITIES]
+            if kept:
+                if self.source == self.path:
+                    out += ["import anndata", f'data = anndata.read_h5ad({source}, backed="r")']
+                out += [f"for name in {quoted(kept)}:",
+                        "    atlas = atlas.with_embedding(name, data.obsm[name].astype(float))"]
         if self.params is not None:
             store = quoted(self.path.stem + "-analysis.cpx")
             out += ["", *self.steps({**DEFAULTS, **self.params})]
@@ -1463,10 +1473,6 @@ class Dataset:
                     "})",
                     'atlas = atlas.join_cells(names, on="cell_id")',
                 ]
-        if self.format in ("H5AD", "Zarr") and self.params is None:
-            for e in self.schema["embeddings"]:
-                if e["axis"] == "cells":
-                    out.append(f"# The stored embedding {e['name']} is attached with with_embedding().")
         if spec["view"] == "grid":
             plot = self.script_grid(spec)
         else:

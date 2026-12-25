@@ -510,12 +510,14 @@ class TestEngine(unittest.TestCase):
         for view in ("embedding", "dotplot", "quality"):
             self.assertEqual(self.engine.ask("plot", data="z", spec=spec(view, **by))["png"],
                              self.engine.ask("plot", data="h", spec=spec(view, **by))["png"], view)
-        script = Path(self.folder.name) / "from_zarr.py"
-        self.engine.ask("save_script", data="z", spec=spec("embedding", **by), path=str(script))
-        self.assertIn("read_zarr", script.read_text("utf-8"))
-        ran = subprocess.run([sys.executable, script.name], cwd=script.parent,
-                             capture_output=True, text=True)
-        self.assertEqual(ran.returncode, 0, ran.stderr)
+        # The script of either runs, with the map that is stored in it.
+        for one, reads in (("z", "read_zarr"), ("h", "read_h5ad")):
+            script = Path(self.folder.name) / f"from_{one}.py"
+            self.engine.ask("save_script", data=one, spec=spec("embedding", **by), path=str(script))
+            self.assertIn(reads, script.read_text("utf-8"))
+            ran = subprocess.run([sys.executable, script.name], cwd=script.parent,
+                                 capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
 
         # What was read is not shown for a folder that was changed inside.
         data[:300].copy().write_zarr(folder)
