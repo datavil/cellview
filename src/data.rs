@@ -14,7 +14,11 @@ pub struct Info {
     /// Cells shown, and cells in the file.
     pub cells: usize,
     pub cells_read: usize,
+    /// The most variable first, once the engine ranked them.
     pub genes: Vec<String>,
+    /// How many of those are highly variable.
+    #[serde(default)]
+    pub variable: usize,
     pub columns: Vec<Column>,
     pub embeddings: Vec<String>,
     /// What the values the plots read are: counts, log or normalized.
@@ -858,14 +862,14 @@ impl Hit {
 }
 
 /// Genes and columns that match, the closest first: the name itself, then those that
-/// start with it, then those that hold it somewhere.
+/// start with it, then those that hold it somewhere; of two alike, the gene that varies more.
 pub fn search(info: &Info, text: &str, most: usize) -> Vec<Hit> {
     let text = text.trim().to_lowercase();
     if text.is_empty() {
         return Vec::new();
     }
     let mut found: Vec<(u8, usize, Hit)> = Vec::new();
-    let mut look = |name: &String, hit: fn(String) -> Hit| {
+    let mut look = |name: &String, place: usize, hit: fn(String) -> Hit| {
         let lower = name.to_lowercase();
         let rank = if lower == text {
             0
@@ -876,17 +880,28 @@ pub fn search(info: &Info, text: &str, most: usize) -> Vec<Hit> {
         } else {
             return;
         };
-        found.push((rank, name.len(), hit(name.clone())));
+        found.push((rank, place, hit(name.clone())));
     };
     for column in info.columns.iter().filter(|c| c.kind != Kind::Text) {
-        look(&column.name, Hit::Column);
+        look(&column.name, 0, Hit::Column);
     }
-    for gene in &info.genes {
-        look(gene, Hit::Gene);
+    for (i, gene) in info.genes.iter().enumerate() {
+        look(gene, i + 1, Hit::Gene);
     }
-    found.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.name().cmp(b.2.name())));
+    found.sort_by_key(|f| (f.0, f.1));
     found.truncate(most);
     found.into_iter().map(|(_, _, hit)| hit).collect()
+}
+
+/// Genes to begin with: those that vary most, without those chosen already.
+pub fn suggest(info: &Info, chosen: &[String], most: usize) -> Vec<String> {
+    info.genes
+        .iter()
+        .take(info.variable)
+        .filter(|g| !chosen.contains(g))
+        .take(most)
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
@@ -906,6 +921,18 @@ mod tests {
             .map(|h| h.name().to_string())
             .collect();
         assert_eq!(names, ["CD3", "CD3D", "CD3E", "ACD3"]);
+        // The genes are in the order of how much they vary.
+        let info = Info {
+            genes: ["ACD3", "CD3E", "CD3GAP", "CD3D"]
+                .map(String::from)
+                .to_vec(),
+            variable: 3,
+            ..info
+        };
+        let hits = search(&info, "cd3", 10);
+        let names: Vec<_> = hits.iter().map(|h| h.name()).collect();
+        assert_eq!(names, ["CD3E", "CD3GAP", "CD3D", "ACD3"]);
+        assert_eq!(suggest(&info, &["CD3E".into()], 5), ["ACD3", "CD3GAP"]);
         assert!(search(&info, "  ", 10).is_empty());
     }
 

@@ -1122,7 +1122,12 @@ mod tests {
         until(&view, cx, "the map", |_| true);
 
         // A gene is found by a part of its name, and colours the cells.
+        // Those that vary most are offered before a name is typed, and by the panel.
         click(cx, "search-field");
+        let offered = seen(&view, cx);
+        assert!(offered.listing);
+        assert_eq!(offered.hits[..3], ["PPBP", "LYZ", "S100A9"]);
+        assert!(cx.debug_bounds("offer-0").is_some());
         cx.simulate_input("cst3");
         assert!(cx.debug_bounds("hit-0").is_some());
         cx.simulate_keystrokes("enter");

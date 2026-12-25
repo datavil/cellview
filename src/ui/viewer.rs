@@ -17,8 +17,9 @@ use gpui::{
 use serde_json::{json, Map, Value};
 
 use crate::data::{
-    drawn_key, embedding_label, palette_key, search, thousands, Column, Group, Hit, Info, Kind,
-    Knob, Look, MarkerSet, Opt, OptKind, Params, Section, Suggested, Tips, View, KINDS, NAMED,
+    drawn_key, embedding_label, palette_key, search, suggest, thousands, Column, Group, Hit, Info,
+    Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Section, Suggested, Tips, View, KINDS,
+    NAMED,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -181,6 +182,8 @@ pub struct Viewer {
     detail: Option<closer::Detail>,
     shapes: closer::Shaped,
     closing_in: Option<Task<()>>,
+    /// Whether the genes were put in order for these data.
+    ranked: bool,
     /// The plot that could not be drawn, and why.
     refused: Option<(String, SharedString)>,
     /// Where the plot was last painted.
@@ -284,6 +287,7 @@ impl Viewer {
             detail: None,
             shapes: None,
             closing_in: None,
+            ranked: false,
             refused: None,
             painted: Rc::default(),
             zoom: 1.,
@@ -293,7 +297,7 @@ impl Viewer {
             hover: None,
             open: None,
             shut: None,
-            parts: HashSet::from([Part::Groups]),
+            parts: HashSet::from([Part::Groups, Part::Genes]),
             editing: None,
             hits: Vec::new(),
             highlight: 0,
@@ -373,6 +377,7 @@ impl Viewer {
 
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input.read(cx).focus_handle(cx));
+        self.offer_genes(cx);
     }
 
     // -- talking to the engine -------------------------------------------------------
@@ -595,7 +600,7 @@ impl Viewer {
                     return;
                 };
                 this.parts = if info.analysed || !info.has_counts {
-                    HashSet::from([Part::Groups])
+                    HashSet::from([Part::Groups, Part::Genes])
                 } else {
                     HashSet::from([Part::Cutoffs, Part::Steps])
                 };
@@ -620,6 +625,7 @@ impl Viewer {
             }
         };
         self.revision += 1;
+        self.ranked = false;
         self.params = info.params.clone();
         self.drawn = info.drawn.iter().cloned().collect();
         let known = |c: &Option<String>| c.as_ref().is_some_and(|c| info.kind(c).is_some());
@@ -763,7 +769,7 @@ impl Viewer {
         self.grouping = self.by.clone();
         self.embedding = Some("X_umap".into());
         self.view = View::Embedding;
-        self.parts.insert(Part::Groups);
+        self.parts.extend([Part::Groups, Part::Genes]);
         self.parts.remove(&Part::Cutoffs);
         self.reset_zoom();
         self.take(value, cx);
@@ -1006,12 +1012,37 @@ impl Viewer {
     fn typed(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_string();
         self.hits = match &self.info {
+            Some(info) if text.trim().is_empty() => suggest(info, &self.genes, 40)
+                .into_iter()
+                .map(Hit::Gene)
+                .collect(),
             Some(info) => search(info, &text, 40),
             None => Vec::new(),
         };
         self.highlight = 0;
         self.listing = self.info.is_some() && !text.trim().is_empty() && !looks_like_path(&text);
         cx.notify();
+    }
+
+    /// Lists the genes that vary most, for want of a name to look for.
+    fn offer_genes(&mut self, cx: &mut Context<Self>) {
+        self.typed(cx);
+        self.listing |= !self.hits.is_empty();
+    }
+
+    /// Has the genes put in order, those first that vary most among the cells. Asked for once
+    /// the plot is there, which it would keep waiting.
+    fn rank_genes(&mut self, cx: &mut Context<Self>) {
+        self.ranked = true;
+        self.ask_soon("rank_genes", json!({}), cx, |this, value, _| {
+            let Ok(mut value) = value else { return };
+            let genes: Option<Vec<String>> = serde_json::from_value(value["genes"].take()).ok();
+            if let (Some(info), Some(genes)) = (&mut this.info, genes) {
+                let info = Arc::make_mut(info);
+                info.genes = genes;
+                info.variable = value["variable"].as_u64().unwrap_or(0) as usize;
+            }
+        });
     }
 
     fn step_hit(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -1028,6 +1059,8 @@ impl Viewer {
         if text.is_empty() {
             if self.info.is_none() {
                 self.prompt_open(false, window, cx);
+            } else if self.listing {
+                self.pick_hit(self.highlight, cx);
             }
             return;
         }
@@ -1250,6 +1283,9 @@ impl Viewer {
             .spec(width as u32, height as u32, (scale * 100.).round() / 100.);
         let key = format!("{}{spec}", self.revision);
         if self.picture.as_ref().is_some_and(|p| p.key == key) {
+            if !self.ranked {
+                self.rank_genes(cx);
+            }
             return self.look_closer(spec, window, cx);
         }
         if self.refused.as_ref().is_some_and(|(k, _)| *k == key) {
@@ -1583,6 +1619,9 @@ impl Viewer {
                 }
                 if let Some(times) = what.strip_prefix("zoom:") {
                     this.magnify(times.parse().unwrap_or(1.), cx);
+                }
+                if what == "genes" {
+                    this.offer_genes(cx);
                 }
                 if let Some(text) = what.strip_prefix("find:") {
                     this.input
@@ -2070,6 +2109,7 @@ impl Viewer {
         let ready = if path { !empty } else { !self.hits.is_empty() };
         let hint = match (&self.info, empty) {
             (None, _) => "h5ad, 10x h5 or folder, zarr or cpx; or drop it here",
+            (Some(_), true) if self.listing => "The genes that vary most among the cells",
             (Some(_), true) => "Colours the cells, and joins the gene plots",
             (Some(_), false) if path => "↵ to open it here",
             (Some(_), false) => "↑↓ to choose · ↵ to show · esc to close",
@@ -2084,6 +2124,7 @@ impl Viewer {
                 div()
                     .id("search-field")
                     .debug_selector(|| "search-field".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.offer_genes(cx)))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -2148,6 +2189,13 @@ impl Viewer {
             })
     }
 
+    /// The place of a gene among the highly variable ones.
+    fn variability(&self, gene: &str) -> Option<usize> {
+        let info = self.info.as_ref()?;
+        let ranked = info.genes.iter().take(info.variable);
+        ranked.into_iter().position(|g| g == gene).map(|i| i + 1)
+    }
+
     fn results(&self, text: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         // Twelve at a time, with the one chosen always among them.
@@ -2175,8 +2223,11 @@ impl Viewer {
                             .child(clip(hit.name(), 30)),
                     )
                     .child(label(match hit {
-                        Hit::Gene(_) => "gene",
-                        Hit::Column(_) => "cells",
+                        Hit::Gene(gene) => match self.variability(gene) {
+                            Some(place) => format!("variable · {place}"),
+                            None => "gene".into(),
+                        },
+                        Hit::Column(_) => "cells".into(),
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_hit(i, cx)))
                     .into_any_element(),
@@ -2639,11 +2690,19 @@ impl Viewer {
             Some(note),
             cx,
             |this, cx| {
+                let offered = this.offered_genes(cx);
                 if this.genes.is_empty() {
                     return div()
-                        .text_size(px(10.5))
-                        .text_color(theme::faint())
-                        .child("Dots, Heatmap, Matrix and Stacked draw the marker genes of each group. Search for genes to draw those.")
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme::faint())
+                                .child("Dots, Heatmap, Matrix and Stacked draw the marker genes of each group. Search for genes to draw those."),
+                        )
+                        .children(offered)
                         .into_any_element();
                 }
                 let chips: Vec<_> = this
@@ -2687,6 +2746,7 @@ impl Viewer {
                     .flex_col()
                     .gap(px(8.))
                     .child(div().flex().flex_wrap().gap(px(4.)).children(chips))
+                    .children(offered)
                     .child(
                         div().flex().child(
                             secondary("clear-genes", "Draw the markers instead").on_click(
@@ -2699,6 +2759,28 @@ impl Viewer {
                     )
                     .into_any_element()
             },
+        )
+    }
+
+    /// The genes that vary most, a press away.
+    fn offered_genes(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let genes = suggest(self.info.as_ref()?, &self.genes, 10);
+        if genes.is_empty() {
+            return None;
+        }
+        let chips = genes.into_iter().enumerate().map(|(i, gene)| {
+            chip(("offer", i), clip(&gene, 20), false)
+                .debug_selector(move || format!("offer-{i}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_gene(&gene, cx)))
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(label("Most variable"))
+                .child(div().flex().flex_wrap().gap(px(4.)).children(chips))
+                .into_any_element(),
         )
     }
 
@@ -4115,6 +4197,7 @@ impl Viewer {
             tune: json!(self.tunes.get(&self.view)),
             saved: self.saved.clone(),
             sharp: self.detail.as_ref().map(|d| d.scale),
+            hits: self.hits.iter().map(|h| h.name().to_string()).collect(),
         }
     }
 
@@ -4151,6 +4234,7 @@ pub struct Seen {
     pub saved: Option<PathBuf>,
     /// The scale of the part in sight, where it is drawn by itself.
     pub sharp: Option<f32>,
+    pub hits: Vec<String>,
 }
 
 #[cfg(test)]

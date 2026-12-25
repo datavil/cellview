@@ -172,6 +172,17 @@ class TestEngine(unittest.TestCase):
                         self.assertEqual(listed(first) - listed(out), idle.get(key, 0), key)
         self.assertLessEqual(some, seen)
 
+    def test_the_most_variable_genes_come_first(self):
+        ranked = self.engine.ask("rank_genes")
+        self.assertEqual(sorted(ranked["genes"]), sorted(self.info["genes"]))
+        self.assertLessEqual({"PPBP", "LYZ", "S100A9", "GNLY", "NKG7"}, set(ranked["genes"][:30]))
+        self.assertEqual(ranked["variable"], 2000)
+        # Before an analysis too.
+        copy = Path(self.folder.name) / "raw.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        self.engine.ask("open", data="raw", path=str(copy))
+        self.assertIn("LYZ", self.engine.ask("rank_genes", data="raw")["genes"][:5])
+
     def test_any_part_of_a_plot_can_be_drawn_from_its_shapes(self):
         for one in (spec("embedding"), spec("heatmap", genes=["CST3"])):
             svg = self.engine.ask("shapes", spec=one)["svg"]

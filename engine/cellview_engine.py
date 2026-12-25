@@ -57,6 +57,10 @@ SYMBOLS = ("feature_name", "gene_symbols", "gene_symbol", "gene_names", "gene_na
 NAMES = "annotation"
 # An SVG longer than this, of some half a million cells, is not sent to the window.
 MOST_SHAPES = 40_000_000
+# What tables of genes call how variable a gene is, and whether more of it is more variable.
+VARIABLE = (("variances_norm", True), ("highly_variable_rank", False),
+            ("dispersions_norm", True), ("vst.variance.standardized", True),
+            ("residual_variances", True), ("dispersions", True))
 # More groups than this are not a grouping anyone reads from a legend.
 MAX_GROUPS = 100
 
@@ -431,6 +435,50 @@ class Dataset:
             self.genes = ids
         self.gene_set = set(self.genes)
         self.gene_names = dict(zip(ids, self.genes, strict=True))
+        self.by_variance, self.variable = self._by_variance(table)
+        self.gene_rank = False
+
+    def _by_variance(self, table) -> tuple[list[str] | None, int]:
+        """The genes, those that vary most among the cells first, and how many are marked as
+        highly variable. None where the table does not say."""
+        import polars as pl
+
+        found = next(((name, down) for name, down in VARIABLE if name in table.columns
+                      and table[name].dtype.is_numeric()), None)
+        if found is None:
+            return None, 0
+        name, down = found
+        marked = pl.lit(False)
+        if table.schema.get("highly_variable") == pl.Boolean:
+            marked = pl.col("highly_variable").fill_null(False)
+        order = table.select(
+            pl.Series("gene", self.genes), marked.alias("marked"),
+            pl.col(name).cast(pl.Float64).fill_nan(None).alias("by"),
+        ).sort(["marked", "by"], descending=[True, down], nulls_last=True, maintain_order=True)
+        return order["gene"].to_list(), int(order["marked"].sum())
+
+    def rank_genes(self) -> dict:
+        """The genes, the most variable first.
+
+        By their variance in the counts against what is usual at their mean (Seurat's
+        third way), where there are counts. The score of the analysis is relative to genes
+        of a like mean, which puts genes hardly any cell has at the head.
+        """
+        if not self.gene_rank:
+            most = min(int((self.params or DEFAULTS)["n_top_genes"]), len(self.genes))
+            has = {layer["name"] for layer in self.schema["layers"]}
+            try:
+                if self.counts in has:
+                    plan = self.shown.hvg(layer=self.counts, flavor="seurat_v3", n_top_genes=most)
+                    table = plan.genes.to_polars()
+                    self.by_variance, self.variable = self._by_variance(table)
+                elif self.by_variance is None:
+                    plan = self.shown.hvg(layer=self.layer, n_top_genes=most)
+                    self.by_variance, self.variable = self._by_variance(plan.genes.to_polars())
+            except Exception as error:  # noqa: BLE001 (an order is no reason to fail)
+                print(f"the genes could not be ranked: {error}", file=sys.stderr)
+            self.gene_rank = True
+        return {"genes": self.by_variance or self.genes, "variable": self.variable}
 
     # -- describing it -----------------------------------------------------------------
 
@@ -472,7 +520,9 @@ class Dataset:
             "format": self.format,
             "cells": self.shown.count_cells(),
             "cells_read": self.raw.count_cells(),
-            "genes": self.genes,
+            # The most variable first, as they are suggested.
+            "genes": self.by_variance or self.genes,
+            "variable": self.variable,
             "columns": self.columns(),
             "embeddings": embeddings,
             "layers": [{"name": n, "kind": k} for n, k in self.kinds.items()],
@@ -1541,6 +1591,8 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.plot(request["spec"])
     if op == "shapes":
         return data.shapes(request["spec"])
+    if op == "rank_genes":
+        return data.rank_genes()
     if op == "groups":
         return {"groups": data.groups(request["column"], request.get("palette"))}
     if op == "markers":
