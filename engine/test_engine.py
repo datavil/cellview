@@ -472,6 +472,24 @@ class TestEngine(unittest.TestCase):
         other = self.engine.ask("passing", data="code", params={**finer, "n_neighbors": 20})
         self.assertIn("n_neighbors=20", other["code"])
 
+    def test_an_analysis_of_log_values_comes_back(self):
+        import anndata
+        import numpy as np
+        import scipy.sparse as sparse
+
+        data = anndata.read_h5ad(SAMPLE)[:400].copy()
+        counts = sparse.csr_matrix(data.X, dtype=np.float32)
+        share = 1e4 / np.asarray(counts.sum(axis=1)).ravel()
+        data.X = (sparse.diags(share.astype(np.float32)) @ counts).tocsr().log1p()
+        data.layers.clear()
+        path = Path(self.folder.name) / "log.h5ad"
+        data.write_h5ad(path)
+        self.assertFalse(self.engine.ask("open", data="l", path=str(path))["has_counts"])
+        done = self.engine.ask("analyse", data="l", params={})
+        self.engine.post("close", data="l")
+        again = self.engine.ask("open", data="m", path=str(path))
+        self.assertEqual((again["analysed"], again["layer"]), (True, done["layer"]))
+
     def test_the_saved_script_gives_the_same_clusters(self):
         folder = Path(self.folder.name) / "script"
         folder.mkdir()

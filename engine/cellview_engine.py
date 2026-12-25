@@ -404,7 +404,7 @@ class Dataset:
             )
         else:
             kinds = {**self.kinds, "log1p": "log"}
-            self.layer = "log1p" if "log1p" in layers else self.layer
+            self.layer = "log1p" if "log1p" in layers else self._start_layer()
         self.layer_says = kinds.get(self.layer, "unknown")
         self.shown = self.atlas.with_default_layer(self.layer) if self.layer else self.atlas
         self._apply_names()
