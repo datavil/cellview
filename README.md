@@ -12,7 +12,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Opens** h5ad, 10x (h5 or matrix folder), zarr and cpx: by dialog, by path, or dropped
   on the window. Of a 10x file with surface proteins or peaks, the genes are read. A tissue
   section (`spatial`) is drawn as in its picture, the right way up and to scale. A sample,
-  PBMC 3k, is built in.
+  PBMC 3k, is built in. Four more are downloaded when first opened (7 to 37 MB): the pancreas
+  with RNA velocities, a brain section, blood with and without interferon, and PBMC 10k.
 - **One window, one dataset.** Tabs are views of it, each with its own plot, genes, settings
   and grid; the analysis, the cutoffs and the names of groups are the same in all. Opening
   another file replaces the data for every tab; `⌘N` opens a window for a second one.
@@ -60,7 +61,8 @@ cargo run --release -- cells.h5ad more.h5ad   # a window for each
 
 [`uv`](https://docs.astral.sh/uv/) has to be installed. The first time a file is opened,
 cellview uses it to put Python, Cytoplex and Cellestial into `~/.cellview/engine` (about
-600 MB). This needs the network; nothing after it does.
+600 MB). This needs the network; after it, only the
+samples to download do.
 
 ## Keys
 
@@ -79,4 +81,6 @@ cellview uses it to put Python, Cytoplex and Cellestial into `~/.cellview/engine
 | `⇧⌘A` | show or hide the panel that adjusts the plot |
 | `⌘G` | add the plot to the grid |
 
-MIT licensed.
+MIT licensed. The samples to download are not part of cellview: they come from
+[Cellucid's collection](https://github.com/theislab/cellucid-datasets), and are under the terms
+of the studies named beside them.

@@ -528,6 +528,77 @@ class TestEngine(unittest.TestCase):
         self.assertIn("not a folder cellview can read", self.engine.wait(
             self.engine.post("open", data="o", path=str(other)))["error"])
 
+    def test_a_sample_is_fetched_whole_or_not_at_all(self):
+        import hashlib
+        import http.server
+        import threading
+
+        sys.path.insert(0, str(HERE))
+        import cellview_samples as samples
+
+        web = Path(self.folder.name) / "web"
+        contents = {"one.zarr/.zgroup": b"{}", "one.zarr/X/0.0": b"x" * 200_000, "two.h5": b"two"}
+        shas = {}
+        for name, data in contents.items():
+            (web / name).parent.mkdir(parents=True, exist_ok=True)
+            (web / name).write_bytes(data)
+            shas[name] = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+        (web / "tree").write_text(json.dumps({"truncated": False, "tree": [
+            {"type": "tree", "path": "X", "sha": "-"},
+            *({"type": "blob", "path": n.split("/", 1)[1], "sha": shas[n], "size": len(d)}
+              for n, d in contents.items() if "/" in n)]}))
+
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *rest):
+                super().__init__(*rest, directory=str(web))
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        at = f"http://127.0.0.1:{server.server_port}"
+        here = Path(self.folder.name) / "samples"
+
+        def fetch(name, sha, report=lambda *_: None):
+            samples.fetch(name, sha, here / name, report, lists=at, files=at)
+
+        said = []
+        fetch("one.zarr", "tree", lambda *what: said.append(what))
+        fetch("two.h5", shas["two.h5"])
+        for name, data in contents.items():
+            self.assertEqual((here / name).read_bytes(), data)
+        self.assertEqual(said[-1][1], 1)
+
+        def nothing_is_left(name):
+            self.assertEqual([p.name for p in here.iterdir() if p.name in (name, ) or
+                              p.name.startswith(".part")], [])
+
+        # Not what was tried.
+        (here / "two.h5").unlink()
+        (web / "two.h5").write_bytes(b"owt")
+        with self.assertRaisesRegex(samples.Failed, "not what was expected"):
+            fetch("two.h5", shas["two.h5"])
+        nothing_is_left("two.h5")
+
+        # Stopped on the way.
+        def stop(text, fraction=None):
+            if fraction is not None:
+                raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            samples.fetch("one.zarr", "tree", here / "again.zarr", stop, lists=at, files=at)
+        nothing_is_left("again.zarr")
+        # Not there, and nobody there.
+        with self.assertRaisesRegex(samples.Failed, "404"):
+            fetch("three.h5", "-")
+        with self.assertRaisesRegex(samples.Failed, "Check the connection"):
+            samples.fetch("two.h5", "-", here / "two.h5", lambda *_: None,
+                          files="http://127.0.0.1:1")
+        nothing_is_left("two.h5")
+
     def test_a_tissue_is_the_right_way_up(self):
         import re
 

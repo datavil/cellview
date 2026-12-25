@@ -40,6 +40,7 @@ from pathlib import Path
 # Started with `-I`, it is not told to look beside itself.
 sys.path.append(str(Path(__file__).resolve().parent))
 import cellview_options as tuning  # noqa: E402
+import cellview_samples as samples  # noqa: E402
 
 # The pipe belongs to the messages. Whatever a library prints goes to stderr.
 _OUT = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
@@ -1899,6 +1900,11 @@ def perform(request: dict, worker: Worker, report) -> dict:
     op = request["op"]
     if op == "open":
         worker.dataset = None
+        if (wanted := request.get("sample")) and not Path(request["path"]).exists():
+            try:
+                samples.fetch(wanted["name"], wanted["sha"], Path(request["path"]), report)
+            except samples.Failed as error:
+                raise Problem(str(error)) from error
         worker.dataset = Dataset(request["path"], report)
         return worker.dataset.info()
     data = worker.dataset

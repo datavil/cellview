@@ -31,6 +31,7 @@ Update `CHANGELOG.md` and `README.md` when what a user sees changes.
   answers on stdout; the protocol is at the head of the file. Embedded in the binary and
   written to `~/.cellview/engine` when it runs.
 - `engine/cellview_options.py`: what can be changed of a plot.
+- `engine/cellview_samples.py`: downloads a sample. They are listed in `src/ui/dataset.rs`.
 - `src/engine.rs`: installs and starts that process, and hands its answers to who asked.
 - `src/data.rs`: what the engine says and is asked, without any UI.
 - `src/shapes.rs`: draws any part of a plot's SVG at any size, for looking closely.

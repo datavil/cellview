@@ -24,7 +24,7 @@ use crate::data::{
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
 use crate::theme;
-use crate::ui::dataset::{self, origin_name, Busy, Dataset, Failure, Known, Lost, SAMPLE};
+use crate::ui::dataset::{self, origin_name, Busy, Dataset, Failure, Known, Lost, SAMPLE, SAMPLES};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
     card, chip, clip, code_block, divide, group, hang, heading, item, keys, label, menu, pill,
@@ -205,6 +205,15 @@ pub struct Viewer {
     listing: bool,
     mark: [Arc<gpui::Image>; 2],
     dialog: Option<Task<()>>,
+}
+
+/// What a sample is, and how much is downloaded for it if it is not here yet.
+fn told(sample: &dataset::Sample) -> String {
+    if sample.path().exists() {
+        sample.note.into()
+    } else {
+        format!("{} · {} MB", sample.note, sample.megabytes)
+    }
 }
 
 impl Viewer {
@@ -1381,7 +1390,9 @@ impl Viewer {
         self.open = None;
         let Some(info) = &self.info else { return };
         let folder = match self.origin.as_deref() {
-            Some(origin) if origin != SAMPLE => Path::new(origin).parent().map(Path::to_path_buf),
+            Some(origin) if !origin.starts_with("sample:") => {
+                Path::new(origin).parent().map(Path::to_path_buf)
+            }
             _ => dirs::document_dir(),
         }
         .or_else(dirs::home_dir)
@@ -1753,12 +1764,17 @@ impl Viewer {
                 )
             })
             .child(divide())
-            .child(heading("SAMPLE"))
+            .child(heading("SAMPLES"))
             .child(
                 item("open-sample", "PBMC 3k", false)
                     .child(label("blood cells, raw counts"))
                     .on_click(cx.listener(|this, _, _, cx| this.reopen(SAMPLE, cx))),
             )
+            .children(SAMPLES.iter().map(|sample| {
+                item(sample.origin, sample.name, false)
+                    .child(label(told(sample)))
+                    .on_click(cx.listener(|this, _, _, cx| this.reopen(sample.origin, cx)))
+            }))
             .when(!recent.is_empty(), |d| {
                 d.child(divide()).child(heading("RECENT")).children(
                     recent.into_iter().enumerate().map(|(i, origin)| {
@@ -2210,7 +2226,7 @@ impl Viewer {
 
     fn examples(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let recent = settings::recent();
-        let row = |id: gpui::ElementId, name: String, note: &'static str| {
+        let row = |id: gpui::ElementId, name: String, note: String| {
             div()
                 .id(id)
                 .flex()
@@ -2235,22 +2251,31 @@ impl Viewer {
             .flex()
             .flex_col()
             .gap(px(7.))
-            .child(label(spaced("SAMPLE")))
+            .child(label(spaced("SAMPLES")))
             .child(
                 row(
                     "sample".into(),
                     "PBMC 3k".into(),
-                    "2,700 blood cells, raw counts",
+                    "2,700 blood cells, raw counts".into(),
                 )
                 .debug_selector(|| "sample".into())
                 .on_click(cx.listener(|this, _, _, cx| this.reopen(SAMPLE, cx))),
             )
+            .children(SAMPLES.iter().map(|sample| {
+                row(sample.origin.into(), sample.name.into(), told(sample))
+                    .debug_selector(|| sample.origin.into())
+                    .on_click(cx.listener(|this, _, _, cx| this.reopen(sample.origin, cx)))
+            }))
             .when(!recent.is_empty(), |d| {
                 d.child(div().h(px(8.)))
                     .child(label(spaced("RECENT")))
                     .children(recent.into_iter().take(6).enumerate().map(|(i, origin)| {
-                        row(("again", i).into(), clip(&origin_name(&origin), 40), "")
-                            .on_click(cx.listener(move |this, _, _, cx| this.reopen(&origin, cx)))
+                        row(
+                            ("again", i).into(),
+                            clip(&origin_name(&origin), 40),
+                            String::new(),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.reopen(&origin, cx)))
                     }))
             })
             .into_any_element()
@@ -2286,6 +2311,8 @@ impl Viewer {
             .unwrap_or_default();
         let source = if self.origin.as_deref() == Some(SAMPLE) {
             "PBMC 3k, from 10x Genomics".to_string()
+        } else if let Some(sample) = self.origin.as_deref().and_then(dataset::sample) {
+            sample.source.to_string()
         } else {
             let home = dirs::home_dir().unwrap_or_default();
             let from = match Path::new(&from).strip_prefix(&home) {
@@ -4010,7 +4037,7 @@ impl Viewer {
             .when(!loaded && idle, |d| {
                 d.child(Self::message(vec![
                     "Open single-cell data to begin".into(),
-                    "Drop a file on the window, or try the sample in the panel".into(),
+                    "Drop a file on the window, or try a sample in the panel".into(),
                 ]))
             })
             .when(blank && idle, |d| {

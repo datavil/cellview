@@ -1105,6 +1105,9 @@ mod tests {
         }
         let (view, cx) = open(cx);
         assert!(cx.debug_bounds("menu-save").is_none());
+        for sample in &crate::ui::dataset::SAMPLES {
+            assert!(cx.debug_bounds(sample.origin).is_some());
+        }
         click(cx, "sample");
 
         // Raw counts: quality control first, and no groups to plot by.

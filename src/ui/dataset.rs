@@ -20,6 +20,73 @@ use crate::settings;
 pub const SAMPLE: &str = "sample:pbmc3k";
 const PBMC3K: &[u8] = include_bytes!("../../samples/pbmc3k.h5ad");
 
+/// An example that is downloaded when it is first opened, and then kept.
+pub struct Sample {
+    /// What it is remembered by.
+    pub origin: &'static str,
+    pub name: &'static str,
+    pub note: &'static str,
+    /// Whose data they are.
+    pub source: &'static str,
+    pub megabytes: u32,
+    file: &'static str,
+    /// Its name among those of Cellucid, and the checksum Git has for it.
+    remote: (&'static str, &'static str),
+}
+
+/// One for each thing PBMC 3k does not have.
+pub const SAMPLES: [Sample; 4] = [
+    Sample {
+        origin: "sample:pancreas",
+        name: "Pancreas",
+        note: "3,696 cells, velocities",
+        source: "Bastidas-Ponce et al. 2019, Development",
+        megabytes: 7,
+        file: "pancreas.zarr",
+        remote: ("pancreas.zarr", "56fc788762db81a5d5555a8063ec3abdfba0f239"),
+    },
+    Sample {
+        origin: "sample:brain",
+        name: "Brain section",
+        note: "3,639 spots, tissue",
+        source: "Maynard et al. 2021, Nat Neurosci",
+        megabytes: 16,
+        file: "brain-section.zarr",
+        remote: ("maynard.zarr", "f5c445962c19cc87336e45f70fb82627997f6fb7"),
+    },
+    Sample {
+        origin: "sample:interferon",
+        name: "Interferon",
+        note: "24,673 cells, 2 conditions",
+        source: "Kang et al. 2018, Nat Biotechnol",
+        megabytes: 19,
+        file: "interferon.zarr",
+        remote: ("kang.zarr", "d48bf49a0464e550490154251797ab427f899aef"),
+    },
+    Sample {
+        origin: "sample:pbmc10k",
+        name: "PBMC 10k",
+        note: "11,769 cells, raw counts",
+        source: "10x Genomics 2018, CC BY 4.0",
+        megabytes: 37,
+        file: "pbmc10k.h5",
+        remote: (
+            "pbmc10k_v3_filtered_feature_bc_matrix.h5",
+            "981f7264a74d72b100a929f7338ee7f8f8b61d5c",
+        ),
+    },
+];
+
+impl Sample {
+    pub fn path(&self) -> PathBuf {
+        settings::home().join("samples").join(self.file)
+    }
+}
+
+pub fn sample(origin: &str) -> Option<&'static Sample> {
+    SAMPLES.iter().find(|s| s.origin == origin)
+}
+
 /// Why a request came to nothing.
 pub struct Failure {
     pub error: String,
@@ -98,6 +165,9 @@ pub async fn answer(mut answers: UnboundedReceiver<Answer>) -> Option<Result<Val
 pub fn origin_name(origin: &str) -> String {
     if origin == SAMPLE {
         return "PBMC 3k".into();
+    }
+    if let Some(sample) = sample(origin) {
+        return sample.name.into();
     }
     Path::new(origin)
         .file_name()
@@ -269,6 +339,7 @@ impl Dataset {
         cx: &mut Context<Self>,
         after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
     ) -> Result<(), String> {
+        let sample = sample(origin);
         let path = if origin == SAMPLE {
             let path = settings::home().join("samples").join("pbmc3k.h5ad");
             if std::fs::metadata(&path).ok().map(|m| m.len()) != Some(PBMC3K.len() as u64) {
@@ -276,10 +347,12 @@ impl Dataset {
                     .map_err(|e| format!("The sample could not be written: {e}"))?;
             }
             path
+        } else if let Some(sample) = sample {
+            sample.path()
         } else {
             PathBuf::from(origin)
         };
-        if !path.exists() {
+        if !path.exists() && sample.is_none() {
             return Err(format!("There is no {}", path.display()));
         }
         engine::shared().close(self.known.data);
@@ -290,7 +363,11 @@ impl Dataset {
             ..Default::default()
         };
         let title = format!("Opening {}", origin_name(origin));
-        let with = json!({ "path": path.to_string_lossy() });
+        let mut with = json!({ "path": path.to_string_lossy() });
+        if let Some(sample) = sample {
+            let (name, sha) = sample.remote;
+            with["sample"] = json!({ "name": name, "sha": sha });
+        }
         let origin = origin.to_string();
         let then = move |this: &mut Self, value, cx: &mut Context<Self>| {
             settings::remember(&origin);
