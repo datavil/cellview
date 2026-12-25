@@ -318,17 +318,11 @@ pub fn code_block(id: &'static str, code: &str) -> Stateful<gpui::Div> {
         .id(id)
         .debug_selector(move || id.into())
         .w_full()
-        .px(px(10.))
-        .py(px(8.))
-        .rounded(px(6.))
-        .bg(theme::sunken())
-        .border_1()
-        .border_color(theme::border())
         .overflow_x_scroll()
         .font_family(theme::MONO)
         .text_size(px(10.))
         .line_height(px(15.))
-        .text_color(theme::text())
+        .text_color(theme::muted())
         .whitespace_nowrap()
         .children(code.lines().map(|line| div().child(line.to_string())));
     block.style().restrict_scroll_to_axis = Some(true);
