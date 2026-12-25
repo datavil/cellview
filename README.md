@@ -10,7 +10,9 @@ is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
 ## What it does
 
 - **Opens** h5ad, 10x (h5 or matrix folder), zarr and cpx: by dialog, by path, or dropped
-  on the window. Of a 10x file with surface proteins or peaks, the genes are read. A sample, PBMC 3k, is built in.
+  on the window. Of a 10x file with surface proteins or peaks, the genes are read. A tissue
+  section (`spatial`) is drawn as in its picture, the right way up and to scale. A sample,
+  PBMC 3k, is built in.
 - **One window, one dataset.** Tabs are views of it, each with its own plot, genes, settings
   and grid; the analysis, the cutoffs and the names of groups are the same in all. Opening
   another file replaces the data for every tab; `⌘N` opens a window for a second one.

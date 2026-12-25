@@ -52,6 +52,8 @@ CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / ".cellview" / 
 # A cached file nobody has opened for this long is dropped at the start.
 KEEP_DAYS = 60
 
+# Where cells lie in a tissue, by the name squidpy and scanpy give it.
+TISSUE = ("spatial", "x_spatial")
 # Where cells of the maps the analysis makes anew were heading in the file's own ones.
 VELOCITIES = {"velocity_umap": "X_umap", "velocity_pca": "X_pca"}
 METRICS = ("n_genes_by_counts", "total_counts", "pct_counts_mt")
@@ -1055,6 +1057,7 @@ class Dataset:
             "layers": [layer["name"] for layer in schema["layers"]],
             "layer": self.layer,
             "labels": bool(spec.get("labels")),
+            "tissue": self._is_tissue(spec),
             "cutoffs": view in ("scatter", "quality") and any(
                 (spec.get("cutoffs") or {}).get(k) is not None
                 for k in (("min_genes", "max_genes") if view == "scatter"
@@ -1065,7 +1068,15 @@ class Dataset:
 
     def tuned(self, spec: dict) -> dict:
         """What was changed of this plot, as far as it can be."""
-        return tuning.cleaned(self.options(spec), spec.get("tune")) if spec.get("tune") else {}
+        tune = tuning.cleaned(self.options(spec), spec.get("tune")) if spec.get("tune") else {}
+        if self._is_tissue(spec):
+            # Its places are those of a picture, counted from the top, and are distances.
+            tune = {"y_trans": "reverse", "fixed": True, **tune}
+        return tune
+
+    @staticmethod
+    def _is_tissue(spec: dict) -> bool:
+        return spec["view"] in tuning.MAPS and str(spec.get("embedding")).lower() in TISSUE
 
     def ramp_of(self, spec: dict, plot) -> tuple[list[str], str | None]:
         """The colours of a plot's scale of numbers, and what that scale is called."""
@@ -1091,15 +1102,17 @@ class Dataset:
         if not tune:
             return plot
 
-        def finish(one):
+        def finish(one, index=0):
             for call in tuning.additions(view, tune, one, lambda p: self.ramp_of(spec, p)):
-                one = one + call.on(one)
+                # The fourth of a blend is the key to its colours, and not turned with the maps.
+                if not (view == "blend" and index == 3 and call.name == "scale_y_continuous"):
+                    one = one + call.on(one)
             return one
 
         if isinstance(plot, SupPlotsSpec):
             for index, figure in enumerate(plot.figures):
                 if figure is not None:
-                    plot[index] = finish(figure)
+                    plot[index] = finish(figure, index)
         else:
             plot = finish(plot)
         for call in tuning.titles(tune):
@@ -1507,7 +1520,10 @@ class Dataset:
         name, first = ("one", plot.figures[0]) if grid else ("plot", plot)
         out = []
         for call in tuning.additions(view, tune, first, lambda p: self.ramp_of(spec, p)):
-            out += f"{name} += {call.write(name)}".split("\n")
+            line = f"{name} += {call.write(name)}"
+            if view == "blend" and call.name == "scale_y_continuous":
+                line = f"if i < 3:\n    {line}"
+            out += line.split("\n")
         if grid and out:
             out = ["for i, one in enumerate(plot.figures):", "    if one is None:",
                    "        continue", *("    " + line for line in out), "    plot[i] = one"]

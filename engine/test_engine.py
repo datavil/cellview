@@ -528,6 +528,66 @@ class TestEngine(unittest.TestCase):
         self.assertIn("not a folder cellview can read", self.engine.wait(
             self.engine.post("open", data="o", path=str(other)))["error"])
 
+    def test_a_tissue_is_the_right_way_up(self):
+        import re
+
+        import anndata
+        import numpy as np
+
+        data = anndata.read_h5ad(SAMPLE)[:200].copy()
+        # Counted from the top, as in a picture: the first half of the cells is above.
+        places = np.random.default_rng(0).uniform(0, 100, size=(200, 2))
+        places[100:, 1] += 400
+        data.obs["half"] = np.repeat(["above", "below"], 100)
+        data.obsm["spatial"], data.obsm["X_umap"] = places, places
+        path = Path(self.folder.name) / "tissue.h5ad"
+        data.write_h5ad(path)
+        genes = self.engine.ask("open", data="t", path=str(path))["genes"][:2]
+
+        def heights(view, name, **rest):
+            """How far down the cells of each half are drawn, by the colour of the half."""
+            to = str(Path(self.folder.name) / "tissue.svg")
+            self.engine.ask("save_plot", data="t", spec=spec(
+                view, embedding=name, by="half", group="half", path=to, **rest))
+            found = {}
+            for circle in re.findall(r"<circle[^>]*>", Path(to).read_text("utf-8")):
+                fill = re.search(r'\bfill="([^"]*)"', circle)
+                # Those of the legend have theirs from what they are in.
+                if fill:
+                    y = float(re.search(r'\bcy="([^"]*)"', circle)[1])
+                    found.setdefault(fill[1].lower(), []).append(y)
+            colors = [g["color"].lower() for g in self.engine.ask(
+                "groups", data="t", column="half")["groups"]]
+            self.assertEqual([len(found[c]) for c in colors], [100, 100])
+            return [np.mean(found[c]) for c in colors]
+
+        above, below = heights("embedding", "spatial")
+        self.assertLess(above, below)
+        # Any other map has its second axis go up.
+        above, below = heights("embedding", "X_umap")
+        self.assertGreater(above, below)
+
+        # The unit is the same both ways, unless that is turned off.
+        def ask(view="embedding", **tune):
+            return self.engine.ask("plot", data="t", spec=spec(
+                view, embedding="spatial", by="half", group="half", genes=genes, tune=tune))
+
+        self.assertNotEqual(ask()["png"], ask(fixed=False)["png"])
+        options = {o["key"]: o for s in ask()["options"] for o in s["options"]}
+        self.assertTrue(options["fixed"]["default"])
+        # The script draws the same, and leaves the key to the colours of a blend as it is.
+        for view in ("embedding", "density", "genes", "blend"):
+            ask(view)
+            script = Path(self.folder.name) / f"tissue_{view}.py"
+            self.engine.ask("save_script", data="t", path=str(script), spec=spec(
+                view, embedding="spatial", by="half", group="half", genes=genes))
+            text = script.read_text("utf-8")
+            self.assertIn("scale_y_continuous(trans='reverse')", text)
+            self.assertEqual("if i < 3:" in text, view == "blend")
+            ran = subprocess.run([sys.executable, script.name], cwd=script.parent,
+                                 capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+
     def test_proteins_are_not_counted_as_genes(self):
         import gzip
 

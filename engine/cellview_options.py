@@ -393,7 +393,7 @@ def options(view: str, facts: dict) -> list[dict]:
 
     scales = []
     if view in MAPS:
-        scales.append(switch("fixed", "Same unit both ways"))
+        scales.append(switch("fixed", "Same unit both ways", facts["tissue"]))
     if view == "embedding" and facts["width"] > 2:
         scales += [
             number("across", "Component across", 1, 1, facts["width"], 1),
@@ -600,6 +600,8 @@ class Typed:
         return self.text
 
     # As a `Call` is.
+    name = ""
+
     def on(self, plot):
         return self.value()
 
