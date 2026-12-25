@@ -1,7 +1,7 @@
 # cellview
 
-Single-cell analysis in a desktop window, for macOS, Windows and Linux. The analysis
-is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
+Single-cell analysis in a desktop window, for macOS; Windows and Linux are planned, but not
+ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
 [Cellestial](https://pypi.org/project/cellestial/)'s, and the window is drawn with
 [GPUI](https://www.gpui.rs).
 
@@ -61,8 +61,6 @@ cargo run --release -- cells.h5ad more.h5ad   # a window for each
 [`uv`](https://docs.astral.sh/uv/) has to be installed. The first time a file is opened,
 cellview uses it to put Python, Cytoplex and Cellestial into `~/.cellview/engine` (about
 600 MB). This needs the network; nothing after it does.
-
-On Linux, `sudo bash scripts/linux-deps.sh` installs what the build needs.
 
 ## Keys
 

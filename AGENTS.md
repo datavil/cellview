@@ -41,7 +41,8 @@ Update `CHANGELOG.md` and `README.md` when what a user sees changes.
 
 ## Rules
 
-- Everything works on macOS, Windows and Linux.
+- macOS comes first: it has to work there. Windows and Linux come later, so spend no time on
+  them unless asked, but do not close the way to them needlessly.
 - Never change a file the user opened. Results go in the cache folder.
 - Never block the main thread. Slow work goes to the engine or `cx.background_executor()`.
 - A `RenderImage` that is replaced, or comes too late, goes through `window.drop_image`, or
