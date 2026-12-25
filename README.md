@@ -10,7 +10,10 @@ is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
 ## What it does
 
 - **Opens** h5ad, 10x (h5 or matrix folder), zarr and cpx: by dialog, by path, or dropped
-  on the window. Each file has a tab. A sample, PBMC 3k, is built in.
+  on the window. A sample, PBMC 3k, is built in.
+- **One window, one dataset.** Tabs are views of it, each with its own plot, genes, settings
+  and grid; the analysis, the cutoffs and the names of groups are the same in all. Opening
+  another file replaces the data for every tab; `⌘N` opens a window for a second one.
 - **Quality control** with cutoffs drawn on the plots, a live count of the cells that
   pass, and cutoffs suggested from the data.
 - **Analysis** in one press: normalisation, variable genes, PCA, neighbours, UMAP and
@@ -45,7 +48,7 @@ back when a file is opened again; one not opened for 60 days is dropped.
 
 ```sh
 cargo run --release
-cargo run --release -- cells.h5ad more.h5ad
+cargo run --release -- cells.h5ad more.h5ad   # a window for each
 ```
 
 [`uv`](https://docs.astral.sh/uv/) has to be installed. The first time a file is opened,
@@ -60,7 +63,8 @@ On Linux, `sudo bash scripts/linux-deps.sh` installs what the build needs.
 
 | | |
 |---|---|
-| `⌘O` `⌘T` `⌘W` | open, new tab, close tab |
+| `⌘O` `⌘N` | open a file in this window, new window |
+| `⌘T` `⌘W` | another view of the data, close it |
 | `⌘F` | search genes and columns |
 | `⌘R` | run the analysis |
 | `⌘S` `⇧⌘S` | save the plot, save the data |

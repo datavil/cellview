@@ -8,7 +8,8 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
 - `src/engine.rs`: installs and starts that process, and hands its answers to who asked.
 - `src/data.rs`: what the engine says and is asked, without any UI.
 - `src/shapes.rs`: draws any part of a plot's SVG at any size, for looking closely.
-- `src/ui/viewer.rs`: a tab. `viewer/grid.rs`: the tabs over the view and the grid.
+- `src/ui/dataset.rs`: what a window is about: its file, analysis and settings, shared by its tabs.
+- `src/ui/viewer.rs`: a tab, a view of that dataset. `viewer/grid.rs`: the tabs over the view and the grid.
   `viewer/closer.rs`: the sharp part of a magnified plot. `src/ui/workspace.rs`: the tab bar, keys, menus, UI tests.
 - `src/ui/parts.rs`: pills, menus, cards. `src/theme.rs`: every colour.
 
@@ -16,6 +17,8 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
 
 - Everything works on macOS, Windows and Linux.
 - Never change a file the user opened. Results go in the cache folder.
+- A window has one `Dataset`. Whatever changes the data goes through it; a `Viewer` only copies
+  what is known, in `follow`, and must never set those fields itself.
 - An engine answer can be late: `ask` drops those about a file no longer open. Compare
   again when an answer depends on anything else that can change meanwhile.
 - `keep_up` runs every frame and asks for the plot as it should be now, one at a time. To

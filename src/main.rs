@@ -12,6 +12,8 @@ mod shapes;
 mod theme;
 mod ui;
 
+use std::path::PathBuf;
+
 use gpui::{
     point, px, size, App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds,
     WindowOptions,
@@ -85,7 +87,7 @@ fn main() {
         theme::add_fonts(cx);
         ui::input::bind_keys(cx);
         ui::workspace::bind_keys(cx);
-        // Closing the window quits: it is the whole of the app.
+        // Closing the last window quits.
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -93,46 +95,59 @@ fn main() {
         })
         .detach();
 
-        let window_size = size(px(1180.), px(760.));
-        let bounds = Bounds::centered(None, window_size, cx);
-        #[cfg(windows)]
-        let bounds = beside_taskbar(cx).map_or(bounds, |room| fitted(window_size, room));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(980.), px(480.))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("cellview".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(16.), px(15.))),
-            }),
-            // Linux asks the desktop for its own title bar; where it has none to give
-            // (GNOME on Wayland), the tab bar draws the window's buttons itself.
-            #[cfg(target_os = "linux")]
-            window_decorations: Some(frame::decorations()),
-            app_id: Some("org.datavil.cellview".into()),
-            focus: true,
-            ..Default::default()
-        };
-        cx.open_window(options, |window, cx| {
-            let view = cx.new(|cx| ui::workspace::Workspace::new(window, cx));
-            // `cellview a.h5ad b.h5ad` opens each in a tab of its own; with nothing
-            // named, the tabs of last time come back.
-            view.update(cx, |this, cx| {
-                if args.is_empty() {
-                    this.restore(window, cx);
-                } else {
-                    this.open_paths(args.iter().map(Into::into).collect(), window, cx);
-                }
-                #[cfg(debug_assertions)]
-                if let Ok(what) = std::env::var("CELLVIEW_SHOW") {
-                    this.active().update(cx, |tab, cx| tab.show_off(what, cx));
-                }
-            });
-            view
-        })
-        .expect("opening the window");
+        // `cellview a.h5ad b.h5ad` opens each in a window of its own.
+        let mut paths = args.iter().map(PathBuf::from);
+        open_window(paths.next(), true, cx);
+        for path in paths {
+            open_window(Some(path), false, cx);
+        }
         cx.activate(true);
     });
+}
+
+/// Opens a window, for the data at `path` or for whatever is chosen in it. The first one comes
+/// back as it was at the next start.
+pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
+    let window_size = size(px(1180.), px(760.));
+    let bounds = Bounds::centered(None, window_size, cx);
+    #[cfg(windows)]
+    let bounds = beside_taskbar(cx).map_or(bounds, |room| fitted(window_size, room));
+    // Beside the windows there are, not over them.
+    let step = px(28. * (cx.windows().len() % 8) as f32);
+    let bounds = Bounds::new(bounds.origin + point(step, step), bounds.size);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(980.), px(480.))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("cellview".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(16.), px(15.))),
+        }),
+        // Linux asks the desktop for its own title bar; where it has none to give
+        // (GNOME on Wayland), the tab bar draws the window's buttons itself.
+        #[cfg(target_os = "linux")]
+        window_decorations: Some(frame::decorations()),
+        app_id: Some("org.datavil.cellview".into()),
+        focus: true,
+        ..Default::default()
+    };
+    cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| ui::workspace::Workspace::new(first, window, cx));
+        view.update(cx, |this, cx| {
+            match path {
+                Some(path) => this.open_paths(vec![path], cx),
+                // With nothing named, what was open last time comes back.
+                None if first => this.restore(window, cx),
+                None => {}
+            }
+            #[cfg(debug_assertions)]
+            if let Ok(what) = std::env::var("CELLVIEW_SHOW") {
+                this.active().update(cx, |tab, cx| tab.show_off(what, cx));
+            }
+        });
+        view
+    })
+    .expect("opening the window");
 }
 
 /// Puts the logo in the Dock. A bundled build gets it from Info.plist; this

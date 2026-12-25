@@ -24,6 +24,7 @@ use crate::data::{
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
 use crate::theme;
+use crate::ui::dataset::{self, origin_name, Busy, Dataset, Failure, Known, Lost, SAMPLE};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
     card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, plot_row,
@@ -64,22 +65,8 @@ const CLOSEST: f32 = 12.;
 /// How many genes a plot of many is given.
 const MANY_GENES: usize = 40;
 
-const SAMPLE: &str = "sample:pbmc3k";
-static PBMC3K: &[u8] = include_bytes!("../../samples/pbmc3k.h5ad");
-
 /// A line of the hover card: a name and its value.
 type Line = (String, String);
-
-/// Something that keeps the whole tab waiting.
-struct Busy {
-    title: SharedString,
-    text: String,
-    fraction: Option<f32>,
-    log: Vec<String>,
-    /// The engine's number for it, to stop it by.
-    request: u64,
-    _task: Task<()>,
-}
 
 /// A plot as it was drawn.
 struct Picture {
@@ -134,15 +121,22 @@ pub struct Viewer {
     input: Entity<TextInput>,
     _input: Subscription,
 
-    /// The engine's number for what is open: a new one for each file, so an answer
-    /// about the last file is not taken for one about this.
+    /// What the window is about, which its tabs share. What is known of it is copied into
+    /// the fields from `data` to `ranked` by `follow`, whenever it changes.
+    set: Entity<Dataset>,
     data: u64,
-    /// What was opened, as `reopen` takes it.
     origin: Option<String>,
     info: Option<Arc<Info>>,
-    /// Counts the times the data changed, as the same plot is then another picture.
     revision: u64,
     busy: Option<Busy>,
+    params: Params,
+    drawn: HashSet<String>,
+    suggested: Option<Suggested>,
+    passing: Option<usize>,
+    ranked: bool,
+    /// Whether these data were not looked at yet.
+    fresh: bool,
+
     error: Option<SharedString>,
     /// A file just saved, to be shown where it is.
     saved: Option<PathBuf>,
@@ -179,12 +173,6 @@ pub struct Viewer {
     finding: bool,
     markers_error: Option<SharedString>,
 
-    params: Params,
-    /// The plots drawn of these data, by `drawn_key`.
-    drawn: HashSet<String>,
-    suggested: Option<Suggested>,
-    passing: Option<usize>,
-
     picture: Option<Picture>,
     /// Pictures no longer shown, to be taken out of the window's memory.
     stale: Vec<Arc<RenderImage>>,
@@ -193,8 +181,6 @@ pub struct Viewer {
     detail: Option<closer::Detail>,
     shapes: closer::Shaped,
     closing_in: Option<Task<()>>,
-    /// Whether the genes were put in order for these data.
-    ranked: bool,
     /// The plot that could not be drawn, and why.
     refused: Option<(String, SharedString)>,
     /// Where the plot was last painted.
@@ -218,15 +204,8 @@ pub struct Viewer {
     dialog: Option<Task<()>>,
 }
 
-/// Why a request came to nothing.
-struct Failure {
-    error: String,
-    stopped: bool,
-    gone: bool,
-}
-
 impl Viewer {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(set: Entity<Dataset>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("Open a file, or type its path", cx));
         let _input = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             InputEvent::Changed => this.typed(cx),
@@ -247,9 +226,13 @@ impl Viewer {
             cx.notify();
         })
         .detach();
-        // A closed tab lets go of its data and its picture.
+        cx.observe(&set, |this, _, cx| this.follow(cx)).detach();
+        cx.subscribe(&set, |this, _, _: &Lost, _| {
+            this.error = Some("The engine stopped. Open the file again to go on.".into());
+        })
+        .detach();
+        // A closed tab lets go of its picture.
         cx.on_release_in(window, |this, window, _| {
-            engine::shared().close(this.data);
             this.drop_picture();
             for image in this.stale.drain(..) {
                 let _ = window.drop_image(image);
@@ -262,15 +245,22 @@ impl Viewer {
                 bytes.to_vec(),
             ))
         };
-        Viewer {
+        let mut this = Viewer {
             focus: cx.focus_handle(),
             input,
             _input,
-            data: engine::new_dataset(),
+            set,
+            data: 0,
             origin: None,
             info: None,
             revision: 0,
             busy: None,
+            params: Params::default(),
+            drawn: HashSet::new(),
+            suggested: None,
+            passing: None,
+            ranked: false,
+            fresh: true,
             error: None,
             saved: None,
             view: View::Embedding,
@@ -293,17 +283,12 @@ impl Viewer {
             markers: None,
             finding: false,
             markers_error: None,
-            params: Params::default(),
-            drawn: HashSet::new(),
-            suggested: None,
-            passing: None,
             picture: None,
             stale: Vec::new(),
             drawing: None,
             detail: None,
             shapes: None,
             closing_in: None,
-            ranked: false,
             refused: None,
             painted: Rc::default(),
             zoom: 1.,
@@ -323,16 +308,82 @@ impl Viewer {
                 mark(include_bytes!("../../assets/mark-dark.png")),
             ],
             dialog: None,
+        };
+        this.follow(cx);
+        this
+    }
+
+    /// A tab beside this one: the same cells, coloured and grouped the same way.
+    pub fn like(&mut self, other: &Viewer, cx: &mut Context<Self>) {
+        self.embedding = other.embedding.clone();
+        self.by = other.by.clone();
+        self.grouping = other.grouping.clone();
+        self.genes = other.genes.clone();
+        self.chosen = other.chosen.clone();
+        self.parts = other.parts.clone();
+        if !self.can_show(self.view) {
+            self.show(other.view, cx);
         }
+        self.regroup(cx);
+    }
+
+    /// Takes a copy of what is known of the data, and keeps of the look what still makes
+    /// sense with them.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let known: Known = self.set.read(cx).known().clone();
+        let other = known.data != self.data;
+        let changed = known.revision != self.revision;
+        let analysed = |info: &Option<Arc<Info>>| info.as_ref().is_some_and(|i| i.analysed);
+        if analysed(&known.info) && !analysed(&self.info) {
+            self.parts.extend([Part::Groups, Part::Genes]);
+            self.parts.remove(&Part::Cutoffs);
+        }
+        if known.busy.is_some() && self.busy.is_none() {
+            (self.open, self.hover) = (None, None);
+            (self.error, self.saved) = (None, None);
+        }
+        Known {
+            data: self.data,
+            origin: self.origin,
+            info: self.info,
+            revision: self.revision,
+            busy: self.busy,
+            params: self.params,
+            drawn: self.drawn,
+            suggested: self.suggested,
+            passing: self.passing,
+            ranked: self.ranked,
+        } = known;
+        if other {
+            self.drawing = None;
+            self.closing_in = None;
+            self.drop_picture();
+            self.refused = None;
+            self.markers = None;
+            self.finding = false;
+            self.markers_error = None;
+            self.groups = Arc::default();
+            self.editing = None;
+            self.options = None;
+            (self.panel, self.taken) = (None, None);
+            self.reset_zoom();
+            self.input.update(cx, |i, cx| i.set_text("", cx));
+            self.fresh = true;
+        }
+        if changed && self.info.is_some() {
+            self.settle(cx);
+        }
+        cx.notify();
     }
 
     // -- for the window --------------------------------------------------------------
 
-    pub fn title(&self) -> SharedString {
+    /// What the tab shows, or what is being opened.
+    pub fn title(&self, cx: &App) -> SharedString {
         match (&self.info, &self.origin) {
-            (Some(info), _) => info.title.clone().into(),
+            (Some(_), _) => grid::look_name(&self.look(cx)).into(),
             (None, Some(origin)) => origin_name(origin).into(),
-            _ => "New tab".into(),
+            _ => "No data".into(),
         }
     }
 
@@ -353,7 +404,6 @@ impl Viewer {
     /// What it takes to open the tab again as it is.
     pub fn session(&self) -> Value {
         json!({
-            "open": self.origin,
             "view": self.view.key(),
             "embedding": self.embedding,
             "by": self.by,
@@ -393,9 +443,10 @@ impl Viewer {
             .filter_map(|look| serde_json::from_value(look.clone()).ok())
             .collect();
         self.shelf = self.view.shelf();
-        if let Some(origin) = text("open") {
-            self.reopen(&origin, true, cx);
+        if self.info.is_some() {
+            self.settle(cx);
         }
+        cx.notify();
     }
 
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -415,32 +466,17 @@ impl Viewer {
         then: impl FnOnce(&mut Self, Result<Value, Failure>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
         let data = self.data;
-        let (_, mut answers) = engine::shared().ask(data, op, with);
+        let (_, answers) = engine::shared().ask(data, op, with);
         cx.spawn(async move |this, cx| {
-            let result = loop {
-                match answers.next().await {
-                    Some(Answer::Progress { .. }) => {}
-                    Some(Answer::Done(value)) => break Ok(value),
-                    Some(Answer::Failed {
-                        error,
-                        stopped,
-                        gone,
-                    }) => {
-                        break Err(Failure {
-                            error,
-                            stopped,
-                            gone,
-                        })
-                    }
-                    None => return,
-                }
+            let Some(result) = dataset::answer(answers).await else {
+                return;
             };
             let _ = this.update(cx, |this, cx| {
                 if this.data != data {
                     return;
                 }
                 if matches!(&result, Err(f) if f.gone) {
-                    this.lost(cx);
+                    this.set.update(cx, |set, cx| set.lost(cx));
                 }
                 then(this, result, cx);
                 cx.notify();
@@ -459,200 +495,52 @@ impl Viewer {
         self.ask(op, with, cx, then).detach();
     }
 
-    /// Asks something that keeps the tab waiting, with its progress on the stage.
-    fn work(
-        &mut self,
-        title: impl Into<SharedString>,
-        op: &str,
-        with: Value,
-        cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Value, &mut Context<Self>) + 'static,
-    ) {
-        let mut then = Some(then);
-        self.error = None;
-        self.saved = None;
-        self.open = None;
-        self.hover = None;
-        let data = self.data;
-        let (request, mut answers) = engine::shared().ask(data, op, with);
-        let task = cx.spawn(async move |this, cx| {
-            while let Some(answer) = answers.next().await {
-                let over = !matches!(answer, Answer::Progress { .. });
-                let ours = this.update(cx, |this, cx| {
-                    if this.data != data || this.busy.as_ref().is_none_or(|b| b.request != request)
-                    {
-                        return false;
-                    }
-                    cx.notify();
-                    match answer {
-                        Answer::Progress { text, fraction } => {
-                            if let Some(busy) = &mut this.busy {
-                                if busy.text != text && !busy.text.is_empty() {
-                                    busy.log.push(std::mem::take(&mut busy.text));
-                                }
-                                busy.text = text;
-                                busy.fraction = fraction;
-                            }
-                            return true;
-                        }
-                        Answer::Done(value) => {
-                            // Kept until the end of this, which it is running in.
-                            let busy = this.busy.take();
-                            cx.defer(move |_| drop(busy));
-                            if let Some(then) = then.take() {
-                                then(this, value, cx)
-                            }
-                        }
-                        Answer::Failed {
-                            error,
-                            stopped,
-                            gone,
-                        } => {
-                            let busy = this.busy.take();
-                            cx.defer(move |_| drop(busy));
-                            if gone {
-                                this.lost(cx);
-                            }
-                            if this.info.is_none() {
-                                this.origin = None;
-                            }
-                            if !stopped {
-                                this.error = Some(error.into());
-                            }
-                        }
-                    }
-                    true
-                });
-                if over || !matches!(ours, Ok(true)) {
-                    return;
+    /// What follows once the data were worked on for this tab: the others only hear of it.
+    fn then(
+        cx: &Context<Self>,
+        done: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) -> impl FnOnce(Result<(), Failure>, &mut App) + 'static {
+        let this = cx.weak_entity();
+        move |result, cx| {
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => done(this, cx),
+                    Err(f) if f.stopped || f.gone => {}
+                    Err(f) => this.error = Some(f.error.into()),
                 }
-            }
-        });
-        self.busy = Some(Busy {
-            title: title.into(),
-            text: String::new(),
-            fraction: None,
-            log: Vec::new(),
-            request,
-            _task: task,
-        });
-        cx.notify();
-    }
-
-    fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(busy) = &mut self.busy {
-            engine::shared().cancel(self.data, busy.request);
-            busy.title = "Stopping".into();
-            cx.notify();
+                cx.notify();
+            });
         }
     }
 
-    /// The engine ended, and what it had open went with it. The file can be opened
-    /// again; the analysis is kept beside it and comes back.
-    fn lost(&mut self, _: &mut Context<Self>) {
-        self.info = None;
-        self.origin = None;
-        self.drop_picture();
-        self.data = engine::new_dataset();
-        self.error = Some("The engine stopped. Open the file again to go on.".into());
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.set.update(cx, |set, cx| set.stop(cx));
     }
 
     // -- opening ---------------------------------------------------------------------
 
-    pub fn reopen(&mut self, origin: &str, keep_look: bool, cx: &mut Context<Self>) {
-        if origin != SAMPLE {
-            return self.open_as(PathBuf::from(origin), origin.to_string(), keep_look, cx);
+    /// Opens a file in place of the one the window has. Every tab then shows of it what it
+    /// showed of the last, as far as there is.
+    pub fn reopen(&mut self, origin: &str, cx: &mut Context<Self>) {
+        self.open = None;
+        let then = Self::then(cx, |_, _| {});
+        let opened = self.set.update(cx, |set, cx| set.open(origin, cx, then));
+        if let Err(why) = opened {
+            self.error = Some(why.into());
         }
-        let path = settings::home().join("samples").join("pbmc3k.h5ad");
-        if std::fs::metadata(&path).ok().map(|m| m.len()) != Some(PBMC3K.len() as u64) {
-            if let Err(e) = settings::write_whole(&path, PBMC3K) {
-                self.error = Some(format!("The sample could not be written: {e}").into());
-                return cx.notify();
-            }
-        }
-        self.open_as(path, SAMPLE.into(), keep_look, cx)
+        cx.notify();
     }
 
     pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let path = std::path::absolute(&path).unwrap_or(path);
-        let origin = path.to_string_lossy().into_owned();
-        self.open_as(path, origin, false, cx)
+        self.reopen(&path.to_string_lossy(), cx)
     }
 
-    fn open_as(&mut self, path: PathBuf, origin: String, keep_look: bool, cx: &mut Context<Self>) {
-        if !path.exists() {
-            self.error = Some(format!("There is no {}", path.display()).into());
-            return cx.notify();
-        }
-        engine::shared().close(self.data);
-        self.data = engine::new_dataset();
-        self.info = None;
-        self.origin = Some(origin.clone());
-        self.drawing = None;
-        self.drop_picture();
-        self.refused = None;
-        self.markers = None;
-        self.finding = false;
-        self.markers_error = None;
-        self.groups = Arc::default();
-        self.suggested = None;
-        self.passing = None;
-        self.editing = None;
-        self.reset_zoom();
-        if !keep_look {
-            self.view = View::Embedding;
-            self.embedding = None;
-            self.by = None;
-            self.grouping = None;
-            self.genes.clear();
-            self.chosen = None;
-            self.tunes.clear();
-            self.grid.clear();
-        }
-        (self.panel, self.taken) = (None, None);
-        self.options = None;
-        self.input.update(cx, |i, cx| i.set_text("", cx));
-        let title = format!("Opening {}", origin_name(&origin));
-        self.work(
-            title,
-            "open",
-            json!({ "path": path.to_string_lossy() }),
-            cx,
-            move |this, value, cx| {
-                settings::remember(&origin);
-                this.take(value, cx);
-                let Some(info) = this.info.clone() else {
-                    return;
-                };
-                this.parts = if info.analysed || !info.has_counts {
-                    HashSet::from([Part::Groups, Part::Genes])
-                } else {
-                    HashSet::from([Part::Cutoffs, Part::Steps])
-                };
-                if info.has_counts {
-                    this.ask_soon("suggest", json!({}), cx, |this, value, _| {
-                        this.suggested = value.ok().and_then(|v| serde_json::from_value(v).ok());
-                    });
-                    this.count_passing(cx);
-                }
-            },
-        );
-    }
-
-    /// Takes the engine's description of the data, and keeps of the look what still
-    /// makes sense with it.
-    fn take(&mut self, value: Value, cx: &mut Context<Self>) {
-        let info: Info = match serde_json::from_value(value) {
-            Ok(info) => info,
-            Err(e) => {
-                self.error = Some(format!("The engine said something unexpected: {e}").into());
-                return;
-            }
+    /// Keeps of the look what still makes sense with the data.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        let Some(info) = self.info.clone() else {
+            return;
         };
-        self.revision += 1;
-        self.ranked = false;
-        self.params = info.params.clone();
-        self.drawn = info.drawn.iter().cloned().collect();
         let known = |c: &Option<String>| c.as_ref().is_some_and(|c| info.kind(c).is_some());
         let genes: HashSet<&String> = info.genes.iter().collect();
         self.genes.retain(|g| genes.contains(g));
@@ -669,10 +557,11 @@ impl Viewer {
         {
             self.embedding = info.embeddings.first().cloned();
         }
-        self.info = Some(Arc::new(info));
         self.lit = None;
         self.check_palettes(cx);
-        if !self.can_show(self.view) && self.view != View::Grid {
+        // A grid is of groups mostly, which there are none of before the analysis.
+        let grid = self.view == View::Grid && (!self.fresh || self.grouping.is_some());
+        if !self.can_show(self.view) && !grid {
             self.view = Some(View::Quality)
                 .filter(|v| self.can_show(*v))
                 .or_else(|| View::all().find(|v| self.can_show(*v)))
@@ -681,6 +570,13 @@ impl Viewer {
         self.shelf = self.view.shelf();
         self.markers = None;
         self.markers_error = None;
+        if std::mem::take(&mut self.fresh) {
+            self.parts = if info.analysed || !info.has_counts {
+                HashSet::from([Part::Groups, Part::Genes])
+            } else {
+                HashSet::from([Part::Cutoffs, Part::Steps])
+            };
+        }
         let hint = "Search genes or columns";
         self.input
             .update(cx, |input, cx| input.set_placeholder(hint, cx));
@@ -758,49 +654,28 @@ impl Viewer {
     // -- analysis --------------------------------------------------------------------
 
     pub fn analyse(&mut self, cx: &mut Context<Self>) {
-        if self.info.is_none() || self.busy.is_some() {
-            return;
-        }
         self.finish_editing(cx);
-        let with = json!({ "params": self.params });
-        self.work("Analysing the cells", "analyse", with, cx, |this, v, cx| {
-            this.after_analysis(v, cx)
-        });
+        let then = Self::then(cx, Self::after_analysis);
+        self.set.update(cx, |set, cx| set.analyse(cx, then));
     }
 
     fn cluster(&mut self, cx: &mut Context<Self>) {
-        if !self.can_cluster() || self.busy.is_some() {
+        if !self.can_cluster() {
             return;
         }
         self.finish_editing(cx);
-        let kept = self.params.clone();
-        let with = json!({ "resolution": self.params.resolution });
-        self.work(
-            "Finding clusters",
-            "cluster",
-            with,
-            cx,
-            move |this, v, cx| {
-                this.after_analysis(v, cx);
-                // The other settings are as they were being changed.
-                this.params = Params {
-                    resolution: this.params.resolution,
-                    ..kept
-                };
-            },
-        );
+        let then = Self::then(cx, Self::after_analysis);
+        self.set.update(cx, |set, cx| set.cluster(cx, then));
     }
 
-    fn after_analysis(&mut self, value: Value, cx: &mut Context<Self>) {
+    /// Shows what was found, in the tab it was asked for in. The others stay as they are.
+    fn after_analysis(&mut self, cx: &mut Context<Self>) {
         self.by = Some("leiden".into());
         self.grouping = self.by.clone();
         self.embedding = Some("X_umap".into());
         self.view = View::Embedding;
-        self.parts.extend([Part::Groups, Part::Genes]);
-        self.parts.remove(&Part::Cutoffs);
         self.reset_zoom();
-        self.take(value, cx);
-        self.count_passing(cx);
+        self.settle(cx);
     }
 
     fn can_cluster(&self) -> bool {
@@ -808,54 +683,29 @@ impl Viewer {
     }
 
     fn forget(&mut self, cx: &mut Context<Self>) {
-        self.work(
-            "Going back to the file",
-            "forget",
-            json!({}),
-            cx,
-            |this, v, cx| {
-                this.take(v, cx);
-                this.count_passing(cx);
-            },
-        );
+        let then = Self::then(cx, |_, _| {});
+        self.set.update(cx, |set, cx| set.forget(cx, then));
     }
 
     fn turn(&mut self, knob: Knob, up: bool, cx: &mut Context<Self>) {
-        knob.step(&mut self.params, up);
-        self.turned(knob, cx);
+        let mut params = self.params.clone();
+        knob.step(&mut params, up);
+        self.set_params(params, cx);
     }
 
-    fn turned(&mut self, knob: Knob, cx: &mut Context<Self>) {
-        if knob.is_cutoff() {
-            self.count_passing(cx);
-        }
-        cx.notify();
+    fn set_params(&mut self, params: Params, cx: &mut Context<Self>) {
+        self.set.update(cx, |set, cx| set.set_params(params, cx));
     }
 
     fn use_suggested(&mut self, cx: &mut Context<Self>) {
         if let Some(s) = &self.suggested {
-            self.params.max_genes = s.max_genes;
-            self.params.max_mito = s.max_mito;
-            self.count_passing(cx);
-            cx.notify();
+            let params = Params {
+                max_genes: s.max_genes,
+                max_mito: s.max_mito,
+                ..self.params.clone()
+            };
+            self.set_params(params, cx);
         }
-    }
-
-    fn count_passing(&mut self, cx: &mut Context<Self>) {
-        if !self.info.as_ref().is_some_and(|i| i.has_counts) {
-            return;
-        }
-        let params = self.params.clone();
-        let with = json!({ "params": params });
-        self.ask_soon("passing", with, cx, move |this, value, _| {
-            // Only the answer about the cutoffs as they are now.
-            if this.params == params {
-                this.passing = value
-                    .ok()
-                    .and_then(|v| v["cells"].as_u64())
-                    .map(|n| n as usize);
-            }
-        });
     }
 
     fn find_markers(&mut self, cx: &mut Context<Self>) {
@@ -921,13 +771,13 @@ impl Viewer {
         let with = json!({ "column": column, "names": names });
         self.ask_soon("name", with, cx, move |this, value, cx| match value {
             Ok(value) => {
-                let params = this.params.clone();
                 if this.by == this.grouping {
                     this.by = Some(next.clone());
                 }
                 this.grouping = Some(next);
-                this.take(value, cx);
-                this.params = params;
+                if let Err(why) = this.set.update(cx, |set, cx| set.named(value, cx)) {
+                    this.error = Some(why.into());
+                }
             }
             Err(f) => this.error = Some(f.error.into()),
         });
@@ -1067,21 +917,6 @@ impl Viewer {
         self.listing |= !self.hits.is_empty();
     }
 
-    /// Has the genes put in order, those first that vary most among the cells. Asked for once
-    /// the plot is there, which it would keep waiting.
-    fn rank_genes(&mut self, cx: &mut Context<Self>) {
-        self.ranked = true;
-        self.ask_soon("rank_genes", json!({}), cx, |this, value, _| {
-            let Ok(mut value) = value else { return };
-            let genes: Option<Vec<String>> = serde_json::from_value(value["genes"].take()).ok();
-            if let (Some(info), Some(genes)) = (&mut this.info, genes) {
-                let info = Arc::make_mut(info);
-                info.genes = genes;
-                info.variable = value["variable"].as_u64().unwrap_or(0) as usize;
-            }
-        });
-    }
-
     fn step_hit(&mut self, by: isize, cx: &mut Context<Self>) {
         if !self.hits.is_empty() {
             self.listing = true;
@@ -1185,8 +1020,9 @@ impl Viewer {
                 let value: Option<f64> = text.replace(',', "").parse().ok();
                 // Emptied, a cutoff is off; anything else unreadable changes nothing.
                 if value.is_some() || text.is_empty() || text == "off" {
-                    knob.set(&mut self.params, value);
-                    self.turned(knob, cx);
+                    let mut params = self.params.clone();
+                    knob.set(&mut params, value);
+                    self.set_params(params, cx);
                 }
             }
             Editing::Group(name) => self.rename(&name, &text, cx),
@@ -1333,7 +1169,7 @@ impl Viewer {
         let key = format!("{}{spec}", self.revision);
         if self.picture.as_ref().is_some_and(|p| p.key == key) {
             if !self.ranked {
-                self.rank_genes(cx);
+                self.set.update(cx, |set, cx| set.rank_genes(cx));
             }
             return self.look_closer(spec, window, cx);
         }
@@ -1372,11 +1208,11 @@ impl Viewer {
                         this.drop_picture();
                         this.refused = None;
                         if view != View::Grid {
-                            this.drawn.insert(drawn);
+                            this.set.update(cx, |set, cx| set.drew(drawn, cx));
                         }
                         this.picture = Some(Picture { key, ..new.picture });
                     }
-                    Err((_, true)) => this.lost(cx),
+                    Err((_, true)) => this.set.update(cx, |set, cx| set.lost(cx)),
                     Err((error, _)) => {
                         this.drop_picture();
                         this.refused = Some((key, error.into()));
@@ -1627,10 +1463,9 @@ impl Viewer {
 
     pub fn save_data(&mut self, ending: &'static str, cx: &mut Context<Self>) {
         self.save_as(ending, cx, |this, path, cx| {
-            let with = json!({ "path": path.to_string_lossy() });
-            this.work("Saving the data", "save_data", with, cx, |this, v, _| {
-                this.saved(path, Ok(v))
-            });
+            let to = path.clone();
+            let then = Self::then(cx, move |this, _| this.saved(path, Ok(Value::Null)));
+            this.set.update(cx, |set, cx| set.save(&to, cx, then));
         });
     }
 }
@@ -1756,15 +1591,6 @@ fn stage_size(window: &Window) -> gpui::Size<Pixels> {
 
 /// The strip with the app's name, where the panel is under the view.
 const MASTHEAD: f32 = 53.;
-
-fn origin_name(origin: &str) -> String {
-    if origin == SAMPLE {
-        return "PBMC 3k".into();
-    }
-    Path::new(origin)
-        .file_name()
-        .map_or(origin.to_string(), |n| n.to_string_lossy().into_owned())
-}
 
 /// Whether text is a path to a file, rather than a gene: no gene has a slash and an
 /// existing file at the end of it.
@@ -1918,14 +1744,13 @@ impl Viewer {
             .child(
                 item("open-sample", "PBMC 3k", false)
                     .child(label("blood cells, raw counts"))
-                    .on_click(cx.listener(|this, _, _, cx| this.reopen(SAMPLE, false, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.reopen(SAMPLE, cx))),
             )
             .when(!recent.is_empty(), |d| {
                 d.child(divide()).child(heading("RECENT")).children(
                     recent.into_iter().enumerate().map(|(i, origin)| {
-                        item(("recent", i), clip(&origin_name(&origin), 38), false).on_click(
-                            cx.listener(move |this, _, _, cx| this.reopen(&origin, false, cx)),
-                        )
+                        item(("recent", i), clip(&origin_name(&origin), 38), false)
+                            .on_click(cx.listener(move |this, _, _, cx| this.reopen(&origin, cx)))
                     }),
                 )
             })
@@ -1960,9 +1785,7 @@ impl Viewer {
                 item("menu-defaults", "Put the settings back", false).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.open = None;
-                        this.params = Params::default();
-                        this.count_passing(cx);
-                        cx.notify();
+                        this.set_params(Params::default(), cx);
                     },
                 )),
             )
@@ -2407,15 +2230,14 @@ impl Viewer {
                     "2,700 blood cells, raw counts",
                 )
                 .debug_selector(|| "sample".into())
-                .on_click(cx.listener(|this, _, _, cx| this.reopen(SAMPLE, false, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.reopen(SAMPLE, cx))),
             )
             .when(!recent.is_empty(), |d| {
                 d.child(div().h(px(8.)))
                     .child(label(spaced("RECENT")))
                     .children(recent.into_iter().take(6).enumerate().map(|(i, origin)| {
-                        row(("again", i).into(), clip(&origin_name(&origin), 40), "").on_click(
-                            cx.listener(move |this, _, _, cx| this.reopen(&origin, false, cx)),
-                        )
+                        row(("again", i).into(), clip(&origin_name(&origin), 40), "")
+                            .on_click(cx.listener(move |this, _, _, cx| this.reopen(&origin, cx)))
                     }))
             })
             .into_any_element()

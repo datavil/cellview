@@ -1,7 +1,7 @@
-//! The window: a row of tabs across the top, and the tab in front beneath.
+//! The window: one dataset, and a row of tabs across the top, each a view of it.
 //!
-//! Each tab has a dataset of its own, so two can be open side by side and an analysis
-//! can run in one while another is looked at.
+//! Whatever is done to the data in one tab, all have. A second dataset has a window of its
+//! own.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use crate::data::{View, KINDS};
 use crate::settings::{self, Settings};
 use crate::theme;
+use crate::ui::dataset::{origin_name, Dataset};
 use crate::ui::parts::{swallow, Tip};
 use crate::ui::viewer::Viewer;
 
@@ -24,6 +25,7 @@ actions!(
     [
         OpenFile,
         NewTab,
+        NewWindow,
         CloseTab,
         NextTab,
         PreviousTab,
@@ -72,6 +74,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("secondary-o", OpenFile, None),
         KeyBinding::new("secondary-t", NewTab, None),
+        KeyBinding::new("secondary-n", NewWindow, None),
         KeyBinding::new("secondary-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
@@ -120,6 +123,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
     ]);
     cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+    cx.on_action(|_: &NewWindow, cx: &mut App| cx.defer(|cx| crate::open_window(None, false, cx)));
     cx.on_action(|_: &HideApp, cx: &mut App| cx.hide());
     cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
@@ -145,6 +149,7 @@ pub fn menus() -> Vec<Menu> {
         Menu {
             name: "File".into(),
             items: vec![
+                MenuItem::action("New Window", NewWindow),
                 MenuItem::action("New Tab", NewTab),
                 MenuItem::action("Open…", OpenFile),
                 MenuItem::separator(),
@@ -233,6 +238,12 @@ pub fn menus() -> Vec<Menu> {
 }
 
 pub struct Workspace {
+    /// What the window is about. Every tab shows this.
+    set: Entity<Dataset>,
+    /// Whether this window is the one that comes back at the next start.
+    keeps: bool,
+    /// The window's name, as the system was last told it.
+    named: SharedString,
     tabs: Vec<Entity<Viewer>>,
     active: usize,
     focus: FocusHandle,
@@ -265,21 +276,29 @@ impl Render for TabGhost {
 }
 
 impl Workspace {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(keeps: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Workspace {
+            set: cx.new(Dataset::new),
+            keeps,
+            named: "cellview".into(),
             tabs: Vec::new(),
             active: 0,
             focus: cx.focus_handle(),
             saved: Value::Null,
         };
-        let settings = Settings::load();
-        theme::set_dark(settings.dark);
-        theme::set_vertical(settings.vertical);
-        theme::set_sidebar(settings.sidebar);
-        theme::set_side_width(settings.side_width);
-        theme::set_band_height(settings.band_height);
-        cx.set_global(settings);
+        // Another window has them already.
+        if !cx.has_global::<Settings>() {
+            let settings = Settings::load();
+            theme::set_dark(settings.dark);
+            theme::set_vertical(settings.vertical);
+            theme::set_sidebar(settings.sidebar);
+            theme::set_side_width(settings.side_width);
+            theme::set_band_height(settings.band_height);
+            cx.set_global(settings);
+        }
         cx.set_menus(menus());
+        // Light or dark is of all windows.
+        cx.observe_global::<Settings>(|_, cx| cx.notify()).detach();
         this.add(window, cx);
         this
     }
@@ -425,9 +444,10 @@ impl Workspace {
             .child(if dark { "☀" } else { "☾" })
     }
 
-    /// Open a new tab beside the one in front, and bring it forward.
+    /// Open a new tab of the same data beside the one in front, and bring it forward.
     pub fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Viewer> {
-        let tab = cx.new(|cx| Viewer::new(window, cx));
+        let set = self.set.clone();
+        let tab = cx.new(|cx| Viewer::new(set, window, cx));
         // The tab's name and activity show in the bar, which is drawn here, and what it
         // has open goes into the session.
         cx.observe(&tab, |this, _, cx| {
@@ -442,9 +462,28 @@ impl Workspace {
         };
         self.tabs.insert(at, tab.clone());
         self.active = at;
-        tab.update(cx, |tab, cx| tab.focus_input(window, cx));
+        // Without data there is a file to be asked for.
+        tab.update(cx, |tab, cx| {
+            if tab.is_blank() {
+                tab.focus_input(window, cx)
+            } else {
+                window.focus(&tab.focus_handle(cx))
+            }
+        });
         cx.notify();
         tab
+    }
+
+    /// Another way to look at the data, which starts from the way in front.
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self.active();
+        if !front.read(cx).is_ready() {
+            return;
+        }
+        let tab = self.add(window, cx);
+        front.update(cx, |front, cx| {
+            tab.update(cx, |tab, cx| tab.like(front, cx))
+        });
     }
 
     /// Move a tab to another place in the bar, keeping the one in front.
@@ -462,37 +501,34 @@ impl Workspace {
 
     /// Write the tabs out if they have changed, to be reopened next launch.
     fn save(&mut self, cx: &App) {
+        if !self.keeps {
+            return;
+        }
         let tabs: Vec<Value> = self.tabs.iter().map(|t| t.read(cx).session()).collect();
-        let now = json!({ "tabs": tabs, "active": self.active });
+        let open = &self.set.read(cx).known().origin;
+        let now = json!({ "open": open, "tabs": tabs, "active": self.active });
         if now != self.saved {
             settings::write("session.json", &now);
             self.saved = now;
         }
     }
 
-    /// Reopen the tabs of the last session. A tab whose file has gone opens empty.
+    /// Reopen the data and the tabs of the last session.
     pub fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = settings::read::<Value>("session.json") else {
             return;
         };
-        let open: Vec<Value> = session["tabs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|t| t["open"].is_string())
-            .cloned()
-            .collect();
-        if open.is_empty() {
+        let Some((origin, tabs, active)) = last_session(&session) else {
             return;
-        }
+        };
         self.tabs.clear();
         self.active = 0;
-        for entry in &open {
+        for entry in &tabs {
             let tab = self.add(window, cx);
             tab.update(cx, |tab, cx| tab.restore(entry, cx));
         }
-        let active = session["active"].as_u64().unwrap_or(0) as usize;
-        self.activate(active.min(self.tabs.len() - 1), window, cx);
+        self.activate(active, window, cx);
+        self.active().update(cx, |tab, cx| tab.reopen(&origin, cx));
     }
 
     /// The tab in front.
@@ -517,8 +553,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Close a tab. The last one is not closed but emptied, so the window always has a
-    /// tab to type into.
+    /// Close a tab. With the last one the data are closed, and the window is there for
+    /// others.
     fn close(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if i >= self.tabs.len() {
             return;
@@ -526,6 +562,7 @@ impl Workspace {
         self.tabs.remove(i);
         if self.tabs.is_empty() {
             self.active = 0;
+            self.set = cx.new(Dataset::new);
             self.add(window, cx);
             self.save(cx);
             return;
@@ -536,16 +573,15 @@ impl Workspace {
         self.activate(self.active, window, cx);
     }
 
-    /// Open files: the first in the tab in front if it is empty, each other in a tab of
-    /// its own.
-    pub fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open files: the first in this window, in place of what it has, and each other in a
+    /// window of its own.
+    pub fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut paths = paths.into_iter();
+        if let Some(path) = paths.next() {
+            self.active().update(cx, |tab, cx| tab.open_path(path, cx));
+        }
         for path in paths {
-            let tab = if self.active().read(cx).is_blank() {
-                self.active()
-            } else {
-                self.add(window, cx)
-            };
-            tab.update(cx, |tab, cx| tab.open_path(path, cx));
+            cx.defer(|cx| crate::open_window(Some(path), false, cx));
         }
     }
 
@@ -564,6 +600,22 @@ impl Workspace {
     fn show(&mut self, view: View, cx: &mut Context<Self>) {
         self.active().update(cx, |tab, cx| tab.show(view, cx));
     }
+}
+
+/// What was open, the tabs, and the one in front. In the first version each tab had a file of
+/// its own: of those, the file in front comes back with the tabs that showed it.
+fn last_session(session: &Value) -> Option<(String, Vec<Value>, usize)> {
+    let tabs = session["tabs"].as_array()?;
+    let front = session["active"].as_u64().unwrap_or(0) as usize;
+    let front = front.min(tabs.len().checked_sub(1)?);
+    if let Some(origin) = session["open"].as_str() {
+        return Some((origin.into(), tabs.clone(), front));
+    }
+    let origin = tabs[front]["open"].as_str()?;
+    let same = |tab: &&Value| tab["open"] == origin;
+    let before = tabs[..front].iter().filter(same).count();
+    let tabs = tabs.iter().filter(same).cloned().collect();
+    Some((origin.into(), tabs, before))
 }
 
 impl Focusable for Workspace {
@@ -609,7 +661,9 @@ impl Workspace {
                     .enumerate()
                     .map(|(i, tab)| self.tab(i, tab, count, cx).into_any_element()),
             )
-            .child(self.add_button(cx))
+            .when(!self.active().read(cx).is_blank(), |d| {
+                d.child(self.add_button(cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -644,7 +698,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let viewer = tab.read(cx);
-        let title = viewer.title();
+        let title = viewer.title(cx);
         let activity = viewer.activity();
         let front = i == self.active;
         let group: SharedString = format!("tab-{i}").into();
@@ -746,13 +800,11 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(theme::border()).text_color(theme::ink()))
             .tooltip(|_, cx| {
-                cx.new(|_| Tip(format!("New tab  {}", theme::keys("⌘T")).into()))
+                cx.new(|_| Tip(format!("Another view of the data  {}", theme::keys("⌘T")).into()))
                     .into()
             })
             .on_mouse_down(MouseButton::Left, swallow)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.add(window, cx);
-            }))
+            .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
             .child("+")
     }
 }
@@ -879,6 +931,12 @@ fn spinner(i: usize, fraction: Option<f32>) -> gpui::AnyElement {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let origin = self.set.read(cx).known().origin.clone();
+        let name: SharedString = origin.map_or("cellview".into(), |o| origin_name(&o).into());
+        if name != self.named {
+            window.set_window_title(&name);
+            self.named = name;
+        }
         let client_side = matches!(
             window.window_decorations(),
             gpui::Decorations::Client { .. }
@@ -894,9 +952,6 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
                 this.active()
                     .update(cx, |tab, cx| tab.prompt_open(false, window, cx))
-            }))
-            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
-                this.add(window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)),
@@ -921,33 +976,34 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &AdjustPlot, _, cx| this.toggle_sidebar(cx)))
             // Without data these have nothing to act on, and the menu bar shows them grey.
             .when(self.active().read(cx).is_ready(), |d| {
-                d.on_action(cx.listener(|this, _: &SavePlot, _, cx| {
-                    this.active()
-                        .update(cx, |tab, cx| tab.save_plot("plot.png", cx))
-                }))
-                .on_action(cx.listener(|this, _: &SaveData, _, cx| {
-                    this.active()
-                        .update(cx, |tab, cx| tab.save_data("cellview.h5ad", cx))
-                }))
-                .on_action(cx.listener(|this, _: &Analyse, _, cx| {
-                    this.active().update(cx, |tab, cx| tab.analyse(cx))
-                }))
-                .on_action(cx.listener(|this, _: &ResetView, _, cx| {
-                    this.active().update(cx, |tab, cx| {
-                        tab.reset_zoom();
-                        cx.notify();
-                    })
-                }))
-                .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
-                    this.active().update(cx, |tab, cx| tab.magnify(1.25, cx))
-                }))
-                .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
-                    this.active().update(cx, |tab, cx| tab.magnify(0.8, cx))
-                }))
-                .on_action(cx.listener(|this, _: &AddToGrid, _, cx| {
-                    this.active().update(cx, |tab, cx| tab.put_in_grid(cx))
-                }))
-                .on_action(cx.listener(|this, a: &ShowPlot, _, cx| this.show(a.0, cx)))
+                d.on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+                    .on_action(cx.listener(|this, _: &SavePlot, _, cx| {
+                        this.active()
+                            .update(cx, |tab, cx| tab.save_plot("plot.png", cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &SaveData, _, cx| {
+                        this.active()
+                            .update(cx, |tab, cx| tab.save_data("cellview.h5ad", cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &Analyse, _, cx| {
+                        this.active().update(cx, |tab, cx| tab.analyse(cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &ResetView, _, cx| {
+                        this.active().update(cx, |tab, cx| {
+                            tab.reset_zoom();
+                            cx.notify();
+                        })
+                    }))
+                    .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                        this.active().update(cx, |tab, cx| tab.magnify(1.25, cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                        this.active().update(cx, |tab, cx| tab.magnify(0.8, cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &AddToGrid, _, cx| {
+                        this.active().update(cx, |tab, cx| tab.put_in_grid(cx))
+                    }))
+                    .on_action(cx.listener(|this, a: &ShowPlot, _, cx| this.show(a.0, cx)))
             })
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
@@ -965,8 +1021,8 @@ impl Render for Workspace {
                 })
             })
             // Files dropped anywhere on the window are opened.
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.open_paths(paths.paths().to_vec(), window, cx);
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.open_paths(paths.paths().to_vec(), cx);
             }))
             .child(self.tab_bar(window, cx))
             .child(
@@ -992,7 +1048,7 @@ mod tests {
             crate::ui::input::bind_keys(cx);
             bind_keys(cx);
         });
-        let (view, cx) = cx.add_window_view(Workspace::new);
+        let (view, cx) = cx.add_window_view(|window, cx| Workspace::new(true, window, cx));
         cx.simulate_resize(gpui::size(px(1180.), px(760.)));
         cx.run_until_parked();
         (view, cx)
@@ -1271,9 +1327,7 @@ mod tests {
         let (view, cx) = open(cx);
         // Tall enough for every option of a plot to be in view.
         cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
-        view.update_in(cx, |w, window, cx| {
-            w.open_paths(vec![data.clone()], window, cx)
-        });
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
         click(cx, "view-scatter");
         let plain = until(&view, cx, "the plot", |s| s.view == View::Scatter);
@@ -1359,9 +1413,7 @@ mod tests {
         std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
         let (view, cx) = open(cx);
         cx.simulate_resize(gpui::size(px(1280.), px(1300.)));
-        view.update_in(cx, |w, window, cx| {
-            w.open_paths(vec![data.clone()], window, cx)
-        });
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
         cx.simulate_keystrokes("secondary-r");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
@@ -1429,7 +1481,8 @@ mod tests {
         let to = view.read_with(cx, |w, _| w.active());
         to.update(cx, |tab, cx| {
             tab.restore(&json!({}), cx);
-            tab.restore(&session, cx)
+            tab.restore(&session, cx);
+            tab.reopen(&data.to_string_lossy(), cx)
         });
         let again = until(&view, cx, "the same", |s| s.picture.is_some());
         assert_eq!((&again.grid, &again.tune), (&named.grid, &named.tune));
@@ -1491,12 +1544,10 @@ mod tests {
         ] {
             assert!(grey.iter().any(|g| g == name), "{name}: {grey:?}");
         }
-        for name in ["Open…", "New Tab", "Find a Gene", "Dark Mode"] {
+        for name in ["Open…", "New Window", "Find a Gene", "Dark Mode"] {
             assert!(!grey.iter().any(|g| g == name), "{name}");
         }
-        view.update_in(cx, |w, window, cx| {
-            w.open_paths(vec![data.clone()], window, cx)
-        });
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
 
         // A plot that cannot be had yet says why.
@@ -1596,8 +1647,7 @@ mod tests {
 
         // Another tab follows a palette chosen here.
         cx.simulate_keystrokes("secondary-t");
-        click(cx, "sample");
-        until(&view, cx, "another tab", |s| s.passing.is_some());
+        until(&view, cx, "another tab", |s| s.view == View::Embedding);
         cx.update(|_, cx| settings::change(cx, |s| s.palette = "igv:default".into()));
         click(cx, "tab-0");
         until(&view, cx, "the first tab", |s| {
@@ -1636,9 +1686,7 @@ mod tests {
         let (view, cx) = open(cx);
         // Tall enough for the whole panel, which is scrolled otherwise.
         cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
-        view.update_in(cx, |w, window, cx| {
-            w.open_paths(vec![data.clone()], window, cx)
-        });
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
 
         // An analysis that is stopped leaves things as they were.
@@ -1668,14 +1716,13 @@ mod tests {
         save(&view, cx, "save-h5ad", &folder.join("again.h5ad"));
 
         for name in ["again.h5ad", "again.cpx"] {
-            view.update_in(cx, |w, window, cx| {
-                w.open_paths(vec![folder.join(name)], window, cx)
-            });
+            view.update(cx, |w, cx| w.open_paths(vec![folder.join(name)], cx));
             let again = until(&view, cx, name, |s| s.groups.len() > 1);
             assert_eq!((again.cells, again.view), (now.cells, View::Embedding));
             assert_eq!((again.groups, again.error), (now.groups.clone(), None));
         }
-        assert_eq!(tabs(&view, cx).0, 3);
+        // Each took the place of the last.
+        assert_eq!(tabs(&view, cx).0, 1);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -1689,9 +1736,7 @@ mod tests {
         if !crate::engine::tests::ready() {
             return;
         }
-        view.update_in(cx, |w, window, cx| {
-            w.open_paths(vec!["Cargo.toml".into()], window, cx)
-        });
+        view.update(cx, |w, cx| w.open_paths(vec!["Cargo.toml".into()], cx));
         let now = until(&view, cx, "a refusal", |s| s.error.is_some());
         assert_eq!(now.cells, None);
         // The tab is empty again, and takes another file.
@@ -1703,22 +1748,96 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tabs_open_switch_and_close(cx: &mut TestAppContext) {
+    fn tabs_are_views_of_the_same_data(cx: &mut TestAppContext) {
         let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        // Without data there is nothing for another tab to show.
+        cx.simulate_keystrokes("secondary-t");
         assert_eq!(tabs(&view, cx), (1, 0));
-        cx.simulate_keystrokes("secondary-t secondary-t");
-        assert_eq!(tabs(&view, cx), (3, 2));
-        click(cx, "tab-0");
-        assert_eq!(tabs(&view, cx), (3, 0));
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("tabs");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+
+        // The analysis asked for in one tab is there in the other, which is closed over it.
+        cx.simulate_keystrokes("secondary-t");
+        assert_eq!(tabs(&view, cx), (2, 1));
+        let second = until(&view, cx, "another view", |_| true);
+        assert_eq!((second.cells, second.view), (Some(2700), View::Quality));
+        click(cx, "neighbors-more");
+        let params = seen(&view, cx).params;
+        cx.simulate_keystrokes("secondary-r");
+        let other = view.read_with(cx, |w, cx| w.tabs[0].read(cx).activity());
+        assert!(other.is_some());
+        cx.simulate_keystrokes("secondary-w");
+        assert_eq!(tabs(&view, cx), (1, 0));
+        let first = until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        assert_eq!((first.params, first.error), (params, None));
+        assert_eq!(first.view, View::Quality);
+
+        // A new one starts from the look in front, and each keeps its own from there on.
+        click(cx, "view-X_umap");
+        cx.simulate_keystrokes("secondary-t");
+        let new = until(&view, cx, "a map", |_| true);
+        assert_eq!(
+            (new.view, new.by.as_deref()),
+            (View::Embedding, Some("leiden"))
+        );
+        click(cx, "offer-0");
+        click(cx, "view-violin");
+        let violin = until(&view, cx, "violins", |s| s.view == View::Violin);
+        cx.simulate_keystrokes("secondary-1");
+        let map = until(&view, cx, "the map", |_| true);
+        assert_eq!((map.view, map.genes.len()), (View::Embedding, 0));
+        // What was drawn in either is known in both.
+        assert!(map.drawn.contains("violin"));
         cx.simulate_keystrokes("secondary-}");
-        assert_eq!(tabs(&view, cx), (3, 1));
-        cx.simulate_keystrokes("secondary-9");
-        assert_eq!(tabs(&view, cx), (3, 2));
+        assert_eq!(
+            until(&view, cx, "the violins", |_| true).picture,
+            violin.picture
+        );
+        let name = view.read_with(cx, |w, cx| w.tabs[1].read(cx).title(cx));
+        assert!(name.starts_with("Violin · "), "{name}");
+
+        // Another file takes the place of this one for every tab, which keep their plots.
+        let again = folder.join("again.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &again).unwrap();
+        view.update(cx, |w, cx| w.open_paths(vec![again], cx));
+        let now = until(&view, cx, "the other file", |s| s.passing.is_some());
+        assert_eq!((tabs(&view, cx), now.cells), ((2, 1), Some(2700)));
+        assert_eq!((now.genes, now.error), (violin.genes, None));
+
+        // With the last tab the data are closed.
         click(cx, "new-tab");
-        assert_eq!(tabs(&view, cx), (4, 3));
-        for left in [3, 2, 1, 1] {
+        assert_eq!(tabs(&view, cx), (3, 2));
+        for left in [2, 1, 1] {
             cx.simulate_keystrokes("secondary-w");
             assert_eq!(tabs(&view, cx).0, left);
+        }
+        assert_eq!(seen(&view, cx).cells, None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_tabs_of_the_first_version_come_back() {
+        let old = json!({ "active": 2, "tabs": [
+            { "open": "a", "view": "violin" }, { "open": "b" }, { "open": "a", "view": "box" }]});
+        let (origin, tabs, active) = last_session(&old).unwrap();
+        assert_eq!((origin.as_str(), tabs.len(), active), ("a", 2, 1));
+        assert_eq!(tabs[1]["view"], "box");
+        let now = json!({ "open": "b", "active": 7, "tabs": [{ "view": "box" }, {}] });
+        assert_eq!(last_session(&now).unwrap().2, 1);
+        for none in [
+            json!({}),
+            json!({ "tabs": [] }),
+            json!({ "open": null, "tabs": [{}] }),
+        ] {
+            assert!(last_session(&none).is_none());
         }
     }
 

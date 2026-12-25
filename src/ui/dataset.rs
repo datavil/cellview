@@ -1,0 +1,460 @@
+//! What a window is about: one dataset, which all of its tabs show in their own ways.
+//!
+//! Opening, analysing and naming happen here, so whatever tab they were asked for in, every
+//! tab has the result, and closing that tab does not end them.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use futures::channel::mpsc::UnboundedReceiver;
+use futures::StreamExt;
+use gpui::{App, Context, EventEmitter, SharedString, Task};
+use serde_json::{json, Value};
+
+use crate::data::{Info, Params, Suggested};
+use crate::engine::{self, Answer};
+use crate::settings;
+
+/// The sample, by the name it is remembered by, and as it is in the program.
+pub const SAMPLE: &str = "sample:pbmc3k";
+const PBMC3K: &[u8] = include_bytes!("../../samples/pbmc3k.h5ad");
+
+/// Why a request came to nothing.
+pub struct Failure {
+    pub error: String,
+    pub stopped: bool,
+    pub gone: bool,
+}
+
+/// Something that keeps every tab waiting, and how far it is.
+#[derive(Clone)]
+pub struct Busy {
+    pub title: SharedString,
+    pub text: String,
+    pub fraction: Option<f32>,
+    pub log: Vec<String>,
+    /// The engine's number for it, to stop it by.
+    pub request: u64,
+}
+
+/// What there is to know of the data. Each tab keeps a copy, taken when it changes.
+#[derive(Clone, Default)]
+pub struct Known {
+    /// The engine's number for what is open: a new one for each file, so an answer
+    /// about the last file is not taken for one about this.
+    pub data: u64,
+    /// What was opened, as `reopen` takes it.
+    pub origin: Option<String>,
+    pub info: Option<Arc<Info>>,
+    /// Counts the times the data changed, as the same plot is then another picture.
+    pub revision: u64,
+    pub busy: Option<Busy>,
+    pub params: Params,
+    /// The plots drawn of these data, by `drawn_key`.
+    pub drawn: HashSet<String>,
+    pub suggested: Option<Suggested>,
+    pub passing: Option<usize>,
+    /// Whether the genes were put in order for these data.
+    pub ranked: bool,
+}
+
+pub struct Dataset {
+    known: Known,
+    task: Option<Task<()>>,
+}
+
+/// The engine ended, and what it had open went with it.
+pub struct Lost;
+
+impl EventEmitter<Lost> for Dataset {}
+
+/// Waits for the end of a small question, whose progress nobody watches. None when it was
+/// given up.
+pub async fn answer(mut answers: UnboundedReceiver<Answer>) -> Option<Result<Value, Failure>> {
+    loop {
+        match answers.next().await? {
+            Answer::Progress { .. } => {}
+            Answer::Done(value) => return Some(Ok(value)),
+            Answer::Failed {
+                error,
+                stopped,
+                gone,
+            } => {
+                return Some(Err(Failure {
+                    error,
+                    stopped,
+                    gone,
+                }))
+            }
+        }
+    }
+}
+
+pub fn origin_name(origin: &str) -> String {
+    if origin == SAMPLE {
+        return "PBMC 3k".into();
+    }
+    Path::new(origin)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| origin.to_string())
+}
+
+impl Dataset {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        // It is closed with the last tab that shows it.
+        cx.on_release(|this, _| engine::shared().close(this.known.data))
+            .detach();
+        Dataset {
+            known: Known {
+                data: engine::new_dataset(),
+                ..Default::default()
+            },
+            task: None,
+        }
+    }
+
+    pub fn known(&self) -> &Known {
+        &self.known
+    }
+
+    // -- talking to the engine -------------------------------------------------------
+
+    fn ask(
+        &mut self,
+        op: &str,
+        with: Value,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<Value, Failure>) + 'static,
+    ) {
+        let data = self.known.data;
+        let (_, answers) = engine::shared().ask(data, op, with);
+        cx.spawn(async move |this, cx| {
+            let Some(result) = answer(answers).await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.known.data == data {
+                    then(this, result);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Asks something that keeps the window waiting. `then` takes the answer in, and
+    /// `after` tells who asked once every tab knows.
+    fn work(
+        &mut self,
+        title: impl Into<SharedString>,
+        op: &str,
+        with: Value,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Value, &mut Context<Self>) -> Result<(), String> + 'static,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) {
+        let data = self.known.data;
+        let (request, mut answers) = engine::shared().ask(data, op, with);
+        self.known.busy = Some(Busy {
+            title: title.into(),
+            text: String::new(),
+            fraction: None,
+            log: Vec::new(),
+            request,
+        });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            while let Some(answer) = answers.next().await {
+                let result = match answer {
+                    Answer::Progress { text, fraction } => {
+                        let _ = this.update(cx, |this, cx| {
+                            let ours = |b: &&mut Busy| b.request == request;
+                            if let Some(busy) = this.known.busy.as_mut().filter(ours) {
+                                if busy.text != text && !busy.text.is_empty() {
+                                    busy.log.push(std::mem::take(&mut busy.text));
+                                }
+                                busy.text = text;
+                                busy.fraction = fraction;
+                                cx.notify();
+                            }
+                        });
+                        continue;
+                    }
+                    Answer::Done(value) => Ok(value),
+                    Answer::Failed {
+                        error,
+                        stopped,
+                        gone,
+                    } => Err(Failure {
+                        error,
+                        stopped,
+                        gone,
+                    }),
+                };
+                let result = this.update(cx, |this, cx| {
+                    let ours = this
+                        .known
+                        .busy
+                        .as_ref()
+                        .is_some_and(|b| b.request == request);
+                    if this.known.data != data || !ours {
+                        return None;
+                    }
+                    this.known.busy = None;
+                    // Kept until the end of this, which it is running in.
+                    let task = this.task.take();
+                    cx.defer(move |_| drop(task));
+                    let result = result.and_then(|value| {
+                        then(this, value, cx).map_err(|error| Failure {
+                            error,
+                            stopped: false,
+                            gone: false,
+                        })
+                    });
+                    if matches!(&result, Err(f) if f.gone) {
+                        this.lost(cx);
+                    }
+                    if this.known.info.is_none() {
+                        this.known.origin = None;
+                    }
+                    cx.notify();
+                    Some(result)
+                });
+                if let Ok(Some(result)) = result {
+                    let _ = cx.update(|cx| after(result, cx));
+                }
+                return;
+            }
+        }));
+        cx.notify();
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(busy) = &mut self.known.busy {
+            engine::shared().cancel(self.known.data, busy.request);
+            busy.title = "Stopping".into();
+            cx.notify();
+        }
+    }
+
+    /// The engine ended. The file can be opened again; the analysis is kept beside it and
+    /// comes back.
+    pub fn lost(&mut self, cx: &mut Context<Self>) {
+        self.known = Known {
+            data: engine::new_dataset(),
+            revision: self.known.revision,
+            ..Default::default()
+        };
+        cx.emit(Lost);
+        cx.notify();
+    }
+
+    // -- opening ---------------------------------------------------------------------
+
+    /// Opens a file, or the sample, in place of what is open.
+    pub fn open(
+        &mut self,
+        origin: &str,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) -> Result<(), String> {
+        let path = if origin == SAMPLE {
+            let path = settings::home().join("samples").join("pbmc3k.h5ad");
+            if std::fs::metadata(&path).ok().map(|m| m.len()) != Some(PBMC3K.len() as u64) {
+                settings::write_whole(&path, PBMC3K)
+                    .map_err(|e| format!("The sample could not be written: {e}"))?;
+            }
+            path
+        } else {
+            PathBuf::from(origin)
+        };
+        if !path.exists() {
+            return Err(format!("There is no {}", path.display()));
+        }
+        engine::shared().close(self.known.data);
+        self.known = Known {
+            data: engine::new_dataset(),
+            origin: Some(origin.to_string()),
+            revision: self.known.revision,
+            ..Default::default()
+        };
+        let title = format!("Opening {}", origin_name(origin));
+        let with = json!({ "path": path.to_string_lossy() });
+        let origin = origin.to_string();
+        let then = move |this: &mut Self, value, cx: &mut Context<Self>| {
+            settings::remember(&origin);
+            this.take(value)?;
+            if this.known.info.as_ref().is_some_and(|i| i.has_counts) {
+                this.ask("suggest", json!({}), cx, |this, value| {
+                    this.known.suggested = value.ok().and_then(|v| serde_json::from_value(v).ok());
+                });
+                this.count_passing(cx);
+            }
+            Ok(())
+        };
+        self.work(title, "open", with, cx, then, after);
+        Ok(())
+    }
+
+    /// Takes the engine's description of the data.
+    fn take(&mut self, value: Value) -> Result<(), String> {
+        let info: Info = serde_json::from_value(value)
+            .map_err(|e| format!("The engine said something unexpected: {e}"))?;
+        self.known.revision += 1;
+        self.known.ranked = false;
+        self.known.params = info.params.clone();
+        self.known.drawn = info.drawn.iter().cloned().collect();
+        self.known.info = Some(Arc::new(info));
+        Ok(())
+    }
+
+    // -- analysis --------------------------------------------------------------------
+
+    /// Whether there are data, and nothing is being done to them.
+    fn idle(&self) -> bool {
+        self.known.info.is_some() && self.known.busy.is_none()
+    }
+
+    pub fn analyse(
+        &mut self,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) {
+        if !self.idle() {
+            return;
+        }
+        let with = json!({ "params": self.known.params });
+        let then = |this: &mut Self, value, cx: &mut Context<Self>| {
+            this.take(value)?;
+            this.count_passing(cx);
+            Ok(())
+        };
+        self.work("Analysing the cells", "analyse", with, cx, then, after);
+    }
+
+    /// Finds the clusters again at the resolution set, without the rest.
+    pub fn cluster(
+        &mut self,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) {
+        if !self.idle() {
+            return;
+        }
+        let kept = self.known.params.clone();
+        let with = json!({ "resolution": kept.resolution });
+        let then = move |this: &mut Self, value, cx: &mut Context<Self>| {
+            this.take(value)?;
+            // The other settings are as they were being changed.
+            this.known.params = Params {
+                resolution: this.known.params.resolution,
+                ..kept
+            };
+            this.count_passing(cx);
+            Ok(())
+        };
+        self.work("Finding clusters", "cluster", with, cx, then, after);
+    }
+
+    /// Goes back to the file as it was opened.
+    pub fn forget(
+        &mut self,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) {
+        if !self.idle() {
+            return;
+        }
+        let then = |this: &mut Self, value, cx: &mut Context<Self>| {
+            this.take(value)?;
+            this.count_passing(cx);
+            Ok(())
+        };
+        self.work(
+            "Going back to the file",
+            "forget",
+            json!({}),
+            cx,
+            then,
+            after,
+        );
+    }
+
+    pub fn save(
+        &mut self,
+        path: &Path,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) {
+        if !self.idle() {
+            return;
+        }
+        let with = json!({ "path": path.to_string_lossy() });
+        let then = |_: &mut Self, _, _: &mut Context<Self>| Ok(());
+        self.work("Saving the data", "save_data", with, cx, then, after);
+    }
+
+    /// What the engine says after a column of names was written.
+    pub fn named(&mut self, value: Value, cx: &mut Context<Self>) -> Result<(), String> {
+        let params = self.known.params.clone();
+        self.take(value)?;
+        self.known.params = params;
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn set_params(&mut self, params: Params, cx: &mut Context<Self>) {
+        let cutoffs = |p: &Params| (p.min_genes, p.max_genes, p.max_mito, p.min_cells);
+        let count = cutoffs(&params) != cutoffs(&self.known.params);
+        self.known.params = params;
+        if count {
+            self.count_passing(cx);
+        }
+        cx.notify();
+    }
+
+    fn count_passing(&mut self, cx: &mut Context<Self>) {
+        if !self.known.info.as_ref().is_some_and(|i| i.has_counts) {
+            return;
+        }
+        let params = self.known.params.clone();
+        let with = json!({ "params": params });
+        self.ask("passing", with, cx, move |this, value| {
+            // Only the answer about the cutoffs as they are now.
+            if this.known.params == params {
+                this.known.passing = value
+                    .ok()
+                    .and_then(|v| v["cells"].as_u64())
+                    .map(|n| n as usize);
+            }
+        });
+    }
+
+    /// Remembers that a plot was drawn.
+    pub fn drew(&mut self, key: String, cx: &mut Context<Self>) {
+        if self.known.drawn.insert(key) {
+            cx.notify();
+        }
+    }
+
+    /// Has the genes put in order, those first that vary most among the cells. Asked for once
+    /// a plot is there, which it would keep waiting.
+    pub fn rank_genes(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.known.ranked, true) {
+            return;
+        }
+        let revision = self.known.revision;
+        self.ask("rank_genes", json!({}), cx, move |this, value| {
+            let Ok(mut value) = value else { return };
+            let genes: Option<Vec<String>> = serde_json::from_value(value["genes"].take()).ok();
+            let now = this.known.revision == revision;
+            if let (Some(info), Some(genes), true) = (&mut this.known.info, genes, now) {
+                let info = Arc::make_mut(info);
+                info.genes = genes;
+                info.variable = value["variable"].as_u64().unwrap_or(0) as usize;
+            }
+        });
+        cx.notify();
+    }
+}

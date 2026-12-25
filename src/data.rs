@@ -295,10 +295,6 @@ impl Knob {
         self.set(p, Some(next));
     }
 
-    pub fn is_cutoff(self) -> bool {
-        Knob::CUTOFFS.contains(&self)
-    }
-
     pub fn show(self, p: &Params) -> String {
         match self.get(p) {
             None => "off".into(),
