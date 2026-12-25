@@ -1,10 +1,36 @@
 # Working on cellview
 
-A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follows profold.
+A single-cell analysis app: a GPUI window (`gpui` 0.2.2) over one long-lived Python process.
+Cytoplex does the analysis, Cellestial the plots, ggrust draws them. The look follows profold.
+Its users are biologists, so what it shows has to be right before it is fast or pretty.
+
+## How to work
+
+1. **Correct first.** Never trade a right number for speed or looks. Check a new or changed
+   result against scanpy or a known answer (PBMC 3k is in `samples/`), and add a test. An
+   approximation is offered to the user, never made silently.
+2. **Be surgical.** Every changed line traces to the request; layouts, menus, keys and settings
+   stay as they were unless asked. Report a bug found elsewhere, do not fix it in passing.
+3. **Simple beats clever.** The least code that solves it: no options nobody asked for, no
+   abstraction used once. If a small feature needs edits in many files, stop and say so.
+4. **Ask when the design is open.** For how something should look, show one small change or a few
+   screenshots of the real app and let the user choose. Never restyle the whole app at once.
+5. **Fix it where it belongs.** A fault in Cytoplex (`../kyto`), Cellestial or ggrust, all
+   repositories beside this one, is reported to the user, not worked around silently.
+6. **Look at it yourself**, then hand it over: after a change to the window, build it, check it
+   with screenshots, and leave it open for the user. Kill only processes you started.
+7. **Read your diff as if it were faulty.** If a fix fails twice the same way, stop and ask.
+8. **Commit on `main`, one commit per significant change, then push**, once its checks pass.
+   The message says why. Stage your own files by name: other sessions may be at work here.
+
+Update `CHANGELOG.md` and `README.md` when what a user sees changes.
+
+## Where things are
 
 - `engine/cellview_engine.py`: everything about the data. One JSON request a line on stdin,
   answers on stdout; the protocol is at the head of the file. Embedded in the binary and
   written to `~/.cellview/engine` when it runs.
+- `engine/cellview_options.py`: what can be changed of a plot.
 - `src/engine.rs`: installs and starts that process, and hands its answers to who asked.
 - `src/data.rs`: what the engine says and is asked, without any UI.
 - `src/shapes.rs`: draws any part of a plot's SVG at any size, for looking closely.
@@ -17,6 +43,13 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
 
 - Everything works on macOS, Windows and Linux.
 - Never change a file the user opened. Results go in the cache folder.
+- Never block the main thread. Slow work goes to the engine or `cx.background_executor()`.
+- A `RenderImage` that is replaced, or comes too late, goes through `window.drop_image`, or
+  memory climbs with every plot (`stale` in `viewer.rs`).
+- Files are written beside their place and moved there when whole.
+
+### State
+
 - A window has one `Dataset`. Whatever changes the data goes through it; a `Viewer` only copies
   what is known, in `follow`, and must never set those fields itself.
 - An engine answer can be late: `ask` drops those about a file no longer open. Compare
@@ -24,6 +57,8 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
 - `keep_up` runs every frame and asks for the plot as it should be now, one at a time. To
   change a plot, change the state and notify; do not ask for it.
 - Colours of groups come from `groups()` in the engine, so the panel and plots agree.
+
+### Plots
 
 - A new plot is a `View` in `src/data.rs`, placed in `KINDS`, with its drawing in `build`
   and its line in `script_plot` in the engine. The list of plots follows from `KINDS`.
@@ -45,6 +80,21 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
 - The engine notes each plot drawn in `drawn.json` beside the file's analysis; the names
   are those of `drawn_key`.
 
+## Style
+
+- Every module starts with a short comment on what it is for. Comments are plain sentences
+  that say why. No em dashes in code, docs or the window.
+- Full words for names. Polars over pandas. New engine functions have type hints.
+- An error says what was wrong, where, and what to do about it. No `unwrap()` on what came from
+  a user, a file or the engine.
+- `cargo fmt` for Rust. The Python is not formatted by `ruff`: do not reformat it in passing.
+
+## GPUI
+
+Load the `gpui` skill, if this machine has it, before work on windows, layout, shortcuts, tests or
+packaging. New GPUI or platform surprises go there, with the version. Examples online are for a
+later GPUI: read the source of 0.2.2 in `~/.cargo/registry/src`.
+
 ## Packages
 
 `engine/requirements.txt` is locked for all systems. After changing `requirements.in`:
@@ -59,15 +109,29 @@ names. Move all three together.
 
 ## Testing
 
+Set up once, then run the checks before each commit:
+
 ```sh
 uv venv --python 3.12 .venv && uv pip install --python .venv -r engine/requirements.txt
-.venv/bin/python engine/test_engine.py
-CELLVIEW_PYTHON=$PWD/.venv/bin/python cargo test
 ```
+
+```sh
+cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings
+CELLVIEW_PYTHON=$PWD/.venv/bin/python cargo test --locked
+grep -o 'def test_[a-z0-9_]*' engine/test_engine.py | sed 's/def /TestEngine./' |
+  awk '{g[NR%5]=g[NR%5]" "$0} END{for(i in g)print g[i]}' |
+  xargs -P 5 -L 1 .venv/bin/python engine/test_engine.py
+```
+
+The last runs every engine test in five processes, in a third of the time that
+`.venv/bin/python engine/test_engine.py` takes. So a test there must not depend on another.
+While working, run only what the change touches: `cargo test <name>`, `test_engine.py -k <name>`.
 
 Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `by`, `hover`, `find:cd3`, `genes`, `add`, `zoom:8`, `panel:1`), and `HOME=<empty folder>` runs it as a
-new user has it. `python assets/logo.py` draws the icons.
+`CELLVIEW_SHOW=save` (or `by`, `hover`, `find:cd3`, `genes`, `add`, `zoom:8`, `panel:1`; all are in
+`show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
+packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
+a covered one stops repainting. `python assets/logo.py` draws the icons.
