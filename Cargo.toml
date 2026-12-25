@@ -12,6 +12,8 @@ base64 = "0.22"
 dirs = "6"
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Draws the part of a plot that is looked at closely. The same as GPUI has.
+resvg = { version = "0.45.1", default-features = false, features = ["raster-images", "text"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"

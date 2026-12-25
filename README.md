@@ -20,7 +20,7 @@ is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
   histogram, stacked violins, group sizes), expression by group (dot plot, heatmap,
   matrix, tracks), differential expression (volcano, marker genes) and quality control.
   Those already drawn of a file are bold, the rest pale. Point at a mark to read it,
-  scroll to zoom.
+  scroll to zoom: in to 12×, where the part in sight stays sharp, and out to half its size.
 - **Colours** are ggrust's palettes, all of them: for groups the journals' (ggsci),
   ColorBrewer's and its own; for numbers ColorBrewer's and the viridis family. The menu
   under a plot has those that plot can take. Press a group to light it up on the map.

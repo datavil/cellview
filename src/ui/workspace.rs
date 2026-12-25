@@ -1151,7 +1151,29 @@ mod tests {
             ..Default::default()
         });
         assert!(seen(&view, cx).zoom > 1.2);
-        until(&view, cx, "a sharper plot", |_| true);
+        let sharper = until(&view, cx, "a sharper plot", |_| true);
+        assert_ne!(sharper.picture, now.picture);
+        // Close by, the part in sight is drawn by itself, and again where it is moved to.
+        let wheel = |cx: &mut VisualTestContext, lines: f32| {
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: mark,
+                delta: gpui::ScrollDelta::Lines(point(0., lines)),
+                ..Default::default()
+            });
+        };
+        for _ in 0..12 {
+            wheel(cx, 6.);
+        }
+        assert_eq!(seen(&view, cx).zoom, 12.);
+        let close = until(&view, cx, "the part in sight", |s| s.sharp.is_some());
+        assert!(close.sharp.unwrap() >= 24., "{:?}", close.sharp);
+        assert_eq!(close.error, None);
+        // Away from the plot no further than half its size.
+        for _ in 0..24 {
+            wheel(cx, -6.);
+        }
+        assert_eq!(seen(&view, cx).zoom, 0.5);
+        until(&view, cx, "the small plot", |s| s.sharp.is_none());
         click(cx, "reset-zoom");
         assert_eq!(seen(&view, cx).zoom, 1.);
 

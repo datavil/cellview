@@ -8,6 +8,7 @@ mod engine;
 #[cfg(target_os = "linux")]
 mod frame;
 mod settings;
+mod shapes;
 mod theme;
 mod ui;
 

@@ -55,6 +55,8 @@ METRICS = ("n_genes_by_counts", "total_counts", "pct_counts_mt")
 SYMBOLS = ("feature_name", "gene_symbols", "gene_symbol", "gene_names", "gene_name", "SYMBOL")
 # The column cluster names given in the window are kept in.
 NAMES = "annotation"
+# An SVG longer than this, of some half a million cells, is not sent to the window.
+MOST_SHAPES = 40_000_000
 # More groups than this are not a grouping anyone reads from a legend.
 MAX_GROUPS = 100
 
@@ -734,6 +736,16 @@ class Dataset:
             "tooltips": layers,
             "options": self.options(spec, theme=theme),
         }
+
+    def shapes(self, spec: dict) -> dict:
+        """The plot as SVG, for the window to draw any part of as large as it likes."""
+        from ggrust import ggsize
+
+        width, height = int(spec["width"]), int(spec["height"])
+        plot = self.figure(spec) + ggsize(width, height)
+        text = str(plot.to_svg())
+        # As many shapes as that would take the window's memory.
+        return {"svg": text if len(text) < MOST_SHAPES else None}
 
     def options(self, spec: dict, **more) -> list[dict]:
         """What can be changed of this plot."""
@@ -1527,6 +1539,8 @@ def perform(request: dict, worker: Worker, report) -> dict:
         raise Problem("Nothing is open.")
     if op == "plot":
         return data.plot(request["spec"])
+    if op == "shapes":
+        return data.shapes(request["spec"])
     if op == "groups":
         return {"groups": data.groups(request["column"], request.get("palette"))}
     if op == "markers":

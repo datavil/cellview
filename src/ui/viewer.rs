@@ -29,6 +29,8 @@ use crate::ui::parts::{
     primary, secondary, spaced, swallow, swatch, tab, tile, tip, toggle, Standing,
 };
 
+mod closer;
+
 pub const TOOLBAR: f32 = 36.;
 /// A column of the panel, where there is room for more than one.
 const COLUMN: f32 = 320.;
@@ -40,6 +42,19 @@ const ABOVE_BUTTON: f32 = 58.;
 const PLOTS: f32 = 224.;
 const BELOW: f32 = 66.;
 const ASIDE: f32 = 22.;
+/// How much sharper than the screen a plot magnified this much is drawn. In steps, so a turn
+/// of the wheel does not draw it over and over, and at least a whole step ahead, so the next
+/// picture is there before this one looks soft. Never more than twice what is shown: beyond
+/// that, thin lines break up when the picture is made smaller.
+fn sharpness(zoom: f32) -> f32 {
+    if zoom <= 1. {
+        return 1.;
+    }
+    2f32.powf(((zoom.log2() * 2.).floor() + 2.) / 2.)
+}
+
+/// How far a plot is made smaller: to half its size.
+const FARTHEST: f32 = 0.5;
 /// The longest side of a plot's picture, in pixels.
 const LARGEST: f32 = 4096.;
 /// The furthest it is magnified.
@@ -162,6 +177,10 @@ pub struct Viewer {
     /// Pictures no longer shown, to be taken out of the window's memory.
     stale: Vec<Arc<RenderImage>>,
     drawing: Option<Task<()>>,
+    /// The part in sight, sharper than the picture, and what it is drawn from.
+    detail: Option<closer::Detail>,
+    shapes: closer::Shaped,
+    closing_in: Option<Task<()>>,
     /// The plot that could not be drawn, and why.
     refused: Option<(String, SharedString)>,
     /// Where the plot was last painted.
@@ -262,6 +281,9 @@ impl Viewer {
             picture: None,
             stale: Vec::new(),
             drawing: None,
+            detail: None,
+            shapes: None,
+            closing_in: None,
             refused: None,
             painted: Rc::default(),
             zoom: 1.,
@@ -1222,17 +1244,15 @@ impl Viewer {
             f32::from(room.width).round(),
             f32::from(room.height).round(),
         );
-        // Sharper as it is magnified, in steps, so a turn of the wheel does not draw it
-        // over and over.
-        let sharper = 2f32.powf((self.zoom.log2() * 2.).ceil() / 2.);
-        let scale = (window.scale_factor() * sharper).min(LARGEST / width.max(height));
+        let scale = (window.scale_factor() * sharpness(self.zoom)).min(LARGEST / width.max(height));
         let spec = self
             .look(cx)
             .spec(width as u32, height as u32, (scale * 100.).round() / 100.);
         let key = format!("{}{spec}", self.revision);
-        if self.picture.as_ref().is_some_and(|p| p.key == key)
-            || self.refused.as_ref().is_some_and(|(k, _)| *k == key)
-        {
+        if self.picture.as_ref().is_some_and(|p| p.key == key) {
+            return self.look_closer(spec, window, cx);
+        }
+        if self.refused.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
         let data = self.data;
@@ -1289,6 +1309,7 @@ impl Viewer {
         if let Some(old) = self.picture.take() {
             self.stale.push(old.image);
         }
+        self.drop_detail();
         self.hover = None;
     }
 
@@ -1306,7 +1327,7 @@ impl Viewer {
     /// Magnifies, keeping what is under a place of the window where it is.
     fn zoom_about(&mut self, by: f32, at: Point<Pixels>, cx: &mut Context<Self>) {
         let old = self.zoom;
-        self.zoom = (old * by).clamp(1., CLOSEST);
+        self.zoom = (old * by).clamp(FARTHEST, CLOSEST);
         let by = self.zoom / old;
         let from = at - self.painted.get().center();
         self.pan = point(
@@ -1559,6 +1580,9 @@ impl Viewer {
                     this.hover = at.and_then(|at| Some((this.tip_at(at)?, at)));
                     this.find_markers(cx);
                     this.parts.insert(Part::Columns);
+                }
+                if let Some(times) = what.strip_prefix("zoom:") {
+                    this.magnify(times.parse().unwrap_or(1.), cx);
                 }
                 if let Some(text) = what.strip_prefix("find:") {
                     this.input
@@ -1880,7 +1904,7 @@ impl Viewer {
         );
         parts.push(first);
         parts.push(self.palette_items(cx));
-        if self.zoom > 1.001 {
+        if (self.zoom - 1.).abs() > 0.001 {
             parts.push(vec![item("menu-reset", "Reset the view", false)
                 .child(keys("⌘0"))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -3680,7 +3704,7 @@ impl Viewer {
             .on_click(cx.listener(move |this, _, _, cx| this.adjust(!adjusting, cx)))
             .into_any_element(),
         );
-        if self.zoom > 1.001 {
+        if (self.zoom - 1.).abs() > 0.001 {
             pills.push(
                 pill("reset-zoom", format!("{:.1}× · Reset", self.zoom), false)
                     .debug_selector(|| "reset-zoom".into())
@@ -3896,7 +3920,8 @@ impl Viewer {
         let loaded = self.info.is_some();
         let place = self.place(window);
         let painted = self.painted.clone();
-        let image = self.picture.as_ref().map(|p| p.image.clone());
+        let image = self.picture.as_ref().map(|p| (p.image.clone(), p.width));
+        let detail = self.detail.as_ref().map(|d| (d.image.clone(), d.part));
         let blank = loaded && !self.can_show(self.view);
         div()
             .id("stage")
@@ -3920,7 +3945,14 @@ impl Viewer {
                     move |bounds, _, _| Bounds::new(bounds.origin + place.origin, place.size),
                     move |_, place, window, _| {
                         painted.set(place);
-                        if let Some(image) = image {
+                        let Some((image, width)) = image else { return };
+                        let _ = window.paint_image(place, px(0.).into(), image, 0, false);
+                        if let Some((image, part)) = detail {
+                            let zoom = place.size.width / width;
+                            let place = Bounds::new(
+                                place.origin + point(zoom * part.origin.x, zoom * part.origin.y),
+                                size(zoom * part.size.width, zoom * part.size.height),
+                            );
                             let _ = window.paint_image(place, px(0.).into(), image, 0, false);
                         }
                     },
@@ -4082,13 +4114,15 @@ impl Viewer {
             lit: self.lit.clone(),
             tune: json!(self.tunes.get(&self.view)),
             saved: self.saved.clone(),
+            sharp: self.detail.as_ref().map(|d| d.scale),
         }
     }
 
     /// Whether nothing more is on its way.
     pub fn settled(&self) -> bool {
         let done = self.picture.is_some() || self.refused.is_some() || !self.can_show(self.view);
-        self.busy.is_none() && self.drawing.is_none() && !self.finding && done
+        let still = self.drawing.is_none() && self.closing_in.is_none();
+        self.busy.is_none() && still && !self.finding && done
     }
 }
 
@@ -4115,4 +4149,22 @@ pub struct Seen {
     pub lit: Option<String>,
     pub tune: Value,
     pub saved: Option<PathBuf>,
+    /// The scale of the part in sight, where it is drawn by itself.
+    pub sharp: Option<f32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_magnified_plot_is_drawn_a_step_ahead() {
+        assert_eq!(sharpness(1.), 1.);
+        let mut zoom = 1.01;
+        while zoom < CLOSEST {
+            let ahead = sharpness(zoom) / zoom;
+            assert!((1.41..=2.001).contains(&ahead), "{ahead} at {zoom}");
+            zoom *= 1.03;
+        }
+    }
 }

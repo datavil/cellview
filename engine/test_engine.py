@@ -172,6 +172,11 @@ class TestEngine(unittest.TestCase):
                         self.assertEqual(listed(first) - listed(out), idle.get(key, 0), key)
         self.assertLessEqual(some, seen)
 
+    def test_any_part_of_a_plot_can_be_drawn_from_its_shapes(self):
+        for one in (spec("embedding"), spec("heatmap", genes=["CST3"])):
+            svg = self.engine.ask("shapes", spec=one)["svg"]
+            self.assertTrue(svg.startswith("<svg") and "Liberation Sans" in svg)
+
     def test_changes_that_make_no_sense_are_left_out(self):
         plain = self.engine.ask("plot", spec=spec("violin", genes=["CST3"]))["png"]
         for tune in ({"point_size": "large"}, {"theme": "nonesuch"}, {"bins": 4}, {"points": 3},
