@@ -3,5 +3,6 @@
 ## 0.1.0 (unreleased)
 
 First version: opening h5ad, 10x, zarr and cpx, quality control, clustering, marker genes,
-twenty kinds of plots in a list by what they are for, a panel that adjusts a plot's layers, scales,
-labels and theme, ggrust's palettes, and saving plots, data, markers and a Python script.
+twenty kinds of plots in tabs by what they are for, grids of several, a panel that adjusts a
+plot's layers and the settings of each, its scales, labels and theme, genes suggested most
+variable first, zooming that stays sharp, ggrust's palettes, and saving plots, data, markers and a Python script.

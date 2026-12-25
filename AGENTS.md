@@ -8,7 +8,7 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
 - `src/engine.rs`: installs and starts that process, and hands its answers to who asked.
 - `src/data.rs`: what the engine says and is asked, without any UI.
 - `src/shapes.rs`: draws any part of a plot's SVG at any size, for looking closely.
-- `src/ui/viewer.rs`: a tab. `viewer/grid.rs`: the tabs over the view.
+- `src/ui/viewer.rs`: a tab. `viewer/grid.rs`: the tabs over the view and the grid.
   `viewer/closer.rs`: the sharp part of a magnified plot. `src/ui/workspace.rs`: the tab bar, keys, menus, UI tests.
 - `src/ui/parts.rs`: pills, menus, cards. `src/theme.rs`: every colour.
 
@@ -33,6 +33,9 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
   or a `Call` in `additions`, which makes it in the plot and in the script alike. List
   none that would do nothing: a test changes each and compares the pictures. What belongs
   to a layer goes in `layer_details`: it is listed `under` its switch while that is on.
+- A grid is a plot whose spec has `panels`, the specs of others. Each plot's cells are in its
+  `tune` as `grid_cols` and `grid_rows`, which `panels_of` takes out before it is drawn.
+  `View::Grid` is not in `KINDS`.
 - The picture of a whole plot is at most `LARGEST` pixels; beyond that `look_closer` draws
   the part in sight from the op `shapes`. `assets/fonts/LiberationSans` are ggrust's fonts, so
   its text is the same: update them with ggrust.
@@ -63,5 +66,5 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `by`, `hover`, `find:cd3`), and `HOME=<empty folder>` runs it as a
+`CELLVIEW_SHOW=save` (or `by`, `hover`, `find:cd3`, `genes`, `add`, `zoom:8`, `panel:1`), and `HOME=<empty folder>` runs it as a
 new user has it. `python assets/logo.py` draws the icons.

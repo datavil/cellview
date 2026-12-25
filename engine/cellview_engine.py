@@ -359,6 +359,8 @@ class Dataset:
 
     def _remember_drawn(self, spec: dict) -> None:
         view = spec["view"]
+        if view == "grid":
+            return
         name = f"embedding:{spec['embedding']}" if view == "embedding" else view
         if name in self.drawn:
             return
@@ -767,10 +769,13 @@ class Dataset:
         from ggrust import ggsize
         from ggrust.export import to_png_with_tooltips
 
-        width, height = int(spec["width"]), int(spec["height"])
+        width, height, scale = self.size_of(spec)
         plot = self.figure(spec) + ggsize(width, height)
-        theme = self.themes[self.key_of(spec)]
-        drawn = to_png_with_tooltips(plot, scale=float(spec["scale"]))
+        if spec["view"] == "grid":
+            said = self.grid_options(spec)
+        else:
+            said = {"options": self.options(spec, theme=self.themes[self.key_of(spec)])}
+        drawn = to_png_with_tooltips(plot, scale=scale)
         layers = []
         for layer in drawn.tooltips.get("layers", []):
             if layer["targets"]["kind"] != "points" or not layer.get("lines"):
@@ -784,18 +789,110 @@ class Dataset:
             "width": width,
             "height": height,
             "tooltips": layers,
-            "options": self.options(spec, theme=theme),
+            **said,
         }
 
     def shapes(self, spec: dict) -> dict:
         """The plot as SVG, for the window to draw any part of as large as it likes."""
         from ggrust import ggsize
 
-        width, height = int(spec["width"]), int(spec["height"])
+        width, height, _ = self.size_of(spec)
         plot = self.figure(spec) + ggsize(width, height)
         text = str(plot.to_svg())
         # As many shapes as that would take the window's memory.
         return {"svg": text if len(text) < MOST_SHAPES else None}
+
+    # -- a grid of plots -----------------------------------------------------------------
+
+    def size_of(self, spec: dict) -> tuple[int, int, float]:
+        """What a plot is laid out in, and the pixels to a unit of it. A grid is laid out in
+        more than the window has, so that its text is smaller and leaves the plots room."""
+        width, height, scale = int(spec["width"]), int(spec["height"]), float(spec["scale"])
+        if spec["view"] != "grid":
+            return width, height, scale
+        size = (spec.get("tune") or {}).get("text_size") or self.text_size(spec)
+        size = min(max(float(size), 0.4), 1.6)
+        return round(width / size), round(height / size), scale * size
+
+    def text_size(self, spec: dict) -> float:
+        rows = self.grid_layout(spec)["design"].split("\n")
+        return round(max(1 / (1 + 0.25 * (max(len(rows), len(rows[0])) - 1)), 0.4), 1)
+
+    @staticmethod
+    def panels_of(spec: dict) -> list[tuple[dict, tuple[int, int]]]:
+        """The plots of a grid, as they would be asked for alone, and the cells each takes."""
+        out = []
+        for panel in (spec.get("panels") or [])[:tuning.PANELS]:
+            tune = dict(panel.get("tune") or {})
+            span = tuple(
+                min(max(int(tune.pop(key, 1) or 1), 1), 6) for key in ("grid_cols", "grid_rows")
+            )
+            alone = {k: v for k, v in panel.items() if k != "tune"} | {"dark": spec.get("dark", False)}
+            out.append((alone | ({"tune": tune} if tune else {}), span))
+        return out
+
+    def grid_layout(self, spec: dict) -> dict:
+        """What the grid is told of how to lay its plots out."""
+        panels = self.panels_of(spec)
+        tune = tuning.cleaned(tuning.grid_options(len(panels), 1), spec.get("tune"))
+        columns = tune.get("ncol") or columns_for(sum(w * h for _, (w, h) in panels))
+        out = {"design": tuning.design([span for _, span in panels], columns)}
+        for key, name in (("align", "align"), ("hspace", "hspace"), ("vspace", "vspace"),
+                          ("tags", "tag_levels")):
+            if key in tune:
+                out[name] = tune[key]
+        if tune.get("collect"):
+            out["guides"] = "collect"
+        return out
+
+    def grid_options(self, spec: dict) -> dict:
+        panels = self.panels_of(spec)
+        columns = columns_for(sum(w * h for _, (w, h) in panels))
+        return {
+            "options": tuning.grid_options(len(panels), columns, self.text_size(spec)),
+            "panels": [
+                [tuning.place_options(), *self.options(one, theme=self.themes.get(self.key_of(one), {}))]
+                for one, _ in panels
+            ],
+        }
+
+    def grid_figure(self, spec: dict):
+        from ggrust import gggrid
+
+        panels = self.panels_of(spec)
+        if not panels:
+            raise Problem("Add plots to the grid to see them together.")
+        figures = []
+        for number, (one, _) in enumerate(panels):
+            try:
+                plot = self.figure(one)
+                # The grid sets things of its plots, and these are kept for other pictures.
+                figures.append(type(plot).duplicate(plot))
+            except Exception as error:
+                raise Problem(f"Plot {chr(65 + number)} of the grid: {explain(error)}") from error
+        layout = self.grid_layout(spec)
+        grid = gggrid(figures, **layout)
+        tune = tuning.cleaned(tuning.grid_options(len(panels), 1), spec.get("tune"))
+        for call in tuning.titles(tune):
+            grid = grid + call.on(grid)
+        return with_dark_paper(grid) if spec.get("dark") else grid
+
+    def script_grid(self, spec: dict) -> list[str]:
+        panels = self.panels_of(spec)
+        if not panels:
+            raise Problem("Add plots to the grid first: there is none to write down yet.")
+        out, names = ["whole = atlas", ""], []
+        for number, (one, _) in enumerate(panels):
+            name = f"plot_{chr(97 + number)}"
+            names.append(name)
+            out += [*self.script_plot(one), *self.script_changes(one), f"{name} = plot"]
+            if self.tuned(one).get("values"):
+                out.append("atlas = whole")
+            out.append("")
+        layout = "".join(f", {k}={v!r}" for k, v in self.grid_layout(spec).items())
+        out.append(f"plot = ggrust.gggrid([{', '.join(names)}]{layout})")
+        tune = tuning.cleaned(tuning.grid_options(len(panels), 1), spec.get("tune"))
+        return out + [f"plot += {call.write('plot')}" for call in tuning.titles(tune)]
 
     def options(self, spec: dict, **more) -> list[dict]:
         """What can be changed of this plot."""
@@ -885,6 +982,9 @@ class Dataset:
         if key in self.plots:
             self.plots.move_to_end(key)
             return self.plots[key]
+        if spec["view"] == "grid":
+            # Made of plots that are kept, so not kept itself.
+            return self.grid_figure(spec)
         plot = self.build(spec)
         first = plot.figures[0] if hasattr(plot, "figures") else plot
         # What it looks like of itself, before it is changed.
@@ -893,7 +993,7 @@ class Dataset:
         if spec.get("dark"):
             plot = darken(plot)
         self.plots[key] = plot
-        while len(self.plots) > 12:
+        while len(self.plots) > 12 + tuning.PANELS:
             self.themes.pop(self.plots.popitem(last=False)[0], None)
         return plot
 
@@ -1191,7 +1291,11 @@ class Dataset:
             for e in self.schema["embeddings"]:
                 if e["axis"] == "cells":
                     out.append(f"# The stored embedding {e['name']} is attached with with_embedding().")
-        out += ["", *self.script_plot(spec), *self.script_changes(spec),
+        if spec["view"] == "grid":
+            plot = self.script_grid(spec)
+        else:
+            plot = [*self.script_plot(spec), *self.script_changes(spec)]
+        out += ["", *plot,
                 'cl.save(plot, "plot.png")', ""]
         return "\n".join(out)
 
@@ -1480,6 +1584,14 @@ PAGE, INK, SOFT, FAINT = "#1c1c1b", "#d9d6ce", "#8f8b83", "#33322f"
 DARK_INKS = {"#1f1f1f", "#3f3f3f", "black", "#000000"}
 
 
+def with_dark_paper(grid):
+    """The page around the plots of a grid, and what is written on it."""
+    from ggrust import element_rect, element_text, theme
+
+    paper = element_rect(fill=PAGE, color=PAGE)
+    return grid + theme(plot_background=paper, text=element_text(color=INK))
+
+
 def darken(plot):
     """The same plot on the dark page: paper and ink turned over, data left alone."""
     from ggrust import element_line, element_rect, element_text, theme
@@ -1489,8 +1601,7 @@ def darken(plot):
         for index, figure in enumerate(plot.figures):
             if figure is not None:
                 plot[index] = darken(figure)
-        paper = element_rect(fill=PAGE, color=PAGE)
-        return plot + theme(plot_background=paper, text=element_text(color=INK))
+        return with_dark_paper(plot)
 
     plot = plot + theme(
         plot_background=element_rect(fill=PAGE, color=PAGE),

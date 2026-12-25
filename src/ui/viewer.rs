@@ -101,6 +101,7 @@ enum Dropdown {
     GroupBy,
     Chosen,
     Palette,
+    AddPlot,
     /// The choices of an option, by its section and its place there.
     Option(usize, usize),
 }
@@ -161,8 +162,15 @@ pub struct Viewer {
     tunes: HashMap<View, Map<String, Value>>,
     /// What can be changed of the plot last drawn, and which that is.
     options: Option<(View, Arc<Vec<Section>>)>,
+    /// The same of each plot of the grid.
+    panel_options: Arc<Vec<Vec<Section>>>,
     /// The kind of plots that is open over the view: its place in `KINDS`, or the grid's.
     shelf: usize,
+    /// The plots of the grid, which of them is being changed, and which was taken out of it
+    /// to be shown alone.
+    grid: Vec<Look>,
+    panel: Option<usize>,
+    taken: Option<usize>,
 
     groups: Arc<Vec<Group>>,
     markers: Option<(String, Arc<Vec<MarkerSet>>)>,
@@ -273,7 +281,11 @@ impl Viewer {
             painted_in: String::new(),
             tunes: HashMap::new(),
             options: None,
+            panel_options: Arc::default(),
             shelf: 0,
+            grid: Vec::new(),
+            panel: None,
+            taken: None,
             groups: Arc::default(),
             markers: None,
             finding: false,
@@ -346,6 +358,7 @@ impl Viewer {
             "genes": self.genes,
             "tunes": self.tunes.iter().map(|(v, t)| (v.key().to_string(), json!(t)))
                 .collect::<Map<_, _>>(),
+            "grid": self.grid,
         })
     }
 
@@ -368,6 +381,13 @@ impl Viewer {
             .into_iter()
             .flatten()
             .filter_map(|(view, tune)| Some((View::from_key(view)?, tune.as_object()?.clone())))
+            .collect();
+        // One this version does not know leaves the others.
+        self.grid = from["grid"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|look| serde_json::from_value(look.clone()).ok())
             .collect();
         self.shelf = self.view.shelf();
         if let Some(origin) = text("open") {
@@ -584,7 +604,9 @@ impl Viewer {
             self.genes.clear();
             self.chosen = None;
             self.tunes.clear();
+            self.grid.clear();
         }
+        (self.panel, self.taken) = (None, None);
         self.options = None;
         self.input.update(cx, |i, cx| i.set_text("", cx));
         let title = format!("Opening {}", origin_name(&origin));
@@ -647,7 +669,7 @@ impl Viewer {
         self.info = Some(Arc::new(info));
         self.lit = None;
         self.check_palettes(cx);
-        if !self.can_show(self.view) {
+        if !self.can_show(self.view) && self.view != View::Grid {
             self.view = Some(View::Quality)
                 .filter(|v| self.can_show(*v))
                 .or_else(|| View::all().find(|v| self.can_show(*v)))
@@ -677,6 +699,7 @@ impl Viewer {
                 return (!info.has_counts).then_some("Needs raw counts, and this file has none")
             }
             View::Elbow => info.analysed,
+            View::Grid => return self.grid.is_empty().then_some("Add plots to it first"),
             // Statistics of raw counts would mean nothing.
             View::Volcano | View::Markers => self.grouping.is_some() && info.layer_kind == "log",
             _ => self.grouping.is_some(),
@@ -917,13 +940,19 @@ impl Viewer {
         // Pressing it is a question why it is pale.
         self.error = self
             .why_not(view)
+            .filter(|_| view != View::Grid)
             .map(|why| format!("{}: {why}", view.label()).into());
         if self.error.is_some() {
             return cx.notify();
         }
+        if view == View::Grid {
+            // Looking at the grid again leaves it as it was.
+            self.taken = None;
+        }
         self.shelf = view.shelf();
         if self.view != view {
             self.view = view;
+            self.editing = None;
             self.reset_zoom();
         }
         cx.notify();
@@ -964,6 +993,9 @@ impl Viewer {
 
     /// Shows a gene: on the cells, and among the genes of the plots that take many.
     pub fn choose_gene(&mut self, gene: &str, cx: &mut Context<Self>) {
+        if self.gene_for_panel(gene) {
+            return cx.notify();
+        }
         self.by = Some(gene.to_string());
         if !self.genes.iter().any(|g| g == gene) {
             if self.genes.len() == MANY_GENES {
@@ -1165,40 +1197,68 @@ impl Viewer {
 
     // -- what is changed of the plot -------------------------------------------------
 
+    /// What was changed of the plot shown, or of the chosen plot of the grid.
+    fn changes(&self, of_panel: bool) -> Option<&Map<String, Value>> {
+        match self.chosen_panel().filter(|_| of_panel) {
+            Some(i) => Some(&self.grid[i].tune),
+            None => self.tunes.get(&self.view),
+        }
+    }
+
     /// What an option of the plot shown is set to.
     fn tuned<'a>(&'a self, o: &'a Opt) -> &'a Value {
-        let tune = self.tunes.get(&self.view);
-        tune.and_then(|t| t.get(&o.key)).unwrap_or(&o.default)
+        self.changes(o.of_panel)
+            .and_then(|t| t.get(&o.key))
+            .unwrap_or(&o.default)
     }
 
     fn tune(&mut self, o: &Opt, value: Value, cx: &mut Context<Self>) {
-        let tune = self.tunes.entry(self.view).or_default();
+        let tune = match self.chosen_panel().filter(|_| o.of_panel) {
+            Some(i) => &mut self.grid[i].tune,
+            None => self.tunes.entry(self.view).or_default(),
+        };
         // Only what is not as usual is kept, so there is something to tell them by.
         if value == o.default {
             tune.remove(&o.key);
         } else {
             tune.insert(o.key.clone(), value);
         }
-        if tune.is_empty() {
-            self.tunes.remove(&self.view);
-        }
+        self.tunes.retain(|_, tune| !tune.is_empty());
         cx.notify();
     }
 
     fn untune(&mut self, cx: &mut Context<Self>) {
         self.editing = None;
         self.open = None;
-        self.tunes.remove(&self.view);
+        match self.chosen_panel() {
+            Some(i) => self.grid[i].tune.clear(),
+            None => {
+                self.tunes.remove(&self.view);
+            }
+        }
         cx.notify();
     }
 
     // -- the plot --------------------------------------------------------------------
 
     fn look(&self, cx: &App) -> Look {
+        self.look_at(self.view, cx)
+    }
+
+    /// The plot as the engine is asked for it.
+    fn spec(&self, width: f32, height: f32, scale: f32, cx: &App) -> Value {
+        let mut spec = self.look(cx).spec(width as u32, height as u32, scale);
+        if self.view == View::Grid {
+            spec["panels"] = json!(self.grid_specs(cx));
+        }
+        spec
+    }
+
+    fn look_at(&self, view: View, cx: &App) -> Look {
         let settings = cx.global::<Settings>();
-        let (groups, numbers) = self.view.colors(self.by_kind());
+        let (groups, numbers) = view.colors(self.by_kind());
         Look {
-            view: self.view,
+            view,
             embedding: self.embedding.clone(),
             by: self.by.clone(),
             group: self.grouping.clone(),
@@ -1215,7 +1275,7 @@ impl Viewer {
                 self.params.max_mito,
             ),
             dark: theme::dark(),
-            tune: self.tunes.get(&self.view).cloned().unwrap_or_default(),
+            tune: self.tunes.get(&view).cloned().unwrap_or_default(),
         }
     }
 
@@ -1265,9 +1325,7 @@ impl Viewer {
             f32::from(room.height).round(),
         );
         let scale = (window.scale_factor() * sharpness(self.zoom)).min(LARGEST / width.max(height));
-        let spec = self
-            .look(cx)
-            .spec(width as u32, height as u32, (scale * 100.).round() / 100.);
+        let spec = self.spec(width, height, (scale * 100.).round() / 100., cx);
         let key = format!("{}{spec}", self.revision);
         if self.picture.as_ref().is_some_and(|p| p.key == key) {
             if !self.ranked {
@@ -1304,18 +1362,15 @@ impl Viewer {
                 }
                 this.drawing = None;
                 match result {
-                    Ok((image, width, height, tips, options)) => {
-                        this.options = Some((view, Arc::new(options)));
+                    Ok(new) => {
+                        this.options = Some((view, Arc::new(new.options)));
+                        this.panel_options = Arc::new(new.panels);
                         this.drop_picture();
                         this.refused = None;
-                        this.drawn.insert(drawn);
-                        this.picture = Some(Picture {
-                            image,
-                            width,
-                            height,
-                            tips,
-                            key,
-                        });
+                        if view != View::Grid {
+                            this.drawn.insert(drawn);
+                        }
+                        this.picture = Some(Picture { key, ..new.picture });
                     }
                     Err((_, true)) => this.lost(cx),
                     Err((error, _)) => {
@@ -1518,7 +1573,7 @@ impl Viewer {
             .picture
             .as_ref()
             .map_or((900., 640.), |p| (p.width, p.height));
-        let mut spec = self.look(cx).spec(width as u32, height as u32, 4.);
+        let mut spec = self.spec(width, height, 4., cx);
         spec["path"] = json!(path.to_string_lossy());
         spec
     }
@@ -1577,7 +1632,8 @@ impl Viewer {
 }
 
 /// `CELLVIEW_SHOW=save` opens that menu by itself, `hover` reads out a cell and
-/// `find:cd3` types into the search field: for photographing what a pointer brings up.
+/// `find:cd3` types into the search field, `genes` lists those offered, `zoom:8` magnifies
+/// and `panel:1` chooses a plot of the grid: for photographing what a pointer brings up.
 /// Not in a release.
 #[cfg(debug_assertions)]
 impl Viewer {
@@ -1592,6 +1648,7 @@ impl Viewer {
                     "save" => Some(Dropdown::Save),
                     "by" => Some(Dropdown::By),
                     "palette" => Some(Dropdown::Palette),
+                    "add" => Some(Dropdown::AddPlot),
                     "adjust" => {
                         theme::set_sidebar(true);
                         None
@@ -1609,6 +1666,9 @@ impl Viewer {
                 }
                 if what == "genes" {
                     this.offer_genes(cx);
+                }
+                if let Some(i) = what.strip_prefix("panel:") {
+                    this.panel = i.parse().ok();
                 }
                 if let Some(text) = what.strip_prefix("find:") {
                     this.input
@@ -1636,7 +1696,11 @@ impl Viewer {
     }
 }
 
-type Unpacked = (Arc<RenderImage>, f32, f32, Tips, Vec<Section>);
+struct Unpacked {
+    picture: Picture,
+    options: Vec<Section>,
+    panels: Vec<Vec<Section>>,
+}
 
 /// Turns the engine's answer into something to paint.
 fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
@@ -1649,13 +1713,22 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
         pixel.swap(0, 2);
     }
     let image = RenderImage::new(smallvec::smallvec![image::Frame::new(image)]);
-    Ok((
-        Arc::new(image),
-        value["width"].as_f64().unwrap_or(1.) as f32,
-        value["height"].as_f64().unwrap_or(1.) as f32,
-        Tips::read(value["tooltips"].take()),
-        serde_json::from_value(value["options"].take())?,
-    ))
+    let mut panels: Vec<Vec<Section>> =
+        serde_json::from_value::<Option<_>>(value["panels"].take())?.unwrap_or_default();
+    for o in panels.iter_mut().flatten().flat_map(|s| &mut s.options) {
+        o.of_panel = true;
+    }
+    Ok(Unpacked {
+        picture: Picture {
+            image: Arc::new(image),
+            width: value["width"].as_f64().unwrap_or(1.) as f32,
+            height: value["height"].as_f64().unwrap_or(1.) as f32,
+            tips: Tips::read(value["tooltips"].take()),
+            key: String::new(),
+        },
+        options: serde_json::from_value(value["options"].take())?,
+        panels,
+    })
 }
 
 /// The view beside the panel, or over it, without the tabs over it and the panel at its
@@ -1976,7 +2049,7 @@ impl Viewer {
         let Some(info) = &self.info else {
             return Vec::new();
         };
-        let (groups, numbers) = self.view.colors(self.by_kind());
+        let (groups, numbers) = self.colors();
         let s = cx.global::<Settings>();
         let (palette, ramp) = (s.palette.clone(), s.ramp.clone());
         let mut out = Vec::new();
@@ -3157,17 +3230,22 @@ impl Viewer {
     /// Everything that can be changed of the plot shown: its layers, scales, labels and
     /// theme, as the engine lists them for it.
     fn adjustments(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = match (self.view, &self.embedding) {
-            (View::Embedding, Some(name)) => embedding_label(name),
-            (view, _) => view.label().to_string(),
+        let panel = self.chosen_panel();
+        let name = match panel {
+            Some(i) => grid::look_name(&self.grid[i]),
+            None => grid::look_name(&self.look(cx)),
         };
-        let sections = self
-            .options
-            .as_ref()
-            .filter(|(view, _)| *view == self.view)
-            .map(|(_, sections)| sections.clone());
+        let in_grid = self.view == View::Grid;
+        let of_view = self.options.as_ref().filter(|(v, _)| *v == self.view);
+        let sections: Option<Vec<Section>> = match panel {
+            Some(i) => of_view.and(self.panel_options.get(i).cloned()),
+            None => of_view.map(|(_, sections)| sections.to_vec()),
+        };
         let mut parts: Vec<gpui::AnyElement> = Vec::new();
-        if sections.is_none() {
+        if in_grid {
+            parts.push(self.grid_list(cx));
+        }
+        if sections.is_none() && !(in_grid && self.grid.is_empty()) {
             parts.push(
                 label("What can be changed is listed once the plot is drawn").into_any_element(),
             );
@@ -3194,7 +3272,7 @@ impl Viewer {
                     .into_any_element(),
             );
         }
-        let changed = self.tunes.contains_key(&self.view);
+        let changed = self.changes(true).is_some_and(|t| !t.is_empty());
         div()
             .flex_1()
             .min_h_0()
@@ -3672,7 +3750,7 @@ impl Viewer {
                 },
             ));
         }
-        let (groups, numbers) = self.view.colors(self.by_kind());
+        let (groups, numbers) = self.colors();
         if groups || numbers {
             let s = cx.global::<Settings>();
             let (list, key) = if groups {
@@ -3688,6 +3766,23 @@ impl Viewer {
                 self.pill_with_menu(Dropdown::Palette, "palette", name, cx, |this, cx| {
                     this.palette_items(cx)
                 }),
+            );
+        }
+        if self.view != View::Grid {
+            let back = self.taken.is_some();
+            pills.push(
+                pill(
+                    "to-grid",
+                    if back {
+                        "Put back in the grid"
+                    } else {
+                        "Add to grid"
+                    },
+                    back,
+                )
+                .debug_selector(|| "to-grid".into())
+                .on_click(cx.listener(|this, _, _, cx| this.put_in_grid(cx)))
+                .into_any_element(),
             );
         }
         if !theme::sidebar() {
@@ -3710,6 +3805,9 @@ impl Viewer {
                     }))
                     .into_any_element(),
             );
+        }
+        if pills.is_empty() {
+            return None;
         }
         Some(
             div()
@@ -3963,10 +4061,17 @@ impl Viewer {
                 ]))
             })
             .when(blank && idle, |d| {
-                d.child(Self::message(vec![
-                    "There is nothing to draw of these cells yet".into(),
-                    "Run the analysis to find clusters and a map of the cells".into(),
-                ]))
+                d.child(Self::message(if self.view == View::Grid {
+                    vec![
+                        "The grid is empty".into(),
+                        "Add a plot above, or press “Add to grid” under any plot".into(),
+                    ]
+                } else {
+                    vec![
+                        "There is nothing to draw of these cells yet".into(),
+                        "Run the analysis to find clusters and a map of the cells".into(),
+                    ]
+                }))
             })
             .when(idle && self.drawing.is_none(), |d| {
                 d.children(
@@ -4120,6 +4225,7 @@ impl Viewer {
             tune: json!(self.tunes.get(&self.view)),
             saved: self.saved.clone(),
             sharp: self.detail.as_ref().map(|d| d.scale),
+            grid: self.grid.iter().map(grid::look_name).collect(),
             hits: self.hits.iter().map(|h| h.name().to_string()).collect(),
         }
     }
@@ -4157,6 +4263,7 @@ pub struct Seen {
     pub saved: Option<PathBuf>,
     /// The scale of the part in sight, where it is drawn by itself.
     pub sharp: Option<f32>,
+    pub grid: Vec<String>,
     pub hits: Vec<String>,
 }
 

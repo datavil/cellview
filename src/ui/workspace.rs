@@ -50,6 +50,7 @@ actions!(
         ToggleDark,
         ToggleLayout,
         AdjustPlot,
+        AddToGrid,
         ToggleFullScreen,
         Minimize,
         Zoom,
@@ -98,6 +99,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-d", ToggleDark, None),
         KeyBinding::new("secondary-shift-l", ToggleLayout, None),
         KeyBinding::new("secondary-shift-a", AdjustPlot, None),
+        KeyBinding::new("secondary-g", AddToGrid, None),
+        KeyBinding::new("alt-secondary-0", ShowPlot(View::Grid), None),
         // The plain digits are the tabs, so the views take Alt with them.
         KeyBinding::new("alt-secondary-1", ShowPlot(View::Embedding), None),
         KeyBinding::new("alt-secondary-2", ShowPlot(View::Violin), None),
@@ -941,6 +944,9 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
                     this.active().update(cx, |tab, cx| tab.magnify(0.8, cx))
                 }))
+                .on_action(cx.listener(|this, _: &AddToGrid, _, cx| {
+                    this.active().update(cx, |tab, cx| tab.put_in_grid(cx))
+                }))
                 .on_action(cx.listener(|this, a: &ShowPlot, _, cx| this.show(a.0, cx)))
             })
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
@@ -1338,6 +1344,97 @@ mod tests {
         click(cx, "untune");
         let reset = until(&view, cx, "the reset", |s| s.tune.is_null());
         assert_eq!(reset.picture, plain.picture);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn plots_are_put_into_a_grid_and_changed_there(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("grid");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1280.), px(1300.)));
+        view.update_in(cx, |w, window, cx| {
+            w.open_paths(vec![data.clone()], window, cx)
+        });
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+
+        // The map with the button under it, violins with the keys, dots from the menu.
+        click(cx, "to-grid");
+        click(cx, "offer-0");
+        click(cx, "view-violin");
+        until(&view, cx, "the violins", |s| s.view == View::Violin);
+        // A layer that is added has settings of its own.
+        set(cx, "option-mean");
+        until(&view, cx, "the mean", |s| s.tune["mean"] == true);
+        set(cx, "colors-mean_fill");
+        assert!(seen(&view, cx).menu);
+        set(cx, "color-mean_fill-2");
+        let mean = until(&view, cx, "a colour", |s| !s.tune["mean_fill"].is_null());
+        set(cx, "option-mean_color");
+        cx.simulate_input("17a2b8");
+        cx.simulate_keystrokes("enter");
+        let typed = until(&view, cx, "a typed colour", |s| s.picture != mean.picture);
+        assert_eq!(typed.tune["mean_color"], "#17a2b8");
+        assert_eq!(typed.error, None);
+        cx.simulate_keystrokes("secondary-g");
+        click(cx, "shelf-5");
+        let two = until(&view, cx, "the grid", |s| s.view == View::Grid);
+        assert_eq!((two.error, two.grid.len()), (None, 2));
+        click(cx, "add-plot");
+        click(cx, "add-dotplot");
+        let three = until(&view, cx, "three plots", |s| s.grid.len() == 3);
+        assert_eq!(three.error, None);
+        assert_ne!(three.picture, two.picture);
+
+        // One of them is made wider, and moved, and changes what it shows.
+        click(cx, "panel-0");
+        set(cx, "more-grid_cols");
+        let wide = until(&view, cx, "a wide plot", |s| s.picture != three.picture);
+        assert_eq!(wide.error, None);
+        click(cx, "down-0");
+        let moved = until(&view, cx, "the order", |s| s.picture != wide.picture);
+        assert_eq!(moved.grid[1], wide.grid[0]);
+        click(cx, "panel-0");
+        click(cx, "offer-3");
+        let gene = until(&view, cx, "another gene", |s| s.picture != moved.picture);
+        assert_ne!(gene.grid[0], moved.grid[0]);
+        assert_eq!(gene.view, View::Grid);
+
+        // Taken out to be changed, it goes back to its place.
+        click(cx, "panel-1");
+        click(cx, "change-panel");
+        until(&view, cx, "the map alone", |s| s.view == View::Embedding);
+        click(cx, "view-X_pca");
+        click(cx, "to-grid");
+        let back = until(&view, cx, "the grid again", |s| s.view == View::Grid);
+        assert_eq!(back.grid.len(), 3);
+        assert_eq!(back.error, None);
+
+        // The whole has options too, and it is there when the program is started again.
+        click(cx, "whole-grid");
+        set(cx, "option-title");
+        cx.simulate_input("All of it");
+        cx.simulate_keystrokes("enter");
+        let named = until(&view, cx, "a title", |s| s.picture != back.picture);
+        assert_eq!(named.tune["title"], "All of it");
+        let session = view.read_with(cx, |w, cx| w.active().read(cx).session());
+        let to = view.read_with(cx, |w, _| w.active());
+        to.update(cx, |tab, cx| {
+            tab.restore(&json!({}), cx);
+            tab.restore(&session, cx)
+        });
+        let again = until(&view, cx, "the same", |s| s.picture.is_some());
+        assert_eq!((&again.grid, &again.tune), (&named.grid, &named.tune));
+        click(cx, "remove-2");
+        let less = until(&view, cx, "two plots", |s| s.picture != again.picture);
+        assert_eq!((less.grid.len(), less.error), (2, None));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

@@ -220,8 +220,43 @@ class TestEngine(unittest.TestCase):
         self.engine.ask("open", data="raw", path=str(copy))
         self.assertIn("LYZ", self.engine.ask("rank_genes", data="raw")["genes"][:5])
 
+    def grid(self, **tune):
+        panels = [
+            {**spec("embedding"), "tune": {"grid_cols": 2, "grid_rows": 2}},
+            spec("violin", genes=["CST3"], tune={"mean": True, "values": "normalized"}),
+            spec("box", genes=["NKG7"]),
+            {**spec("heatmap", genes=["CST3", "NKG7"]), "tune": {"grid_cols": 3}},
+            # One that is a grid itself.
+            spec("quality"),
+        ]
+        return {**spec("grid"), "panels": panels, "tune": {"ncol": 3, **tune}}
+
+    def test_plots_are_put_into_a_grid(self):
+        first = self.engine.ask("plot", spec=self.grid())
+        self.assertEqual(len(first["panels"]), 5)
+        self.assertEqual(first["panels"][1][0]["title"], "Place in the grid")
+        self.assertIn("mean_color", json.dumps(first["panels"][1]))
+        self.assertGreater(len(first["tooltips"]), 1)
+        for option in (o for s in first["options"] for o in s["options"]):
+            to = {"ncol": 2, "tags": "I"}.get(option["key"], self.another(option))
+            with self.subTest(key=option["key"], to=to):
+                out = self.engine.ask("plot", spec=self.grid(**{option["key"]: to}))
+                # The plots here have no legend in common.
+                if option["key"] != "collect":
+                    self.assertNotEqual(out["png"], first["png"])
+        self.assertNotEqual(self.engine.ask("plot", spec={**self.grid(), "dark": True})["png"], first["png"])
+        # What the plots are alone is as it was.
+        alone = spec("box", genes=["NKG7"])
+        self.assertEqual(self.engine.ask("plot", spec=alone)["png"], self.engine.ask("plot", spec=alone)["png"])
+        bad = self.grid()
+        bad["panels"][1]["genes"] = []
+        bad["panels"][1]["by"] = None
+        message = self.engine.wait(self.engine.post("plot", spec=bad))
+        self.assertIn("Plot B of the grid", message["error"])
+        self.assertIn("Add plots", self.engine.wait(self.engine.post("plot", spec=spec("grid")))["error"])
+
     def test_any_part_of_a_plot_can_be_drawn_from_its_shapes(self):
-        for one in (spec("embedding"), spec("heatmap", genes=["CST3"])):
+        for one in (spec("embedding"), spec("heatmap", genes=["CST3"]), self.grid()):
             svg = self.engine.ask("shapes", spec=one)["svg"]
             self.assertTrue(svg.startswith("<svg") and "Liberation Sans" in svg)
 
@@ -367,6 +402,10 @@ class TestEngine(unittest.TestCase):
                 # The analysis is the same in each, and is made once.
                 head, plot = text[: text.index("plot = ")], text[text.index("plot = "):]
                 lines.append(plot.replace("plot.png", f"{view}{len(genes)}.png"))
+        to = folder / "grid.py"
+        self.engine.ask("save_script", spec=self.grid(tags="A", title="All"), path=str(to))
+        text = to.read_text()
+        lines.append(text[text.index("whole = "):].replace("plot.png", "grid.png"))
         (folder / "all.py").write_text(head + "\n".join(lines))
         run = subprocess.run([sys.executable, "all.py"], cwd=folder, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)

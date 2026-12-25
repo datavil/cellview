@@ -38,6 +38,8 @@ SHAPES = ((21, "Circle"), (22, "Square"), (23, "Diamond"), (24, "Triangle"), (4,
 # The colours at hand for a layer. Any other is typed.
 COLORS = ("#1f1f1f", "#6b6b6b", "#bfbfbf", "#ffffff", "#e4572e", "#c61c71", "#8e44ad", "#2f6fe8",
           "#17a2b8", "#00b3a1", "#42a85f", "#ffbd00")
+# As many plots as a grid takes.
+PANELS = 16
 
 
 # --------------------------------------------------------------------------------------
@@ -169,6 +171,57 @@ def with_details(layers: list[dict], details: list[dict], tune: dict) -> list[di
         if is_on(option, tune):
             out += [d for d in details if d["under"] == option["key"]]
     return out
+
+
+def grid_options(count: int, columns: int, size: float = 1) -> list[dict]:
+    """The sections for a grid of plots."""
+    return [
+        {"title": "Layout", "options": [
+            number("ncol", "Columns", None, 1, 12, 1, start=columns),
+            number("text_size", "Size of text and marks", None, 0.4, 1.6, 0.1, start=size),
+            switch("align", "Line up the panels"),
+            switch("collect", "Share equal legends"),
+            number("hspace", "Gap across", None, 0, 120, 4, start=8),
+            number("vspace", "Gap down", None, 0, 120, 4, start=8),
+        ]},
+        {"title": "Labels", "options": [
+            choice("tags", "Letters", (("A", "A, B, C"), ("a", "a, b, c"), ("1", "1, 2, 3"),
+                                       ("I", "I, II, III")), unset="None"),
+            text("title", "Title"), text("subtitle", "Subtitle"), text("caption", "Caption"),
+        ]},
+    ]
+
+
+def place_options() -> dict:
+    """How much of the grid one of its plots takes."""
+    return {"title": "Place in the grid", "options": [
+        number("grid_cols", "Columns wide", 1, 1, 6, 1),
+        number("grid_rows", "Rows tall", 1, 1, 6, 1),
+    ]}
+
+
+def design(spans: list[tuple[int, int]], columns: int) -> str:
+    """The layout of a grid, a character a cell: each plot goes to the first place with
+    room for it, row by row."""
+    marks = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    rows: list[list[str]] = []
+    for mark, (wide, tall) in zip(marks, spans):
+        wide, top = min(wide, columns), 0
+        while True:
+            while len(rows) < top + tall:
+                rows.append(["#"] * columns)
+            left = next((
+                x for x in range(columns - wide + 1)
+                if all(rows[y][i] == "#" for y in range(top, top + tall) for i in range(x, x + wide))
+            ), None)
+            if left is not None:
+                break
+            top += 1
+        for y in range(top, top + tall):
+            rows[y][left:left + wide] = mark * wide
+    while rows and set(rows[-1]) == {"#"}:
+        rows.pop()
+    return "\n".join("".join(row) for row in rows)
 
 
 def options(view: str, facts: dict) -> list[dict]:

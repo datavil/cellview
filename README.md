@@ -21,6 +21,9 @@ is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
   matrix, tracks), differential expression (volcano, marker genes) and quality control.
   Those already drawn of a file are bold, the rest pale. Point at a mark to read it,
   scroll to zoom: in to 12×, where the part in sight stays sharp, and out to half its size.
+- **Grids** of any of these together, up to sixteen: press “Add to grid” under a plot, or
+  add them in the Grid tab. Each takes as many columns and rows as you give it and keeps
+  its own settings; the whole has letters, a title, gaps and shared legends.
 - **Genes** are suggested most variable first: in the panel, when the search field is
   pressed, and among the names that match what is typed.
 - **Colours** are ggrust's palettes, all of them: for groups the journals' (ggsci),
@@ -61,9 +64,10 @@ On Linux, `sudo bash scripts/linux-deps.sh` installs what the build needs.
 | `⌘F` | search genes and columns |
 | `⌘R` | run the analysis |
 | `⌘S` `⇧⌘S` | save the plot, save the data |
-| `⌥⌘1` to `⌥⌘9` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality |
+| `⌥⌘1` to `⌥⌘9`, `⌥⌘0` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality; the grid |
 | `⌘0` `⌘=` `⌘-` | reset the view, zoom in, zoom out |
 | `⇧⌘D` `⇧⌘L` | dark or light, panel under or beside |
 | `⇧⌘A` | show or hide the panel that adjusts the plot |
+| `⌘G` | add the plot to the grid |
 
 MIT licensed.

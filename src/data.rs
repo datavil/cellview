@@ -369,6 +369,21 @@ pub enum View {
     Quality,
     Scatter,
     Highest,
+    /// Several of the others together. Not among the kinds, as it has a tab of its own.
+    Grid,
+}
+
+impl Serialize for View {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.key())
+    }
+}
+
+impl<'de> Deserialize<'de> for View {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let key = String::deserialize(from)?;
+        View::from_key(&key).ok_or_else(|| serde::de::Error::custom("no such plot"))
+    }
 }
 
 /// The plots by what they are for, as the tabs over the view have them. The first kind
@@ -439,11 +454,12 @@ impl View {
             View::Quality => "quality",
             View::Scatter => "scatter",
             View::Highest => "highest",
+            View::Grid => "grid",
         }
     }
 
     pub fn from_key(key: &str) -> Option<View> {
-        View::all().find(|v| v.key() == key)
+        View::all().chain([View::Grid]).find(|v| v.key() == key)
     }
 
     pub fn label(self) -> &'static str {
@@ -468,6 +484,7 @@ impl View {
             View::Quality => "Cell quality",
             View::Scatter => "Counts and genes",
             View::Highest => "Highest expressed",
+            View::Grid => "Grid",
         }
     }
 
@@ -493,6 +510,7 @@ impl View {
             View::Quality => "Genes, counts and mitochondrial share of each cell",
             View::Scatter => "Cells by their counts and genes",
             View::Highest => "The genes that take most of a cell's counts",
+            View::Grid => "Several plots in one picture",
         }
     }
 
@@ -516,7 +534,7 @@ impl View {
         !self.on_cells()
             && !matches!(
                 self,
-                View::Quality | View::Scatter | View::Highest | View::Elbow
+                View::Quality | View::Scatter | View::Highest | View::Elbow | View::Grid
             )
     }
 
@@ -601,6 +619,9 @@ pub struct Opt {
     pub unset: Option<String>,
     /// The option of the layer this one is about.
     pub under: Option<String>,
+    /// Whether it is about one plot of a grid, and not the plot shown.
+    #[serde(skip)]
+    pub of_panel: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -696,7 +717,7 @@ impl Opt {
 }
 
 /// Everything a plot depends on, except its size.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Look {
     pub view: View,
     pub embedding: Option<String>,
@@ -758,7 +779,7 @@ impl Look {
                     json!({"min_genes": min_genes, "max_genes": max_genes, "max_mito": max_mito}),
                 );
             }
-            View::Elbow | View::Highest => {}
+            View::Elbow | View::Highest | View::Grid => {}
             _ => {
                 put("group", json!(self.group));
                 if self.view.takes_genes() {
@@ -1088,5 +1109,6 @@ mod tests {
         assert_eq!((all.len(), keys.len()), (20, 20));
         assert!(all.iter().all(|v| View::from_key(v.key()) == Some(*v)));
         assert!(all.iter().all(|v| v.shelf() < KINDS.len()));
+        assert_eq!(View::Grid.shelf(), KINDS.len());
     }
 }
