@@ -1,0 +1,48 @@
+# Working on cellview
+
+A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follows profold.
+
+- `engine/cellview_engine.py`: everything about the data. One JSON request a line on stdin,
+  answers on stdout; the protocol is at the head of the file. Embedded in the binary and
+  written to `~/.cellview/engine` when it runs.
+- `src/engine.rs`: installs and starts that process, and hands its answers to who asked.
+- `src/data.rs`: what the engine says and is asked, without any UI.
+- `src/ui/viewer.rs`: a tab. `src/ui/workspace.rs`: the tab bar, keys, menus, UI tests.
+- `src/ui/parts.rs`: pills, menus, cards. `src/theme.rs`: every colour.
+
+## Rules
+
+- Everything works on macOS, Windows and Linux.
+- Never change a file the user opened. Results go in the cache folder.
+- An engine answer can be late: `ask` drops those about a file no longer open. Compare
+  again when an answer depends on anything else that can change meanwhile.
+- `keep_up` runs every frame and asks for the plot as it should be now, one at a time. To
+  change a plot, change the state and notify; do not ask for it.
+- Colours of groups come from `groups()` in the engine, so the panel and plots agree.
+
+## Packages
+
+`engine/requirements.txt` is locked for all systems. After changing `requirements.in`:
+
+```sh
+uv pip compile engine/requirements.in --universal --python-version 3.12 -o engine/requirements.txt
+```
+
+Cytoplex's repository has renamed genes to features (`gene_col` is `feature_col`, `gene_id`
+is `feature_id`) since the published 0.3.0. Cellestial 1.1.0 and this engine use the old
+names. Move all three together.
+
+## Testing
+
+```sh
+uv venv --python 3.12 .venv && uv pip install --python .venv -r engine/requirements.txt
+.venv/bin/python engine/test_engine.py
+CELLVIEW_PYTHON=$PWD/.venv/bin/python cargo test
+```
+
+Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
+`CELLVIEW_NEED_ENGINE`, which makes that a failure.
+
+Look at the window too. A debug build opens a menu for a screenshot with
+`CELLVIEW_SHOW=save` (or `by`, `hover`, `find:cd3`), and `HOME=<empty folder>` runs it as a
+new user has it. `python assets/logo.py` draws the icons.

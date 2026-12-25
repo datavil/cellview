@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CELLVIEW_NEED_ENGINE: 1
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-22.04, ubuntu-22.04-arm, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo bash scripts/linux-deps.sh
+
+      - name: Metal toolchain
+        if: runner.os == 'macOS'
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+
+      - name: The engine's packages
+        shell: bash
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv -r engine/requirements.txt
+          if [ "$RUNNER_OS" = Windows ]; then python=.venv/Scripts/python.exe; else python=.venv/bin/python; fi
+          if [ "$RUNNER_OS" = Windows ]; then here=$(pwd -W); else here=$PWD; fi
+          echo "CELLVIEW_PYTHON=$here/$python" >> "$GITHUB_ENV"
+
+      - name: Test the engine
+        shell: bash
+        run: '"$CELLVIEW_PYTHON" engine/test_engine.py'
+
+      - name: Test the app
+        run: cargo test --locked
+
+      - name: Formatting
+        if: runner.os == 'macOS'
+        run: cargo fmt --check
+
+      - name: What the Windows program needs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          ./scripts/check-imports.ps1 target/release/cellview.exe x64

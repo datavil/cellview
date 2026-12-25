@@ -1,0 +1,709 @@
+//! What the engine says about a dataset, and what it is asked to draw.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// A dataset as it is shown: the file, or the analysis made of it.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Info {
+    pub title: String,
+    pub path: String,
+    pub format: String,
+    /// Cells shown, and cells in the file.
+    pub cells: usize,
+    pub cells_read: usize,
+    pub genes: Vec<String>,
+    pub columns: Vec<Column>,
+    pub embeddings: Vec<String>,
+    /// What the values the plots read are: counts, log or normalized.
+    pub layer_kind: String,
+    /// Whether the analysis was made here.
+    pub analysed: bool,
+    pub has_counts: bool,
+    pub params: Params,
+    /// Names given to groups, by the column they are the groups of.
+    pub names: BTreeMap<String, BTreeMap<String, String>>,
+    pub notes: Vec<String>,
+}
+
+/// The column the engine puts named groups in.
+pub const NAMED: &str = "annotation";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Groups,
+    Numbers,
+    Text,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Column {
+    pub name: String,
+    pub kind: Kind,
+    pub groups: Option<usize>,
+}
+
+impl Info {
+    pub fn kind(&self, column: &str) -> Option<Kind> {
+        self.columns
+            .iter()
+            .find(|c| c.name == column)
+            .map(|c| c.kind)
+    }
+
+    /// The column that most likely says what the cells are: names given here, then
+    /// clusters, then whatever else groups them.
+    pub fn best_grouping(&self) -> Option<String> {
+        let groups: Vec<&Column> = self
+            .columns
+            .iter()
+            .filter(|c| c.kind == Kind::Groups && c.groups.unwrap_or(0) > 1)
+            .collect();
+        let known = [
+            NAMED,
+            "cell_type",
+            "celltype",
+            "cell_types",
+            "leiden",
+            "louvain",
+            "clusters",
+            "cluster",
+        ];
+        known
+            .iter()
+            .find_map(|k| groups.iter().find(|c| c.name.eq_ignore_ascii_case(k)))
+            .or_else(|| groups.first())
+            .map(|c| c.name.clone())
+    }
+}
+
+/// The settings of the analysis, under the names Cytoplex gives them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Params {
+    pub min_genes: Option<f64>,
+    pub max_genes: Option<f64>,
+    pub max_mito: Option<f64>,
+    pub min_cells: Option<f64>,
+    pub n_top_genes: f64,
+    pub n_components: f64,
+    pub n_neighbors: f64,
+    pub min_dist: f64,
+    pub resolution: f64,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            min_genes: Some(200.),
+            max_genes: None,
+            max_mito: None,
+            min_cells: Some(3.),
+            n_top_genes: 2000.,
+            n_components: 50.,
+            n_neighbors: 15.,
+            min_dist: 0.5,
+            resolution: 1.,
+        }
+    }
+}
+
+/// One setting of the analysis, as a row of the panel changes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Knob {
+    MinGenes,
+    MaxGenes,
+    MaxMito,
+    MinCells,
+    TopGenes,
+    Components,
+    Neighbors,
+    MinDist,
+    Resolution,
+}
+
+impl Knob {
+    pub const CUTOFFS: [Knob; 4] = [
+        Knob::MinGenes,
+        Knob::MaxGenes,
+        Knob::MaxMito,
+        Knob::MinCells,
+    ];
+    pub const STEPS: [Knob; 5] = [
+        Knob::TopGenes,
+        Knob::Components,
+        Knob::Neighbors,
+        Knob::MinDist,
+        Knob::Resolution,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Knob::MinGenes => "min-genes",
+            Knob::MaxGenes => "max-genes",
+            Knob::MaxMito => "max-mito",
+            Knob::MinCells => "min-cells",
+            Knob::TopGenes => "top-genes",
+            Knob::Components => "components",
+            Knob::Neighbors => "neighbors",
+            Knob::MinDist => "min-dist",
+            Knob::Resolution => "resolution",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Knob::MinGenes => "Fewest genes in a cell",
+            Knob::MaxGenes => "Most genes in a cell",
+            Knob::MaxMito => "Most mitochondrial, %",
+            Knob::MinCells => "Fewest cells with a gene",
+            Knob::TopGenes => "Variable genes",
+            Knob::Components => "Principal components",
+            Knob::Neighbors => "Neighbours",
+            Knob::MinDist => "UMAP distance",
+            Knob::Resolution => "Cluster resolution",
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Knob::MinGenes => "Cells with fewer genes are taken for empty droplets",
+            Knob::MaxGenes => "Cells with more genes are taken for doublets",
+            Knob::MaxMito => "Cells with a larger share are taken for dying",
+            Knob::MinCells => "Genes seen in fewer cells are left out",
+            Knob::TopGenes => "The genes that vary most, which the components are made from",
+            Knob::Components => "How many principal components the neighbours are found in",
+            Knob::Neighbors => "Fewer shows fine structure, more the broad one",
+            Knob::MinDist => "Smaller packs the UMAP tighter",
+            Knob::Resolution => "Higher finds more clusters",
+        }
+    }
+
+    /// How far one press goes, and the least and most it can be.
+    fn range(self) -> (f64, f64, f64) {
+        match self {
+            Knob::MinGenes => (50., 0., 20_000.),
+            Knob::MaxGenes => (100., 100., 50_000.),
+            Knob::MaxMito => (0.5, 0., 100.),
+            Knob::MinCells => (1., 0., 10_000.),
+            Knob::TopGenes => (250., 50., 20_000.),
+            Knob::Components => (5., 2., 200.),
+            Knob::Neighbors => (5., 2., 200.),
+            Knob::MinDist => (0.05, 0., 1.),
+            Knob::Resolution => (0.1, 0.05, 10.),
+        }
+    }
+
+    /// Where a cutoff that is off starts from.
+    fn start(self) -> f64 {
+        match self {
+            Knob::MinGenes => 200.,
+            Knob::MaxGenes => 2500.,
+            Knob::MaxMito => 5.,
+            Knob::MinCells => 3.,
+            _ => 1.,
+        }
+    }
+
+    pub fn get(self, p: &Params) -> Option<f64> {
+        match self {
+            Knob::MinGenes => p.min_genes,
+            Knob::MaxGenes => p.max_genes,
+            Knob::MaxMito => p.max_mito,
+            Knob::MinCells => p.min_cells,
+            Knob::TopGenes => Some(p.n_top_genes),
+            Knob::Components => Some(p.n_components),
+            Knob::Neighbors => Some(p.n_neighbors),
+            Knob::MinDist => Some(p.min_dist),
+            Knob::Resolution => Some(p.resolution),
+        }
+    }
+
+    /// Sets it, kept within its range. Nothing turns a cutoff off and leaves the
+    /// rest as they are.
+    pub fn set(self, p: &mut Params, value: Option<f64>) {
+        let (step, least, most) = self.range();
+        let value = value.filter(|v| v.is_finite()).map(|v| {
+            let v = v.clamp(least, most);
+            if step >= 1. {
+                v.round()
+            } else {
+                (v * 1000.).round() / 1000.
+            }
+        });
+        match self {
+            Knob::MinGenes => p.min_genes = value,
+            Knob::MaxGenes => p.max_genes = value,
+            Knob::MaxMito => p.max_mito = value,
+            Knob::MinCells => p.min_cells = value,
+            _ => {
+                let Some(v) = value else { return };
+                match self {
+                    Knob::TopGenes => p.n_top_genes = v,
+                    Knob::Components => p.n_components = v,
+                    Knob::Neighbors => p.n_neighbors = v,
+                    Knob::MinDist => p.min_dist = v,
+                    _ => p.resolution = v,
+                }
+            }
+        }
+    }
+
+    pub fn step(self, p: &mut Params, up: bool) {
+        let (step, ..) = self.range();
+        let next = match self.get(p) {
+            None => self.start(),
+            Some(v) => v + if up { step } else { -step },
+        };
+        self.set(p, Some(next));
+    }
+
+    pub fn is_cutoff(self) -> bool {
+        Knob::CUTOFFS.contains(&self)
+    }
+
+    pub fn show(self, p: &Params) -> String {
+        match self.get(p) {
+            None => "off".into(),
+            Some(v) if v.fract() == 0. && self.range().0 >= 1. => thousands(v as usize),
+            Some(v) => {
+                let text = format!("{v:.2}");
+                match text.strip_suffix('0') {
+                    Some(short) => short.to_string(),
+                    None => text,
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Group {
+    pub name: String,
+    pub cells: usize,
+    pub color: String,
+}
+
+impl Group {
+    pub fn hue(&self) -> gpui::Rgba {
+        gpui::Rgba::try_from(self.color.as_str()).unwrap_or(gpui::rgb(0x999999))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Marker {
+    pub gene: String,
+    pub change: Option<f64>,
+    pub p: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MarkerSet {
+    pub group: String,
+    pub genes: Vec<Marker>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct Suggested {
+    pub max_genes: Option<f64>,
+    pub max_mito: Option<f64>,
+}
+
+/// What the stage shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum View {
+    Embedding,
+    Violin,
+    Dots,
+    Heatmap,
+    Matrix,
+    Stacked,
+    Volcano,
+    Markers,
+    Quality,
+    Elbow,
+}
+
+impl View {
+    pub const PLOTS: [View; 7] = [
+        View::Violin,
+        View::Dots,
+        View::Heatmap,
+        View::Matrix,
+        View::Stacked,
+        View::Volcano,
+        View::Markers,
+    ];
+    pub const ALL: [View; 10] = [
+        View::Embedding,
+        View::Violin,
+        View::Dots,
+        View::Heatmap,
+        View::Matrix,
+        View::Stacked,
+        View::Volcano,
+        View::Markers,
+        View::Quality,
+        View::Elbow,
+    ];
+
+    /// The name the engine knows it by, and the session file keeps.
+    pub fn key(self) -> &'static str {
+        match self {
+            View::Embedding => "embedding",
+            View::Violin => "violin",
+            View::Dots => "dotplot",
+            View::Heatmap => "heatmap",
+            View::Matrix => "matrix",
+            View::Stacked => "stacked",
+            View::Volcano => "volcano",
+            View::Markers => "markers",
+            View::Quality => "quality",
+            View::Elbow => "elbow",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<View> {
+        View::ALL.into_iter().find(|v| v.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            View::Embedding => "Embedding",
+            View::Violin => "Violin",
+            View::Dots => "Dots",
+            View::Heatmap => "Heatmap",
+            View::Matrix => "Matrix",
+            View::Stacked => "Stacked",
+            View::Volcano => "Volcano",
+            View::Markers => "Markers",
+            View::Quality => "Quality",
+            View::Elbow => "Elbow",
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            View::Embedding => "Every cell, near those like it",
+            View::Violin => "How a gene is spread within each group",
+            View::Dots => "Mean expression, and how many cells express",
+            View::Heatmap => "Genes in every cell, the cells in groups",
+            View::Matrix => "Mean expression of genes in each group",
+            View::Stacked => "Small violins of many genes",
+            View::Volcano => "One group against the rest",
+            View::Markers => "The genes that set each group apart",
+            View::Quality => "Genes, counts and mitochondrial share of each cell",
+            View::Elbow => "Variance each principal component explains",
+        }
+    }
+
+    /// Whether it draws the genes that were chosen.
+    pub fn takes_genes(self) -> bool {
+        matches!(
+            self,
+            View::Violin | View::Dots | View::Heatmap | View::Matrix | View::Stacked
+        )
+    }
+
+    /// Whether it splits the cells by a column.
+    pub fn takes_group(self) -> bool {
+        !matches!(self, View::Embedding | View::Quality | View::Elbow)
+    }
+}
+
+/// `X_umap` as UMAP; names nobody would know are left as they are.
+pub fn embedding_label(name: &str) -> String {
+    match name.strip_prefix("X_").unwrap_or(name) {
+        "umap" => "UMAP".into(),
+        "pca" => "PCA".into(),
+        "tsne" => "t-SNE".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Everything a plot depends on, except its size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Look {
+    pub view: View,
+    pub embedding: Option<String>,
+    pub by: Option<String>,
+    pub group: Option<String>,
+    pub genes: Vec<String>,
+    pub chosen: Option<String>,
+    pub labels: bool,
+    pub arrows: bool,
+    pub palette: String,
+    pub cutoffs: (Option<f64>, Option<f64>, Option<f64>),
+    pub dark: bool,
+}
+
+impl Look {
+    /// The request, with only what this view reads: a change to anything else then
+    /// leaves the plot, and the engine's copy of it, as they are.
+    pub fn spec(&self, width: u32, height: u32, scale: f32) -> Value {
+        let mut spec = json!({
+            "view": self.view.key(),
+            "dark": self.dark,
+            "width": width,
+            "height": height,
+            "scale": scale,
+        });
+        let mut put = |k: &str, v: Value| spec[k] = v;
+        match self.view {
+            View::Embedding => {
+                put("embedding", json!(self.embedding));
+                put("by", json!(self.by));
+                put("labels", json!(self.labels));
+                put("arrows", json!(self.arrows));
+                put("palette", json!(self.palette));
+            }
+            View::Quality => {
+                let (min_genes, max_genes, max_mito) = self.cutoffs;
+                put(
+                    "cutoffs",
+                    json!({"min_genes": min_genes, "max_genes": max_genes, "max_mito": max_mito}),
+                );
+            }
+            View::Elbow => {}
+            _ => {
+                put("group", json!(self.group));
+                if self.view.takes_genes() {
+                    put("genes", json!(self.genes));
+                }
+                if self.view == View::Violin {
+                    put("by", json!(self.by));
+                    put("palette", json!(self.palette));
+                }
+                if self.view == View::Volcano {
+                    put("chosen", json!(self.chosen));
+                }
+            }
+        }
+        spec
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What is under the pointer
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct RawLayer {
+    targets: RawTargets,
+    lines: Vec<RawLine>,
+}
+
+#[derive(Deserialize)]
+struct RawTargets {
+    x: Vec<f32>,
+    y: Vec<f32>,
+    radius: Vec<f32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct RawLine {
+    label: String,
+    values: Vec<Value>,
+    codes: Vec<usize>,
+}
+
+/// The points of a plot and what each says, sorted into squares so the one under the
+/// pointer is found without looking at the rest.
+#[derive(Default)]
+pub struct Tips {
+    points: Vec<(f32, f32, f32, u32, u32)>,
+    lines: Vec<Vec<RawLine>>,
+    squares: std::collections::HashMap<(i32, i32), Vec<u32>>,
+}
+
+const SQUARE: f32 = 16.;
+
+impl Tips {
+    pub fn read(value: Value) -> Tips {
+        let layers: Vec<RawLayer> = serde_json::from_value(value).unwrap_or_default();
+        let mut tips = Tips::default();
+        for (n, layer) in layers.into_iter().enumerate() {
+            let t = layer.targets;
+            for (i, ((&x, &y), &r)) in t.x.iter().zip(&t.y).zip(&t.radius).enumerate() {
+                let square = ((x / SQUARE) as i32, (y / SQUARE) as i32);
+                tips.squares
+                    .entry(square)
+                    .or_default()
+                    .push(tips.points.len() as u32);
+                tips.points.push((x, y, r, n as u32, i as u32));
+            }
+            tips.lines.push(layer.lines);
+        }
+        tips
+    }
+
+    /// The lines of the nearest point within reach of a place on the plot.
+    pub fn at(&self, x: f32, y: f32) -> Option<Vec<(String, String)>> {
+        let (sx, sy) = ((x / SQUARE) as i32, (y / SQUARE) as i32);
+        let mut best: Option<(f32, u32)> = None;
+        for square in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (sx + dx, sy + dy))) {
+            for &p in self.squares.get(&square).into_iter().flatten() {
+                let (px, py, r, ..) = self.points[p as usize];
+                // How far outside the mark, so a small one beside a large one is
+                // still found; a little slack, as small marks are hard to hit.
+                let away = ((px - x).powi(2) + (py - y).powi(2)).sqrt();
+                if away <= r + 2.5 && best.is_none_or(|(d, _)| away < d) {
+                    best = Some((away, p));
+                }
+            }
+        }
+        let (_, _, _, layer, i) = self.points[best?.1 as usize];
+        let said = self.lines[layer as usize]
+            .iter()
+            .filter_map(|line| {
+                let value = line.values.get(*line.codes.get(i as usize)?)?;
+                let value = match value {
+                    Value::String(s) => s.clone(),
+                    Value::Null => return None,
+                    v => v.to_string(),
+                };
+                Some((line.label.clone(), value))
+            })
+            .collect();
+        Some(said)
+    }
+}
+
+/// 4779 as 4,779: the counts are easier to size up at a glance.
+pub fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// One line of the search: a gene, or a column of the cells.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hit {
+    Gene(String),
+    Column(String),
+}
+
+impl Hit {
+    pub fn name(&self) -> &str {
+        match self {
+            Hit::Gene(n) | Hit::Column(n) => n,
+        }
+    }
+}
+
+/// Genes and columns that match, the closest first: the name itself, then those that
+/// start with it, then those that hold it somewhere.
+pub fn search(info: &Info, text: &str, most: usize) -> Vec<Hit> {
+    let text = text.trim().to_lowercase();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut found: Vec<(u8, usize, Hit)> = Vec::new();
+    let mut look = |name: &String, hit: fn(String) -> Hit| {
+        let lower = name.to_lowercase();
+        let rank = if lower == text {
+            0
+        } else if lower.starts_with(&text) {
+            1
+        } else if lower.contains(&text) {
+            2
+        } else {
+            return;
+        };
+        found.push((rank, name.len(), hit(name.clone())));
+    };
+    for column in info.columns.iter().filter(|c| c.kind != Kind::Text) {
+        look(&column.name, Hit::Column);
+    }
+    for gene in &info.genes {
+        look(gene, Hit::Gene);
+    }
+    found.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.name().cmp(b.2.name())));
+    found.truncate(most);
+    found.into_iter().map(|(_, _, hit)| hit).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_closest_name_is_found_first() {
+        let info = Info {
+            genes: ["CD3D", "CD3E", "CD3", "ACD3", "LYZ"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        };
+        let names: Vec<_> = search(&info, "cd3", 10)
+            .iter()
+            .map(|h| h.name().to_string())
+            .collect();
+        assert_eq!(names, ["CD3", "CD3D", "CD3E", "ACD3"]);
+        assert!(search(&info, "  ", 10).is_empty());
+    }
+
+    #[test]
+    fn knobs_step_within_their_range_and_cutoffs_turn_off() {
+        let mut p = Params::default();
+        assert_eq!(Knob::MaxGenes.show(&p), "off");
+        Knob::MaxGenes.step(&mut p, true);
+        assert_eq!(Knob::MaxGenes.show(&p), "2,500");
+        Knob::MaxGenes.set(&mut p, None);
+        assert_eq!(p.max_genes, None);
+        Knob::MinDist.set(&mut p, Some(7.));
+        assert_eq!(p.min_dist, 1.);
+        // Not a cutoff, so it cannot be off.
+        Knob::Neighbors.set(&mut p, None);
+        assert_eq!(p.n_neighbors, 15.);
+        for _ in 0..3 {
+            Knob::Resolution.step(&mut p, true);
+        }
+        assert_eq!(Knob::Resolution.show(&p), "1.3");
+    }
+
+    #[test]
+    fn the_nearest_point_under_the_pointer_speaks() {
+        let tips = Tips::read(json!([{
+            "panel": [0, 0, 1, 1],
+            "targets": {"kind": "points", "x": [10., 15.9, 200.], "y": [10., 10., 40.], "radius": [2., 2., 9.]},
+            "lines": [{"label": "leiden", "values": ["0", "1"], "codes": [0, 1, 1]}],
+        }]));
+        let said = |x, y| tips.at(x, y).map(|l| l[0].1.clone());
+        assert_eq!(said(11., 10.).as_deref(), Some("0"));
+        // Across the edge of a square.
+        assert_eq!(said(16.5, 10.).as_deref(), Some("1"));
+        assert_eq!(said(209., 40.).as_deref(), Some("1"));
+        assert_eq!(said(100., 100.), None);
+    }
+
+    #[test]
+    fn a_request_holds_only_what_the_view_reads() {
+        let mut look = Look {
+            view: View::Dots,
+            embedding: Some("X_umap".into()),
+            by: Some("LYZ".into()),
+            group: Some("leiden".into()),
+            genes: vec!["LYZ".into()],
+            chosen: None,
+            labels: true,
+            arrows: false,
+            palette: "cellestial".into(),
+            cutoffs: (None, None, None),
+            dark: false,
+        };
+        let spec = look.spec(10, 10, 1.);
+        assert!(spec.get("by").is_none());
+        assert_eq!(spec["genes"], json!(["LYZ"]));
+        look.view = View::Embedding;
+        assert_eq!(look.spec(10, 10, 1.)["by"], json!("LYZ"));
+    }
+}

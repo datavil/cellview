@@ -1,0 +1,1176 @@
+"""The engine behind the cellview window.
+
+cellview draws the window in Rust. The analysis is Cytoplex's and the plots are
+Cellestial's, both of which are Python packages, so one of these runs beside the
+window for as long as it is open.
+
+It reads one JSON request per line from stdin and writes one JSON message per line to
+stdout:
+
+    -> {"id": 7, "op": "plot", "data": "1", ...}
+    <- {"id": 7, "progress": 0.4, "text": "..."}     any number of these
+    <- {"id": 7, "ok": {...}}  or  {"id": 7, "error": "..."}
+
+Each dataset has a thread of its own, so an analysis in one tab does not hold up
+another. Nothing here changes a file the user opened: what is worked out goes into the
+cache folder given as the first argument.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import math
+import os
+import queue
+import shutil
+import sys
+import threading
+import time
+import traceback
+import warnings
+from collections import OrderedDict
+from pathlib import Path
+
+# The pipe belongs to the messages. Whatever a library prints goes to stderr.
+_OUT = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+_LOCK = threading.Lock()
+
+CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / ".cellview" / "cache"
+
+# A cached file nobody has opened for this long is dropped at the start.
+KEEP_DAYS = 60
+
+METRICS = ("n_genes_by_counts", "total_counts", "pct_counts_mt")
+SYMBOLS = ("feature_name", "gene_symbols", "gene_symbol", "gene_names", "gene_name", "SYMBOL")
+# The column cluster names given in the window are kept in.
+NAMES = "annotation"
+# More groups than this are not a grouping anyone reads from a legend.
+MAX_GROUPS = 100
+
+DEFAULTS = {
+    "min_genes": 200,
+    "max_genes": None,
+    "max_mito": None,
+    "min_cells": 3,
+    "n_top_genes": 2000,
+    "n_components": 50,
+    "n_neighbors": 15,
+    "min_dist": 0.5,
+    "resolution": 1.0,
+}
+
+
+def send(message: dict) -> None:
+    text = json.dumps(message, default=str, allow_nan=False)
+    with _LOCK:
+        _OUT.write(text + "\n")
+        _OUT.flush()
+
+
+class Problem(Exception):
+    """Something to tell the user, in words written for them."""
+
+
+class Cancelled(Exception):
+    """The user stopped the job."""
+
+
+def explain(error: BaseException) -> str:
+    """The part of an error worth showing: what went wrong and the hint, not the links."""
+    lines = [line.strip() for line in str(error).splitlines() if line.strip()]
+    lines = [line for line in lines if not line.startswith("docs:")]
+    return "\n".join(lines[:3]) or type(error).__name__
+
+
+# --------------------------------------------------------------------------------------
+# Opening
+# --------------------------------------------------------------------------------------
+
+
+def fingerprint(path: Path) -> str:
+    """Names the cache of a file by where it is and when it last changed."""
+    # A store is a folder, whose own time says little; its schema is rewritten with it.
+    inner = path / "schema.json" if (path / "schema.json").is_file() else path
+    stat = inner.stat()
+    text = f"{path.resolve()}|{stat.st_mtime_ns}|{stat.st_size}"
+    return hashlib.sha256(text.encode()).hexdigest()[:20]
+
+
+def tidy() -> None:
+    if not CACHE.is_dir():
+        return
+    limit = time.time() - KEEP_DAYS * 86400
+    for folder in CACHE.iterdir():
+        used = folder / "used"
+        if used.is_file() and used.stat().st_mtime < limit:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def is_matrix_folder(path: Path) -> bool:
+    return any((path / name).is_file() for name in ("matrix.mtx", "matrix.mtx.gz"))
+
+
+def layer_kind(atlas, name: str) -> str:
+    """What a layer holds, told from its values: counts, log, normalized or scaled.
+
+    A file's layer names are not to be trusted: a log-normalised X is often what is left
+    in an .h5ad, and normalising it a second time gives a wrong answer without an error.
+    """
+    import numpy as np
+
+    low, high, whole, seen = 0.0, 0.0, True, 0
+    for batch in atlas.layer(name).to_batches(n_cells=512):
+        values = np.asarray(batch.data)
+        if values.size:
+            low, high = min(low, float(values.min())), max(high, float(values.max()))
+            whole = whole and bool((values == np.round(values)).all())
+        seen += 1
+        if seen >= 4:
+            break
+    if low < 0:
+        return "scaled"
+    if whole:
+        return "counts"
+    # log1p of anything a cell can hold stays below this; normalised counts pass it.
+    return "log" if high < 20 else "normalized"
+
+
+def read_embeddings(path: Path) -> list[tuple[str, object]]:
+    """The cell embeddings an .h5ad stores, which Cytoplex 0.3 leaves in the file."""
+    import h5py
+    import numpy as np
+
+    found = []
+    with h5py.File(path, "r") as file:
+        for name, item in file.get("obsm", {}).items():
+            if not isinstance(item, h5py.Dataset) or item.ndim != 2 or item.shape[1] < 2:
+                continue
+            values = item[:]
+            if values.dtype.kind not in "fiu":
+                continue
+            values = values.astype(np.float32 if values.dtype == np.float32 else np.float64)
+            if np.isfinite(values).all():
+                found.append((name, np.ascontiguousarray(values)))
+    return found
+
+
+class Dataset:
+    def __init__(self, path: str, report) -> None:
+        self.path = Path(path).expanduser()
+        if not self.path.exists():
+            raise Problem(f"There is no file at {self.path}")
+        self.home = CACHE / fingerprint(self.path)
+        self.home.mkdir(parents=True, exist_ok=True)
+        (self.home / "used").touch()
+        self.notes: list[str] = []
+        self.plots: OrderedDict[str, object] = OrderedDict()
+        self.ranked: dict[tuple, object] = {}
+        self.metrics = None
+        self.params: dict | None = None
+        self.names: dict[str, dict[str, str]] = {}
+        self.columns_seen: dict[str, object] = {}
+        self.scan_arguments: dict = {}
+
+        report("Reading the file")
+        self.raw = self._scan(report)
+        self.kinds = {}
+        for layer in self.raw.schema()["layers"]:
+            self.kinds[layer["name"]] = layer_kind(self.raw, layer["name"])
+        self._name_layers()
+        self.counts = self._first("counts", prefer=("counts", "raw_counts"))
+        self.atlas = self.raw
+        self._restore()
+        self._settle()
+
+    # -- the file --------------------------------------------------------------------
+
+    def _scan(self, report):
+        import cytoplex as cp
+        from cytoplex.errors import InputFileError, StoreInputError
+
+        path, suffix = self.path, self.path.suffix.lower()
+        self.source = path
+        if (path / "schema.json").is_file():
+            self.format = "Cytoplex"
+            return cp.scan(path)
+        if suffix == ".h5ad" or (path.is_dir() and not is_matrix_folder(path)):
+            self.format = "Zarr" if path.is_dir() else "H5AD"
+            self.scan_arguments = {"on_duplicate_ids": "suffix"}
+            try:
+                atlas = cp.scan(path, **self.scan_arguments)
+            except StoreInputError:
+                # The file has a layer called counts beside an X of something else.
+                self.scan_arguments["layer"] = "X"
+                atlas = cp.scan(path, **self.scan_arguments)
+            except InputFileError as error:
+                if path.is_dir():
+                    raise
+                # Written by an old anndata, or stored gene by gene.
+                report("Converting the file")
+                atlas = self._rewrite(error)
+        elif suffix == ".h5" or suffix == ".mtx" or path.is_dir():
+            self.format = "10x"
+            store = self.home / "source.cpx"
+            if not (store / "schema.json").is_file():
+                report("Converting the matrix")
+                cp.convert(path, store, on_duplicate_ids="suffix")
+            self.source = store
+            return cp.scan(store)
+        else:
+            raise Problem(
+                f"{path.name} is not a kind of file cellview reads. "
+                "It opens .h5ad, .zarr, .cpx, 10x .h5 and Matrix Market."
+            )
+        return self._with_symbols(atlas)
+
+    def _rewrite(self, error):
+        import anndata
+        import cytoplex as cp
+        import scipy.sparse as sparse
+
+        copy = self.home / "source.h5ad"
+        if not copy.is_file():
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    data = anndata.read_h5ad(self.path)
+            except Exception:
+                raise error from None
+            if sparse.issparse(data.X):
+                data.X = data.X.tocsr()
+            for name in list(data.layers):
+                if sparse.issparse(data.layers[name]):
+                    data.layers[name] = data.layers[name].tocsr()
+            data.raw = None
+            part = copy.with_suffix(".part.h5ad")
+            data.write_h5ad(part)
+            os.replace(part, copy)
+        self.source = copy
+        return cp.scan(copy, **self.scan_arguments)
+
+    def _with_symbols(self, atlas):
+        """Read gene symbols from the column that holds them, where the IDs are Ensembl's."""
+        import cytoplex as cp
+
+        genes = atlas.genes.to_polars()
+        ids = genes["gene_id"].head(200).to_list()
+        ensembl = sum(str(i).startswith("ENS") for i in ids) > len(ids) / 2
+        if "symbol" in genes.columns or not ensembl:
+            return atlas
+        for name in SYMBOLS:
+            if name in genes.columns and genes[name].null_count() == 0:
+                self.scan_arguments["symbol"] = name
+                return cp.scan(self.source, **self.scan_arguments)
+        return atlas
+
+    def _name_layers(self) -> None:
+        """Give an .h5ad's X a name that says what is in it, and attach its embeddings."""
+        import cytoplex as cp
+
+        if self.format not in ("H5AD", "Zarr"):
+            return
+        # Cytoplex calls X "counts" unless told otherwise.
+        kind = self.kinds.get("counts")
+        if kind not in (None, "counts") and self.format == "H5AD":
+            import h5py
+
+            with h5py.File(self.source, "r") as file:
+                stored = set(file.get("layers", {}))
+            if "counts" not in stored and "X" not in stored:
+                self.scan_arguments["layer"] = "X"
+                self.raw = cp.scan(self.source, **self.scan_arguments)
+                self.kinds = {("X" if n == "counts" else n): k for n, k in self.kinds.items()}
+        if self.format == "H5AD":
+            have = {e["name"] for e in self.raw.schema()["embeddings"]}
+            for name, values in read_embeddings(self.source):
+                if name in have:
+                    continue
+                try:
+                    self.raw = self.raw.with_embedding(name, values)
+                except Exception as error:
+                    self.notes.append(f"The embedding {name} was left out: {explain(error)}")
+
+    def _first(self, kind: str, prefer=()) -> str | None:
+        names = [name for name, k in self.kinds.items() if k == kind]
+        return next((n for n in prefer if n in names), names[0] if names else None)
+
+    # -- what was worked out -----------------------------------------------------------
+
+    def _state(self) -> Path:
+        return self.home / "analysis.json"
+
+    def _restore(self) -> None:
+        """Pick up the analysis made of this file last time."""
+        import cytoplex as cp
+
+        try:
+            state = json.loads(self._state().read_text("utf-8"))
+        except (OSError, ValueError):
+            return
+        self.names = state.get("names", {})
+        store = state.get("store")
+        if store and (self.home / store / "schema.json").is_file():
+            try:
+                self.atlas = cp.scan(self.home / store)
+                self.params = state.get("params")
+            except Exception as error:
+                self.notes.append(f"The last analysis could not be reopened: {explain(error)}")
+
+    def _save(self, store: str | None) -> None:
+        text = json.dumps({"store": store, "params": self.params, "names": self.names}, indent=2)
+        part = self._state().with_suffix(".part")
+        part.write_text(text, "utf-8")
+        os.replace(part, self._state())
+        self.store = store
+
+    def _settle(self) -> None:
+        """Take stock of the atlas shown: its columns, genes and the layer plots read."""
+        self.schema = self.atlas.schema()
+        layers = [layer["name"] for layer in self.schema["layers"]]
+        if self.atlas is self.raw:
+            kinds = self.kinds
+            self.layer = next(
+                (self._first(k, ("log1p", "lognorm", "X")) for k in ("log", "normalized", "counts")
+                 if self._first(k)),
+                layers[0] if layers else None,
+            )
+        else:
+            kinds = {**self.kinds, "log1p": "log"}
+            self.layer = "log1p" if "log1p" in layers else self.layer
+        self.layer_says = kinds.get(self.layer, "unknown")
+        self.shown = self.atlas.with_default_layer(self.layer) if self.layer else self.atlas
+        self._apply_names()
+        self._read_genes()
+        self.plots.clear()
+        self.ranked.clear()
+        self.columns_seen.clear()
+
+    def _apply_names(self) -> None:
+        import polars as pl
+
+        columns = {c["name"] for c in self.schema["cells"]["columns"]}
+        for column, names in self.names.items():
+            names = {k: v for k, v in names.items() if v and v != k}
+            if column not in columns or not names or NAMES in columns:
+                continue
+            values = self.atlas.pull(column)
+            # Clusters given one name become one group, at the place of the first.
+            order = (
+                values.dtype.categories.to_list() if isinstance(values.dtype, pl.Enum)
+                else values.drop_nulls().unique().sort().cast(pl.String).to_list()
+            )
+            named = list(dict.fromkeys(names.get(group, group) for group in order))
+            frame = pl.DataFrame({
+                "cell_id": self.atlas.cell_ids(),
+                NAMES: values.cast(pl.String).replace(names).cast(pl.Enum(named)),
+            })
+            self.shown = self.shown.join_cells(frame, on="cell_id")
+
+    def _read_genes(self) -> None:
+        table = self.atlas.genes.to_polars()
+        ids = table["gene_id"].to_list()
+        if "symbol" in table.columns:
+            symbols = [None if s is None else str(s) for s in table["symbol"].to_list()]
+            counts: dict[str, int] = {}
+            for s in symbols:
+                counts[s] = counts.get(s, 0) + 1
+            known = set(ids)
+            self.genes = [
+                s if s and counts[s] == 1 and s not in known else i
+                for i, s in zip(ids, symbols, strict=True)
+            ]
+        else:
+            self.genes = ids
+        self.gene_set = set(self.genes)
+        self.gene_names = dict(zip(ids, self.genes, strict=True))
+
+    # -- describing it -----------------------------------------------------------------
+
+    def column(self, name: str):
+        if name not in self.columns_seen:
+            self.columns_seen[name] = self.shown.pull(name)
+        return self.columns_seen[name]
+
+    def columns(self) -> list[dict]:
+        out = []
+        for column in self.shown.schema()["cells"]["columns"]:
+            name, dtype = column["name"], column["dtype"]
+            if name == "cell_id":
+                continue
+            if dtype in ("Enum", "Categorical", "String", "Boolean"):
+                groups = column.get("n_categories")
+                if groups is None:
+                    groups = self.column(name).n_unique()
+                kind = "groups" if groups <= MAX_GROUPS else "text"
+                out.append({"name": name, "kind": kind, "groups": groups})
+            elif "Int" in dtype or "Float" in dtype:
+                out.append({"name": name, "kind": "numbers"})
+        return out
+
+    def info(self) -> dict:
+        embeddings = [
+            e["name"] for e in self.shown.schema()["embeddings"]
+            if e["axis"] == "cells" and (e["width"] or 0) >= 2
+        ]
+        # The picture people look for first leads.
+        order = {"X_umap": 0, "X_tsne": 1, "X_pca": 2}
+        embeddings.sort(key=lambda n: (order.get(n, 3), n))
+        title = self.path.name
+        for ending in (".h5ad", ".cpx", ".zarr", ".h5", ".mtx"):
+            title = title.removesuffix(ending)
+        return {
+            "title": title,
+            "path": str(self.path),
+            "format": self.format,
+            "cells": self.shown.count_cells(),
+            "cells_read": self.raw.count_cells(),
+            "genes": self.genes,
+            "columns": self.columns(),
+            "embeddings": embeddings,
+            "layers": [{"name": n, "kind": k} for n, k in self.kinds.items()],
+            "layer": self.layer,
+            "layer_kind": self.layer_says,
+            "analysed": self.params is not None,
+            "has_counts": self.counts is not None,
+            "has_graph": any(g["name"] == "connectivities" for g in self.schema["graphs"]),
+            "params": self.params or DEFAULTS,
+            "names": self.names,
+            "notes": self.notes,
+        }
+
+    # -- quality control ---------------------------------------------------------------
+
+    def mito(self):
+        """The mitochondrial genes: MT- in people, mt- in mice."""
+        from cytoplex import gene_col
+
+        names = {c["name"] for c in self.raw.schema()["genes"]["columns"]}
+        column = gene_col("symbol" if "symbol" in names else "gene_id").str
+        return column.starts_with("MT-") | column.starts_with("mt-") | column.starts_with("Mt-")
+
+    def with_metrics(self):
+        from cytoplex import qc
+
+        return self.raw.with_default_layer(self.counts).with_cells(
+            n_genes_by_counts=qc.genes_detected(),
+            total_counts=qc.total_counts(),
+            pct_counts_mt=qc.percent_counts_in(self.mito()),
+        )
+
+    def quality(self):
+        if self.counts is None:
+            raise Problem("Quality control needs raw counts, and this file has none.")
+        if self.metrics is None:
+            table = self.with_metrics().cells.to_polars()
+            self.metrics = table.select("cell_id", *METRICS)
+        return self.metrics
+
+    def suggest(self) -> dict:
+        """Cutoffs from the data: how far a cell may stray from the median.
+
+        The number of genes on a log scale within 5 median absolute deviations and the
+        mitochondrial share within 3, as the single-cell best practices book does.
+        """
+        import numpy as np
+
+        table = self.quality()
+        genes = np.log1p(table["n_genes_by_counts"].to_numpy().astype(float))
+        mito = np.nan_to_num(table["pct_counts_mt"].to_numpy().astype(float))
+        median = float(np.median(genes))
+        spread = float(np.median(np.abs(genes - median)))
+        most = math.expm1(median + 5 * spread)
+        middle = float(np.median(mito))
+        share = middle + 3 * float(np.median(np.abs(mito - middle)))
+        return {
+            "max_genes": int(math.ceil(most / 100) * 100),
+            # Data without mitochondrial genes has nothing to cut.
+            "max_mito": round(max(share, 1.0), 1) if mito.max() > 0 else None,
+        }
+
+    def passing(self, params: dict):
+        import polars as pl
+
+        table = self.quality()
+        keep = pl.lit(True)
+        if params.get("min_genes") is not None:
+            keep &= pl.col("n_genes_by_counts") >= params["min_genes"]
+        if params.get("max_genes") is not None:
+            keep &= pl.col("n_genes_by_counts") <= params["max_genes"]
+        if params.get("max_mito") is not None:
+            keep &= pl.col("pct_counts_mt") <= params["max_mito"]
+        return table.filter(keep).height
+
+    # -- the analysis --------------------------------------------------------------------
+
+    def plan(self, params: dict):
+        """The steps from the file as opened to clusters, as one Cytoplex plan."""
+        from cytoplex import cell_col, qc
+
+        p = {**DEFAULTS, **params}
+        plan = self.raw
+        if self.counts is not None:
+            kept = self.passing(p)
+            if kept < 10:
+                raise Problem(f"Only {kept} cells pass these cutoffs. Loosen them and try again.")
+            plan = self.with_metrics()
+            if p["min_genes"] is not None:
+                plan = plan.filter(cell_col("n_genes_by_counts") >= int(p["min_genes"]))
+            if p["max_genes"] is not None:
+                plan = plan.filter(cell_col("n_genes_by_counts") <= int(p["max_genes"]))
+            if p["max_mito"] is not None:
+                plan = plan.filter(cell_col("pct_counts_mt") <= float(p["max_mito"]))
+            if p["min_cells"]:
+                plan = plan.filter(qc.cells_detected() >= int(p["min_cells"]))
+            plan = plan.normalize_total(1e4, layer=self.counts, into="normalized")
+            plan = plan.log1p(layer="normalized", into="log1p")
+            layer = "log1p"
+        else:
+            kept = self.raw.count_cells()
+            layer = self._first("log", ("log1p", "lognorm", "X"))
+            if layer is None:
+                raise Problem(
+                    "The analysis starts from raw counts or log-normalised values, "
+                    "and this file has neither."
+                )
+        width = min(int(p["n_components"]), kept - 1, int(p["n_top_genes"]) - 1)
+        near = min(int(p["n_neighbors"]), kept - 1)
+        plan = plan.hvg(layer=layer, n_top_genes=min(int(p["n_top_genes"]), len(self.raw_genes())))
+        plan = plan.pca(layer=layer, into="X_pca", n_components=max(width, 2), seed=0)
+        plan = plan.neighbors("X_pca", n_neighbors=max(near, 2))
+        plan = plan.umap(into="X_umap", min_dist=float(p["min_dist"]), seed=0)
+        return plan.leiden(into="leiden", resolution=float(p["resolution"]), seed=0), p
+
+    def raw_genes(self):
+        return self.raw.gene_ids()
+
+    def _run(self, plan, report, text: str) -> str:
+        """Run a plan into a new store of the cache and show that from now on."""
+        import cytoplex as cp
+
+        last = [0.0]
+
+        def progress(done: int, total: int) -> None:
+            now = time.monotonic()
+            if now - last[0] > 0.08:
+                last[0] = now
+                report(text, done / total if total else None)
+
+        store = f"analysis-{time.time_ns()}.cpx"
+        plan.sink_zarr(self.home / store, progress=progress)
+        self.atlas = cp.scan(self.home / store)
+        for folder in self.home.glob("analysis-*.cpx"):
+            if folder.name != store:
+                # On Windows a file still open stays until the next run.
+                shutil.rmtree(folder, ignore_errors=True)
+        return store
+
+    def analyse(self, params: dict, report) -> dict:
+        report("Checking the cells")
+        plan, p = self.plan(params)
+        store = self._run(plan, report, "Filtering, normalising, PCA, neighbours, UMAP and clusters")
+        self.params = p
+        # The clusters are new ones, so names given to the old ones no longer fit.
+        self.names.pop("leiden", None)
+        self._settle()
+        self._save(store)
+        return self.info()
+
+    def cluster(self, resolution: float, report) -> dict:
+        plan = self.atlas.leiden(into="leiden", resolution=float(resolution), seed=0)
+        store = self._run(plan, report, "Finding clusters")
+        self.params = {**DEFAULTS, **(self.params or {}), "resolution": float(resolution)}
+        self.names.pop("leiden", None)
+        self._settle()
+        self._save(store)
+        return self.info()
+
+    def name_groups(self, column: str, names: dict[str, str]) -> dict:
+        self.names = {column: {str(k): str(v).strip() for k, v in names.items()}}
+        self._settle()
+        self._save(getattr(self, "store", None) or self._stored())
+        return self.info()
+
+    def _stored(self) -> str | None:
+        try:
+            return json.loads(self._state().read_text("utf-8")).get("store")
+        except (OSError, ValueError):
+            return None
+
+    def forget(self) -> dict:
+        """Go back to the file as it was opened."""
+        self.atlas, self.params, self.names = self.raw, None, {}
+        self._settle()
+        self._save(None)
+        return self.info()
+
+    # -- groups and markers ----------------------------------------------------------------
+
+    def groups(self, column: str, palette: str | None = None) -> list[dict]:
+        """The groups of a column, their sizes and the colours the plots give them."""
+        import polars as pl
+        from cellestial.util.utilities import _CATEGORY_COLORS as colors
+
+        values = self.column(column)
+        counts = values.drop_nulls().value_counts()
+        names = counts[column].cast(pl.String).to_list()
+        sizes = dict(zip(names, counts["count"].to_list(), strict=True))
+        if isinstance(values.dtype, pl.Enum):
+            order = values.dtype.categories.to_list()
+        else:
+            order = [str(v) for v in values.drop_nulls().unique().sort().cast(pl.String).to_list()]
+        # A short palette would give two groups one colour.
+        if len(order) <= len(PALETTES.get(palette, ())):
+            colors = PALETTES[palette]
+        return [
+            {"name": name, "cells": sizes[name], "color": colors[i % len(colors)]}
+            for i, name in enumerate(order)
+            if name in sizes
+        ]
+
+    def markers(self, column: str, method: str = "wilcoxon", count: int = 25) -> list[dict]:
+        key = (column, method, count)
+        if key not in self.ranked:
+            import polars as pl
+
+            few = [g["name"] for g in self.groups(column) if g["cells"] < 2]
+            if len(self.groups(column)) < 2:
+                raise Problem(f"Markers compare groups, and {column} has only one.")
+            wanted = None
+            if few:
+                wanted = [g["name"] for g in self.groups(column) if g["cells"] >= 2]
+            table = self.shown.rank_genes_groups(
+                column, method=method, layer=self.layer, n_genes=count, groups=wanted
+            ).collect()
+            out = []
+            for group in table["group"].unique(maintain_order=True).to_list():
+                rows = table.filter(pl.col("group") == group)
+                out.append({
+                    "group": str(group),
+                    "genes": [
+                        {
+                            "gene": self.gene_names.get(r["gene_id"], r["gene_id"]),
+                            "score": finite(r["statistic"]),
+                            "change": finite(r["log_fold_change"]),
+                            "p": finite(r["adjusted_p_value"]),
+                        }
+                        for r in rows.iter_rows(named=True)
+                    ],
+                })
+            self.ranked[key] = out
+        return self.ranked[key]
+
+    # -- plots ---------------------------------------------------------------------------
+
+    def plot(self, spec: dict) -> dict:
+        from ggrust import ggsize
+        from ggrust.export import to_png_with_tooltips
+
+        width, height = int(spec["width"]), int(spec["height"])
+        plot = self.figure(spec) + ggsize(width, height)
+        drawn = to_png_with_tooltips(plot, scale=float(spec["scale"]))
+        layers = []
+        for layer in drawn.tooltips.get("layers", []):
+            if layer["targets"]["kind"] != "points" or not layer.get("lines"):
+                continue
+            layers.append({k: layer[k] for k in ("panel", "targets", "lines")})
+        for layer in layers:
+            layer["targets"].pop("rows", None)
+        return {
+            "png": base64.b64encode(drawn.png).decode("ascii"),
+            "width": width,
+            "height": height,
+            "tooltips": layers,
+        }
+
+    def figure(self, spec: dict):
+        keep = {k: v for k, v in spec.items() if k not in ("width", "height", "scale", "path")}
+        key = json.dumps(keep, sort_keys=True)
+        if key in self.plots:
+            self.plots.move_to_end(key)
+            return self.plots[key]
+        plot = self.build(spec)
+        if spec.get("dark"):
+            plot = darken(plot)
+        self.plots[key] = plot
+        while len(self.plots) > 12:
+            self.plots.popitem(last=False)
+        return plot
+
+    def build(self, spec: dict):
+        import cellestial as cl
+        from ggrust import (
+            gggrid,
+            scale_color_manual,
+            scale_color_viridis,
+            scale_fill_manual,
+            theme,
+        )
+
+        atlas, view = self.shown, spec["view"]
+        by, group = spec.get("by"), spec.get("group")
+        genes = [g for g in spec.get("genes") or [] if g in self.gene_set]
+        numbers = {c["name"]: c["kind"] for c in self.columns()}
+
+        if view == "quality":
+            return self.quality_figure(spec)
+        if view == "embedding":
+            name = spec["embedding"]
+            options = {}
+            if by is not None and numbers.get(by) == "groups":
+                options["legend_ondata"] = bool(spec.get("labels"))
+                if spec.get("dark"):
+                    options |= {"ondata_color": "#ffffff", "halo_color": PAGE}
+            if spec.get("arrows"):
+                options["axis_type"] = "arrow"
+                if spec.get("dark"):
+                    options["arrow_color"] = SOFT
+            short = {"X_umap": cl.umap, "X_pca": cl.pca, "X_tsne": cl.tsne}.get(name)
+            if short is not None:
+                plot = short(atlas, by, **options)
+            else:
+                plot = cl.dimensional(atlas, by, dimensions=name, embedding_key=name, **options)
+            name = spec.get("palette")
+            if name in PALETTES and numbers.get(by) == "groups":
+                plot += scale_color_manual([g["color"] for g in self.groups(by, name)])
+            elif name in ("viridis", "magma", "mako"):
+                plot += scale_color_viridis(option=name)
+            return plot
+        if view == "elbow":
+            return cl.elbow(atlas)
+
+        if group is None:
+            raise Problem("Choose a column to group the cells by.")
+        if view == "violin":
+            keys = genes or ([by] if by and numbers.get(by) != "groups" else [])
+            if not keys:
+                raise Problem("Search for a gene, or choose a number, to see its violins.")
+            # The groups in the colours they have among the cells.
+            colors = scale_fill_manual(
+                [g["color"] for g in self.groups(group, spec.get("palette"))]
+            )
+            plots = [
+                cl.violin(atlas, key, group_by=group, fill=group)
+                + colors + theme(legend_position="none")
+                for key in keys[:12]
+            ]
+            return plots[0] if len(plots) == 1 else gggrid(plots, ncol=math.ceil(len(plots) ** 0.5))
+        if view == "volcano":
+            chosen = spec.get("chosen") or self.groups(group)[0]["name"]
+            return cl.volcano(atlas, chosen, group_by=group)
+        if view == "markers":
+            return cl.markers(atlas, group_by=group, n_genes=10)
+
+        draw = {
+            "dotplot": cl.dotplot,
+            "heatmap": cl.heatmap,
+            "matrix": cl.matrixplot,
+            "stacked": cl.stacked_violin,
+        }[view]
+        if genes:
+            return draw(atlas, genes, group)
+        with warnings.catch_warnings():
+            # A gene that marks two groups is drawn once, which is as it should be.
+            warnings.simplefilter("ignore")
+            return draw(atlas, markers=True, group_by=group, n_genes=3)
+
+    def quality_figure(self, spec: dict):
+        """The three measures of a cell, with the cutoffs drawn across them."""
+        import cellestial as cl
+        from ggrust import geom_hline, gggrid, labs
+
+        self.quality()
+        cutoffs = spec.get("cutoffs") or {}
+        atlas = self.with_metrics()
+        lines = {
+            "n_genes_by_counts": [cutoffs.get("min_genes"), cutoffs.get("max_genes")],
+            "total_counts": [],
+            "pct_counts_mt": [cutoffs.get("max_mito")],
+        }
+        said = dict(zip(METRICS, ("Genes in a cell", "Counts in a cell", "Mitochondrial, %")))
+        plots = []
+        for key in METRICS:
+            plot = cl.violin(atlas, key, geom_fill="#2b4a6f" if spec.get("dark") else "#dbe9fb")
+            for value in lines[key]:
+                if value is not None:
+                    plot = plot + geom_hline(
+                        yintercept=float(value), color="#e4572e", linetype="dashed", size=0.7
+                    )
+            plots.append(plot + labs(y=said[key], x=""))
+        return gggrid(plots, ncol=3)
+
+    # -- saving ----------------------------------------------------------------------------
+
+    def save_plot(self, spec: dict) -> dict:
+        from ggrust import ggsave, ggsize
+
+        plot = self.figure(spec) + ggsize(int(spec["width"]), int(spec["height"]))
+        options = {} if spec["path"].lower().endswith(".svg") else {"scale": float(spec["scale"])}
+        return {"path": ggsave(plot, spec["path"], **options)}
+
+    def save_data(self, path: str, report) -> dict:
+        target = Path(path)
+
+        def progress(done: int, total: int) -> None:
+            report("Saving", done / total if total else None)
+
+        if target.resolve() == self.path.resolve():
+            raise Problem("That is the file being read. Choose another name.")
+        if target.suffix.lower() == ".h5ad":
+            self.shown.sink_h5ad(target, overwrite=True)
+        else:
+            self.shown.sink_zarr(target, overwrite=True, progress=progress)
+        return {"path": str(target)}
+
+    def save_markers(self, column: str, path: str) -> dict:
+        import polars as pl
+
+        names = pl.DataFrame({
+            "gene_id": list(self.gene_names),
+            "gene": list(self.gene_names.values()),
+        })
+        table = self.shown.rank_genes_groups(column, method="wilcoxon", layer=self.layer).collect()
+        table = table.join(names, on="gene_id", how="left", maintain_order="left")
+        table.select("group", "gene", pl.exclude("group", "gene")).write_csv(path)
+        return {"path": path}
+
+    def save_script(self, spec: dict, path: str) -> dict:
+        Path(path).write_text(self.script(spec), "utf-8")
+        return {"path": path}
+
+    def script(self, spec: dict) -> str:
+        """What the window did, as Python to run without it."""
+        quoted = json.dumps
+        out = ["import cellestial as cl", "import cytoplex as cp", "import ggrust",
+               "import polars as pl"]
+        out += ["from cytoplex import cell_col, gene_col, qc", ""]
+        source = quoted(str(self.path))
+        if self.format == "10x":
+            store = quoted(self.path.stem + ".cpx")
+            out.append(f'cp.convert({source}, {store}, on_duplicate_ids="suffix")')
+            out.append(f"atlas = cp.scan({store})")
+        else:
+            if self.source != self.path:
+                copy = quoted(self.path.stem + "-rewritten.h5ad")
+                out += [
+                    "# Written by an older anndata, so it is saved again first.",
+                    "import anndata",
+                    f"data = anndata.read_h5ad({source})",
+                    "data.X = data.X.tocsr()",
+                    f"data.write_h5ad({copy})",
+                ]
+                source = copy
+            options = "".join(f", {k}={quoted(v)}" for k, v in self.scan_arguments.items())
+            out.append(f"atlas = cp.scan({source}{options})")
+        if self.params is not None:
+            p = self.params
+            plan = []
+            layer = self.layer
+            if self.counts is not None:
+                symbol = "symbol" if "symbol" in self.raw.genes.names() else "gene_id"
+                name = f'gene_col("{symbol}").str'
+                out.append(
+                    f'mito = {name}.starts_with("MT-") | {name}.starts_with("mt-") '
+                    f'| {name}.starts_with("Mt-")'
+                )
+                plan += [
+                    f".with_default_layer({quoted(self.counts)})",
+                    ".with_cells(",
+                    "    n_genes_by_counts=qc.genes_detected(),",
+                    "    total_counts=qc.total_counts(),",
+                    "    pct_counts_mt=qc.percent_counts_in(mito),",
+                    ")",
+                ]
+                if p["min_genes"] is not None:
+                    plan.append(f'.filter(cell_col("n_genes_by_counts") >= {int(p["min_genes"])})')
+                if p["max_genes"] is not None:
+                    plan.append(f'.filter(cell_col("n_genes_by_counts") <= {int(p["max_genes"])})')
+                if p["max_mito"] is not None:
+                    plan.append(f'.filter(cell_col("pct_counts_mt") <= {float(p["max_mito"])})')
+                if p["min_cells"]:
+                    plan.append(f".filter(qc.cells_detected() >= {int(p['min_cells'])})")
+                plan += [
+                    f'.normalize_total(1e4, layer={quoted(self.counts)}, into="normalized")',
+                    '.log1p(layer="normalized", into="log1p")',
+                ]
+                layer = "log1p"
+            width = next(
+                e["width"] for e in self.schema["embeddings"] if e["name"] == "X_pca"
+            )
+            plan += [
+                f".hvg(layer={quoted(layer)}, n_top_genes={int(p['n_top_genes'])})",
+                f'.pca(layer={quoted(layer)}, into="X_pca", n_components={width}, seed=0)',
+                f'.neighbors("X_pca", n_neighbors={int(p["n_neighbors"])})',
+                f'.umap(into="X_umap", min_dist={float(p["min_dist"])}, seed=0)',
+                f'.leiden(into="leiden", resolution={float(p["resolution"])}, seed=0)',
+            ]
+            store = quoted(self.path.stem + "-analysis.cpx")
+            out += ["", "plan = (", "    atlas", *("    " + line for line in plan), ")"]
+            out += [f"plan.sink_zarr({store}, overwrite=True)", f"atlas = cp.scan({store})"]
+        if self.layer:
+            out.append(f"atlas = atlas.with_default_layer({quoted(self.layer)})")
+        for column, names in self.names.items():
+            names = {k: v for k, v in names.items() if v and v != k}
+            if names:
+                out += [
+                    "names = pl.DataFrame({",
+                    '    "cell_id": atlas.cell_ids(),',
+                    f'    "{NAMES}": atlas.pull({quoted(column)}).cast(pl.String).replace({names!r}),',
+                    "})",
+                    'atlas = atlas.join_cells(names, on="cell_id")',
+                ]
+        if self.format == "H5AD" and self.params is None:
+            for e in self.schema["embeddings"]:
+                if e["axis"] == "cells":
+                    out.append(f"# The stored embedding {e['name']} is attached with with_embedding().")
+        out += ["", *self.script_plot(spec), 'cl.save(plot, "plot.png")', ""]
+        return "\n".join(out)
+
+    def _groups_things(self, name: str | None) -> bool:
+        return any(c["name"] == name and c["kind"] == "groups" for c in self.columns())
+
+    def script_plot(self, spec: dict) -> list[str]:
+        quoted = json.dumps
+        view, by, group = spec["view"], spec.get("by"), spec.get("group")
+        genes = [g for g in spec.get("genes") or [] if g in self.gene_set]
+        if view == "embedding":
+            name = spec["embedding"]
+            short = {"X_umap": "umap", "X_pca": "pca", "X_tsne": "tsne"}.get(name)
+            options = ", legend_ondata=True" if spec.get("labels") else ""
+            options += ', axis_type="arrow"' if spec.get("arrows") else ""
+            if short:
+                out = [f"plot = cl.{short}(atlas, {by!r}{options})"]
+            else:
+                out = [f"plot = cl.dimensional(atlas, {by!r}, dimensions={quoted(name)}, "
+                       f"embedding_key={quoted(name)}{options})"]
+            chosen = spec.get("palette")
+            if chosen in PALETTES and self._groups_things(by):
+                colors = [g["color"] for g in self.groups(by, chosen)]
+                out.append(f"plot += ggrust.scale_color_manual({colors!r})")
+            elif chosen in ("viridis", "magma", "mako"):
+                out.append(f"plot += ggrust.scale_color_viridis(option={chosen!r})")
+            return out
+        if view == "elbow":
+            return ["plot = cl.elbow(atlas)"]
+        if view == "quality":
+            return ["# The cells after filtering; the window shows them before it.",
+                    f"plot = cl.violins(atlas, {list(METRICS)!r})"]
+        if view == "violin":
+            keys = genes or [by]
+            if len(keys) == 1:
+                return [f"plot = cl.violin(atlas, {keys[0]!r}, group_by={group!r}, "
+                        f"fill={group!r})"]
+            return [f"plot = cl.violins(atlas, {keys[:12]!r}, group_by={group!r}, fill={group!r})"]
+        if view == "volcano":
+            chosen = spec.get("chosen") or self.groups(group)[0]["name"]
+            return [f"plot = cl.volcano(atlas, {chosen!r}, group_by={group!r})"]
+        if view == "markers":
+            return [f"plot = cl.markers(atlas, group_by={group!r}, n_genes=10)"]
+        draw = {"dotplot": "dotplot", "heatmap": "heatmap", "matrix": "matrixplot",
+                "stacked": "stacked_violin"}[view]
+        if genes:
+            return [f"plot = cl.{draw}(atlas, {genes!r}, {group!r})"]
+        return [f"plot = cl.{draw}(atlas, markers=True, group_by={group!r}, n_genes=3)"]
+
+
+def finite(value) -> float | None:
+    """A number JSON can carry, or nothing."""
+    return float(value) if value is not None and math.isfinite(value) else None
+
+
+# --------------------------------------------------------------------------------------
+# Looks
+# --------------------------------------------------------------------------------------
+
+
+# Colours for groups besides Cellestial's own: those of Nature's journals, and D3's.
+PALETTES = {
+    "npg": ["#e64b35", "#4dbbd5", "#00a087", "#3c5488", "#f39b7f",
+            "#8491b4", "#91d1c2", "#dc0000", "#7e6148", "#b09c85"],
+    "d3": ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
+           "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf"],
+}
+
+
+PAGE, INK, SOFT, FAINT = "#1c1c1b", "#d9d6ce", "#8f8b83", "#33322f"
+# The near-blacks Cellestial draws outlines and labels in, unseen on a dark page.
+DARK_INKS = {"#1f1f1f", "#3f3f3f", "black", "#000000"}
+
+
+def darken(plot):
+    """The same plot on the dark page: paper and ink turned over, data left alone."""
+    from ggrust import element_line, element_rect, element_text, theme
+    from ggrust.plot.subplots import SupPlotsSpec
+
+    if isinstance(plot, SupPlotsSpec):
+        for index, figure in enumerate(plot.figures):
+            if figure is not None:
+                plot[index] = darken(figure)
+        paper = element_rect(fill=PAGE, color=PAGE)
+        return plot + theme(plot_background=paper, text=element_text(color=INK))
+
+    plot = plot + theme(
+        plot_background=element_rect(fill=PAGE, color=PAGE),
+        panel_background=element_rect(fill=PAGE, color=PAGE),
+        legend_background=element_rect(fill=PAGE, color=PAGE),
+    )
+    set_already = plot.as_dict().get("theme", {})
+    # An element the plot styles is given the colour and keeps the rest; one it leaves
+    # out keeps its place; one it blanks stays blank.
+    extra = {}
+    for key, make, color in (
+        ("text", element_text, INK),
+        ("axis_title", element_text, INK),
+        ("axis_text", element_text, INK),
+        ("axis_text_x", element_text, INK),
+        ("axis_text_y", element_text, INK),
+        ("legend_text", element_text, INK),
+        ("legend_title", element_text, INK),
+        ("strip_text", element_text, INK),
+        ("title", element_text, INK),
+        ("axis_line", element_line, SOFT),
+        ("axis_ticks", element_line, SOFT),
+        ("panel_grid", element_line, FAINT),
+        ("panel_border", element_rect, SOFT),
+        # The brackets over groups of genes.
+        ("legendry_bracket", element_line, SOFT),
+    ):
+        styled = set_already.get(key)
+        if styled is None:
+            # The classic theme has no grid, and must not be given one.
+            if key in ("panel_border", "axis_text_x", "axis_text_y", "legendry_bracket") or (
+                key == "panel_grid" and set_already.get("name") == "classic"
+            ):
+                continue
+            extra[key] = make(color=color)
+        elif isinstance(styled, dict) and not styled.get("blank"):
+            kept = {k: v for k, v in styled.items() if k not in ("blank", "color", "name")}
+            extra[key] = make(color=color, **kept)
+    plot = plot + theme(**extra)
+    for layer in plot.layers:
+        properties = layer.props()
+        written = str(properties.get("geom", "")).startswith("text")
+        if properties.get("color") in DARK_INKS:
+            properties["color"] = INK if written else SOFT
+    return plot
+
+
+# --------------------------------------------------------------------------------------
+# Requests
+# --------------------------------------------------------------------------------------
+
+
+class Worker(threading.Thread):
+    """Everything asked of one dataset, in order."""
+
+    def __init__(self) -> None:
+        super().__init__(daemon=True)
+        self.requests: queue.Queue = queue.Queue()
+        self.dataset: Dataset | None = None
+        self.cancelled: set[int] = set()
+        self.start()
+
+    def run(self) -> None:
+        while (request := self.requests.get()) is not None:
+            answer(request, self)
+
+
+def answer(request: dict, worker: Worker) -> None:
+    number = request["id"]
+
+    def report(text: str, fraction: float | None = None) -> None:
+        if number in worker.cancelled:
+            raise Cancelled
+        message = {"id": number, "text": text}
+        if fraction is not None:
+            message["progress"] = min(max(fraction, 0.0), 1.0)
+        send(message)
+
+    try:
+        if number in worker.cancelled:
+            raise Cancelled
+        send({"id": number, "ok": perform(request, worker, report)})
+    except Cancelled:
+        send({"id": number, "error": "Stopped", "stopped": True})
+    except Problem as problem:
+        send({"id": number, "error": str(problem)})
+    except Exception as error:  # noqa: BLE001 (one bad request must not end the engine)
+        traceback.print_exc()
+        send({"id": number, "error": explain(error)})
+    finally:
+        worker.cancelled.discard(number)
+
+
+def perform(request: dict, worker: Worker, report) -> dict:
+    op = request["op"]
+    if op == "open":
+        worker.dataset = None
+        worker.dataset = Dataset(request["path"], report)
+        return worker.dataset.info()
+    data = worker.dataset
+    if data is None:
+        raise Problem("Nothing is open.")
+    if op == "plot":
+        return data.plot(request["spec"])
+    if op == "groups":
+        return {"groups": data.groups(request["column"], request.get("palette"))}
+    if op == "markers":
+        return {"markers": data.markers(request["column"])}
+    if op == "suggest":
+        return data.suggest()
+    if op == "passing":
+        return {"cells": data.passing(request["params"])}
+    if op == "analyse":
+        return data.analyse(request["params"], report)
+    if op == "cluster":
+        return data.cluster(request["resolution"], report)
+    if op == "name":
+        return data.name_groups(request["column"], request["names"])
+    if op == "forget":
+        return data.forget()
+    if op == "save_plot":
+        return data.save_plot(request["spec"])
+    if op == "save_data":
+        return data.save_data(request["path"], report)
+    if op == "save_markers":
+        return data.save_markers(request["column"], request["path"])
+    if op == "save_script":
+        return data.save_script(request["spec"], request["path"])
+    raise Problem(f"The engine does not know {op!r}.")
+
+
+def main() -> None:
+    import cellestial
+    import cytoplex
+
+    CACHE.mkdir(parents=True, exist_ok=True)
+    tidy()
+    send({
+        "id": 0,
+        "ok": {"cytoplex": cytoplex.__version__, "cellestial": cellestial.__version__},
+    })
+    workers: dict[str, Worker] = {}
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        request = json.loads(line)
+        name = request.get("data", "")
+        if request["op"] == "close":
+            if worker := workers.pop(name, None):
+                worker.requests.put(None)
+            continue
+        worker = workers.get(name)
+        if request["op"] == "cancel":
+            if worker:
+                worker.cancelled.add(request["target"])
+            continue
+        if worker is None:
+            worker = workers[name] = Worker()
+        worker.requests.put(request)
+
+
+if __name__ == "__main__":
+    main()

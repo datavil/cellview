@@ -1,0 +1,1281 @@
+//! The window: a row of tabs across the top, and the tab in front beneath.
+//!
+//! Each tab has a dataset of its own, so two can be open side by side and an analysis
+//! can run in one while another is looked at.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::{
+    actions, div, prelude::*, px, relative, Animation, AnimationExt, App, Context, Entity,
+    ExternalPaths, FocusHandle, Focusable, Menu, MenuItem, MouseButton, OsAction, SharedString,
+    SystemMenuType, Window,
+};
+use serde_json::{json, Value};
+
+use crate::data::View;
+use crate::settings::{self, Settings};
+use crate::theme;
+use crate::ui::parts::{swallow, Tip};
+use crate::ui::viewer::Viewer;
+
+actions!(
+    cellview,
+    [
+        OpenFile,
+        NewTab,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        Tab1,
+        Tab2,
+        Tab3,
+        Tab4,
+        Tab5,
+        Tab6,
+        Tab7,
+        Tab8,
+        Tab9,
+        Quit,
+        HideApp,
+        HideOthers,
+        ShowAll,
+        SavePlot,
+        SaveData,
+        Analyse,
+        Find,
+        ResetView,
+        ZoomIn,
+        ZoomOut,
+        ToggleDark,
+        ToggleLayout,
+        ToggleFullScreen,
+        Minimize,
+        Zoom,
+        ShowEmbedding,
+        ShowViolin,
+        ShowDots,
+        ShowHeatmap,
+        ShowMatrix,
+        ShowStacked,
+        ShowVolcano,
+        ShowMarkers,
+        ShowQuality,
+    ]
+);
+
+/// The tab bar, which is also the title bar.
+pub const TAB_BAR: f32 = 40.;
+/// Room at its left for a Mac's window buttons.
+const LIGHTS: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
+
+pub fn bind_keys(cx: &mut App) {
+    use gpui::KeyBinding;
+    cx.bind_keys([
+        KeyBinding::new("secondary-o", OpenFile, None),
+        KeyBinding::new("secondary-t", NewTab, None),
+        KeyBinding::new("secondary-w", CloseTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("secondary-}", NextTab, None),
+        KeyBinding::new("secondary-{", PreviousTab, None),
+        KeyBinding::new("secondary-1", Tab1, None),
+        KeyBinding::new("secondary-2", Tab2, None),
+        KeyBinding::new("secondary-3", Tab3, None),
+        KeyBinding::new("secondary-4", Tab4, None),
+        KeyBinding::new("secondary-5", Tab5, None),
+        KeyBinding::new("secondary-6", Tab6, None),
+        KeyBinding::new("secondary-7", Tab7, None),
+        KeyBinding::new("secondary-8", Tab8, None),
+        KeyBinding::new("secondary-9", Tab9, None),
+        KeyBinding::new("secondary-q", Quit, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("alt-f4", Quit, None),
+        KeyBinding::new("secondary-s", SavePlot, None),
+        KeyBinding::new("secondary-shift-s", SaveData, None),
+        KeyBinding::new("secondary-r", Analyse, None),
+        KeyBinding::new("secondary-f", Find, None),
+        KeyBinding::new("secondary-0", ResetView, None),
+        KeyBinding::new("secondary-=", ZoomIn, None),
+        KeyBinding::new("secondary--", ZoomOut, None),
+        KeyBinding::new("secondary-shift-d", ToggleDark, None),
+        KeyBinding::new("secondary-shift-l", ToggleLayout, None),
+        // The plain digits are the tabs, so the views take Alt with them.
+        KeyBinding::new("alt-secondary-1", ShowEmbedding, None),
+        KeyBinding::new("alt-secondary-2", ShowViolin, None),
+        KeyBinding::new("alt-secondary-3", ShowDots, None),
+        KeyBinding::new("alt-secondary-4", ShowHeatmap, None),
+        KeyBinding::new("alt-secondary-5", ShowMatrix, None),
+        KeyBinding::new("alt-secondary-6", ShowStacked, None),
+        KeyBinding::new("alt-secondary-7", ShowVolcano, None),
+        KeyBinding::new("alt-secondary-8", ShowMarkers, None),
+        KeyBinding::new("alt-secondary-9", ShowQuality, None),
+    ]);
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-h", HideApp, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+    ]);
+    cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+    cx.on_action(|_: &HideApp, cx: &mut App| cx.hide());
+    cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
+}
+
+/// The menu bar. Built again when the theme changes, so its item names the way it would
+/// go.
+pub fn menus() -> Vec<Menu> {
+    use crate::ui::input;
+    vec![
+        Menu {
+            name: "cellview".into(),
+            items: vec![
+                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("Hide cellview", HideApp),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
+                MenuItem::separator(),
+                MenuItem::action("Quit cellview", Quit),
+            ],
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("New Tab", NewTab),
+                MenuItem::action("Open…", OpenFile),
+                MenuItem::separator(),
+                MenuItem::action("Save Plot…", SavePlot),
+                MenuItem::action("Save Data…", SaveData),
+                MenuItem::separator(),
+                MenuItem::action("Close Tab", CloseTab),
+            ],
+        },
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+                MenuItem::separator(),
+                MenuItem::action("Find a Gene", Find),
+            ],
+        },
+        Menu {
+            name: "Cells".into(),
+            items: vec![
+                MenuItem::action("Run the Analysis", Analyse),
+                MenuItem::separator(),
+                MenuItem::action("Embedding", ShowEmbedding),
+                MenuItem::action("Violin Plot", ShowViolin),
+                MenuItem::action("Dot Plot", ShowDots),
+                MenuItem::action("Heatmap", ShowHeatmap),
+                MenuItem::action("Matrix Plot", ShowMatrix),
+                MenuItem::action("Stacked Violins", ShowStacked),
+                MenuItem::action("Volcano Plot", ShowVolcano),
+                MenuItem::action("Marker Genes", ShowMarkers),
+                MenuItem::action("Quality Control", ShowQuality),
+            ],
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Zoom In", ZoomIn),
+                MenuItem::action("Zoom Out", ZoomOut),
+                MenuItem::action("Reset the View", ResetView),
+                MenuItem::separator(),
+                MenuItem::action(
+                    if theme::dark() {
+                        "Light Mode"
+                    } else {
+                        "Dark Mode"
+                    },
+                    ToggleDark,
+                ),
+                MenuItem::action(
+                    if theme::vertical() {
+                        "Panel Beside the View"
+                    } else {
+                        "Panel Under the View"
+                    },
+                    ToggleLayout,
+                ),
+                MenuItem::separator(),
+                MenuItem::action("Enter Full Screen", ToggleFullScreen),
+            ],
+        },
+        Menu {
+            name: "Window".into(),
+            items: vec![
+                MenuItem::action("Minimize", Minimize),
+                MenuItem::action("Zoom", Zoom),
+                MenuItem::separator(),
+                MenuItem::action("Next Tab", NextTab),
+                MenuItem::action("Previous Tab", PreviousTab),
+            ],
+        },
+    ]
+}
+
+pub struct Workspace {
+    tabs: Vec<Entity<Viewer>>,
+    active: usize,
+    focus: FocusHandle,
+    /// The tabs as last written to `session.json`, so it is written only when they
+    /// change.
+    saved: Value,
+}
+
+/// A tab being dragged along the bar, by where it was.
+#[derive(Clone, Copy)]
+struct DraggedTab(usize);
+
+/// What follows the pointer while a tab is dragged: its name on a card.
+struct TabGhost(SharedString);
+
+impl Render for TabGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(7.))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_md()
+            .text_size(px(11.5))
+            .text_color(theme::ink())
+            .child(self.0.clone())
+    }
+}
+
+impl Workspace {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Workspace {
+            tabs: Vec::new(),
+            active: 0,
+            focus: cx.focus_handle(),
+            saved: Value::Null,
+        };
+        let settings = Settings::load();
+        theme::set_dark(settings.dark);
+        theme::set_vertical(settings.vertical);
+        theme::set_side_width(settings.side_width);
+        theme::set_band_height(settings.band_height);
+        cx.set_global(settings);
+        cx.set_menus(menus());
+        this.add(window, cx);
+        this
+    }
+
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        theme::set_dark(!theme::dark());
+        self.redrawn(cx);
+    }
+
+    /// Move the panel under the view, or back beside it.
+    fn toggle_layout(&mut self, cx: &mut Context<Self>) {
+        theme::set_vertical(!theme::vertical());
+        self.redrawn(cx);
+    }
+
+    fn redrawn(&mut self, cx: &mut Context<Self>) {
+        settings::change(cx, |_| {});
+        cx.set_menus(menus());
+        for tab in &self.tabs {
+            tab.update(cx, |tab, cx| {
+                tab.reset_zoom();
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    /// The panel beside the view or under it, drawn as a little window with
+    /// the panel's side of it filled in.
+    fn layout_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let vertical = theme::vertical();
+        div()
+            .id("layout")
+            .debug_selector(|| "layout".into())
+            .group("layout")
+            .flex_none()
+            .mb(px(6.))
+            .px(px(7.))
+            .py(px(6.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::border()))
+            .on_mouse_down(MouseButton::Left, swallow)
+            .tooltip(move |_, cx| {
+                let side = if vertical { "beside" } else { "under" };
+                let keys = theme::keys("⇧⌘L");
+                cx.new(|_| Tip(format!("Panel {side} the view  {keys}").into()))
+                    .into()
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_layout(cx)))
+            .child(
+                div()
+                    .w(px(14.))
+                    .h(px(11.))
+                    .flex()
+                    .when(vertical, |d| d.flex_col_reverse())
+                    .rounded(px(2.))
+                    .border_1()
+                    .border_color(theme::faint())
+                    .group_hover("layout", |s| s.border_color(theme::ink()))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(vertical, |d| d.w_full().h(px(4.)))
+                            .when(!vertical, |d| d.h_full().w(px(5.)))
+                            .bg(theme::faint())
+                            .group_hover("layout", |s| s.bg(theme::ink())),
+                    ),
+            )
+    }
+
+    fn theme_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = theme::dark();
+        div()
+            .id("theme")
+            .debug_selector(|| "theme".into())
+            .flex_none()
+            .mb(px(6.))
+            .px(px(7.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .text_size(px(11.))
+            .text_color(theme::faint())
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::border()).text_color(theme::ink()))
+            .on_mouse_down(MouseButton::Left, swallow)
+            .tooltip(move |_, cx| {
+                cx.new(|_| Tip(if dark { "Light mode" } else { "Dark mode" }.into()))
+                    .into()
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
+            .child(if dark { "☀" } else { "☾" })
+    }
+
+    /// Open a new tab beside the one in front, and bring it forward.
+    pub fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Viewer> {
+        let tab = cx.new(|cx| Viewer::new(window, cx));
+        // The tab's name and activity show in the bar, which is drawn here, and what it
+        // has open goes into the session.
+        cx.observe(&tab, |this, _, cx| {
+            this.save(cx);
+            cx.notify();
+        })
+        .detach();
+        let at = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
+        self.tabs.insert(at, tab.clone());
+        self.active = at;
+        tab.update(cx, |tab, cx| tab.focus_input(window, cx));
+        cx.notify();
+        tab
+    }
+
+    /// Move a tab to another place in the bar, keeping the one in front.
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let front = self.tabs[self.active].clone();
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tabs.iter().position(|t| *t == front).unwrap_or(0);
+        self.save(cx);
+        cx.notify();
+    }
+
+    /// Write the tabs out if they have changed, to be reopened next launch.
+    fn save(&mut self, cx: &App) {
+        let tabs: Vec<Value> = self.tabs.iter().map(|t| t.read(cx).session()).collect();
+        let now = json!({ "tabs": tabs, "active": self.active });
+        if now != self.saved {
+            settings::write("session.json", &now);
+            self.saved = now;
+        }
+    }
+
+    /// Reopen the tabs of the last session. A tab whose file has gone opens empty.
+    pub fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = settings::read::<Value>("session.json") else {
+            return;
+        };
+        let open: Vec<Value> = session["tabs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["open"].is_string())
+            .cloned()
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        self.tabs.clear();
+        self.active = 0;
+        for entry in &open {
+            let tab = self.add(window, cx);
+            tab.update(cx, |tab, cx| tab.restore(entry, cx));
+        }
+        let active = session["active"].as_u64().unwrap_or(0) as usize;
+        self.activate(active.min(self.tabs.len() - 1), window, cx);
+    }
+
+    /// The tab in front.
+    pub fn active(&self) -> Entity<Viewer> {
+        self.tabs[self.active].clone()
+    }
+
+    pub fn activate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(i).cloned() else {
+            return;
+        };
+        self.active = i;
+        self.save(cx);
+        // An empty tab is there to be typed into; a full one, to be looked at.
+        tab.update(cx, |tab, cx| {
+            if tab.is_blank() {
+                tab.focus_input(window, cx);
+            } else {
+                window.focus(&tab.focus_handle(cx));
+            }
+        });
+        cx.notify();
+    }
+
+    /// Close a tab. The last one is not closed but emptied, so the window always has a
+    /// tab to type into.
+    fn close(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            self.active = 0;
+            self.add(window, cx);
+            self.save(cx);
+            return;
+        }
+        if self.active > i || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.activate(self.active, window, cx);
+    }
+
+    /// Open files: the first in the tab in front if it is empty, each other in a tab of
+    /// its own.
+    pub fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths {
+            let tab = if self.active().read(cx).is_blank() {
+                self.active()
+            } else {
+                self.add(window, cx)
+            };
+            tab.update(cx, |tab, cx| tab.open_path(path, cx));
+        }
+    }
+
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.tabs.len() as isize;
+        let next = (self.active as isize + by).rem_euclid(n) as usize;
+        self.activate(next, window, cx);
+    }
+
+    /// ⌘1 to ⌘8 go to that tab; ⌘9 to the last, as in a browser.
+    fn go_to(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let i = if n == 9 { self.tabs.len() - 1 } else { n - 1 };
+        self.activate(i, window, cx);
+    }
+
+    fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        self.active().update(cx, |tab, cx| tab.show(view, cx));
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// View
+// ---------------------------------------------------------------------------
+
+impl Workspace {
+    fn tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.tabs.len();
+        div()
+            .id("tab-bar")
+            .flex()
+            .flex_none()
+            .items_end()
+            .gap(px(2.))
+            .h(px(TAB_BAR))
+            .pl(px(LIGHTS))
+            .pr(px(12.))
+            .relative()
+            .bg(theme::sunken())
+            // The bar is the title bar: dragging it moves the window.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            // The hairline is drawn first, under the tabs, so the tab in front covers it
+            // and runs into the toolbar beneath.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(theme::border()),
+            )
+            .children(
+                self.tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tab)| self.tab(i, tab, count, cx).into_any_element()),
+            )
+            .child(self.add_button(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .debug_selector(|| "window-drag".into())
+                    .window_control_area(gpui::WindowControlArea::Drag)
+                    .when(cfg!(windows), |d| d.occlude()),
+            )
+            .child(self.layout_button(cx))
+            .child(self.theme_button(cx))
+            .child(
+                div()
+                    .flex_none()
+                    .mb(px(6.))
+                    .px(px(7.))
+                    .py(px(3.))
+                    .text_size(px(10.5))
+                    .text_color(theme::faint())
+                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+            )
+            .when(cfg!(not(target_os = "macos")), |d| {
+                d.children(window_buttons(window))
+            })
+    }
+
+    fn tab(
+        &self,
+        i: usize,
+        tab: &Entity<Viewer>,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let viewer = tab.read(cx);
+        let title = viewer.title();
+        let activity = viewer.activity();
+        let front = i == self.active;
+        let group: SharedString = format!("tab-{i}").into();
+
+        div()
+            .id(("tab", i))
+            .debug_selector(move || format!("tab-{i}"))
+            .group(group.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .flex_1()
+            .min_w(px(72.))
+            .max_w(px(220.))
+            .h(px(31.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .rounded_t(px(8.))
+            .cursor_pointer()
+            .when(front, |d| {
+                d.bg(theme::surface())
+                    .border_1()
+                    .border_b_0()
+                    .border_color(theme::border())
+            })
+            .when(!front, |d| d.hover(|s| s.bg(theme::paper())))
+            // Dragged along the bar to reorder; dropped on another tab, it
+            // takes that tab's place.
+            .on_drag(DraggedTab(i), {
+                let title = title.clone();
+                move |_, _, _, cx| cx.new(|_| TabGhost(title.clone()))
+            })
+            .drag_over::<DraggedTab>(|style, _, _, _| style.bg(theme::border()))
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                this.move_tab(dragged.0, i, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.activate(i, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close(i, window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(if front { theme::ink() } else { theme::muted() })
+                    .child(title.clone()),
+            )
+            .when_some(activity, |d, fraction| d.child(spinner(i, fraction)))
+            .child(
+                div()
+                    .id(("close-tab", i))
+                    .debug_selector(move || format!("close-tab-{i}"))
+                    .flex_none()
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .text_size(px(13.))
+                    .when(front, |d| d.text_color(theme::faint()))
+                    .when(!front, |d| {
+                        d.text_color(gpui::transparent_black())
+                            .group_hover(group, |s| s.text_color(theme::faint()))
+                    })
+                    .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                    .when(count > 1 || !tab.read(cx).is_blank(), |d| d.child("×"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| this.close(i, window, cx))),
+            )
+    }
+
+    fn add_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("new-tab")
+            .debug_selector(|| "new-tab".into())
+            .flex_none()
+            .mb(px(4.))
+            .ml(px(4.))
+            .size(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .text_size(px(16.))
+            .text_color(theme::muted())
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::border()).text_color(theme::ink()))
+            .tooltip(|_, cx| {
+                cx.new(|_| Tip(format!("New tab  {}", theme::keys("⌘T")).into()))
+                    .into()
+            })
+            .on_mouse_down(MouseButton::Left, swallow)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.add(window, cx);
+            }))
+            .child("+")
+    }
+}
+
+/// Minimise, maximise and close, where the system does not draw them: always
+/// on Windows, whose title bar the tab bar replaces, and on Linux when the
+/// compositor leaves the frame to the app.
+fn window_buttons(window: &Window) -> Option<impl IntoElement> {
+    let drawn_here = cfg!(windows)
+        || (cfg!(target_os = "linux")
+            && matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            ));
+    if !drawn_here {
+        return None;
+    }
+    use gpui::WindowControlArea as Area;
+    let button = |id: &'static str, glyph: &'static str, area: Area| {
+        div()
+            .id(id)
+            .w(px(40.))
+            .h(px(TAB_BAR))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.))
+            .text_color(theme::muted())
+            .window_control_area(area)
+            .when(area == Area::Close, |d| {
+                d.hover(|s| s.bg(theme::danger()).text_color(theme::on_ink()))
+            })
+            .when(area != Area::Close, |d| {
+                d.hover(|s| s.bg(theme::border()).text_color(theme::ink()))
+            })
+            .debug_selector(move || id.into())
+            // Windows acts on these areas itself, but only on a press nothing
+            // here has taken, and the workspace behind takes one for focus.
+            .when(cfg!(windows), |d| d.occlude())
+            // Linux needs telling.
+            .when(cfg!(target_os = "linux"), |d| {
+                d.on_mouse_down(MouseButton::Left, swallow)
+                    .on_click(move |_, window, _| match area {
+                        Area::Min => window.minimize_window(),
+                        Area::Max => window.zoom_window(),
+                        _ => window.remove_window(),
+                    })
+            })
+            .child(glyph)
+    };
+    let maximized = window.is_maximized();
+    Some(
+        div()
+            .flex()
+            .flex_none()
+            .ml(px(6.))
+            .mr(px(-12.))
+            .child(button("window-min", "─", Area::Min))
+            .child(button(
+                "window-max",
+                if maximized { "❐" } else { "□" },
+                Area::Max,
+            ))
+            .child(button("window-close", "✕", Area::Close)),
+    )
+}
+
+/// Which edge of the window a press at `p` is on, for a window that draws
+/// its own frame.
+fn resize_edge(
+    p: gpui::Point<gpui::Pixels>,
+    size: gpui::Size<gpui::Pixels>,
+) -> Option<gpui::ResizeEdge> {
+    use gpui::ResizeEdge as E;
+    const GRIP: f32 = 6.0;
+    let (x, y) = (f32::from(p.x), f32::from(p.y));
+    let (w, h) = (f32::from(size.width), f32::from(size.height));
+    let (left, right, top, bottom) = (x < GRIP, x > w - GRIP, y < GRIP, y > h - GRIP);
+    Some(match (left, right, top, bottom) {
+        (true, _, true, _) => E::TopLeft,
+        (_, true, true, _) => E::TopRight,
+        (true, _, _, true) => E::BottomLeft,
+        (_, true, _, true) => E::BottomRight,
+        (true, ..) => E::Left,
+        (_, true, ..) => E::Right,
+        (_, _, true, _) => E::Top,
+        (.., true) => E::Bottom,
+        _ => return None,
+    })
+}
+
+/// A job's progress on its tab: a bar filling where the job knows how far it
+/// is, and a dot that breathes where it does not.
+fn spinner(i: usize, fraction: Option<f32>) -> gpui::AnyElement {
+    match fraction {
+        Some(f) => div()
+            .flex_none()
+            .w(px(22.))
+            .h(px(3.))
+            .rounded_full()
+            .bg(theme::border())
+            .overflow_hidden()
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(f.clamp(0.05, 1.0)))
+                    .bg(theme::ink()),
+            )
+            .into_any_element(),
+        None => div()
+            .id(("tab-busy", i))
+            .flex_none()
+            .size(px(6.))
+            .rounded_full()
+            .bg(theme::ink())
+            .with_animation(
+                ("breathe", i),
+                Animation::new(Duration::from_millis(1100)).repeat(),
+                |el, t| el.opacity(0.25 + 0.75 * (t * std::f32::consts::PI).sin()),
+            )
+            .into_any_element(),
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let client_side = matches!(
+            window.window_decorations(),
+            gpui::Decorations::Client { .. }
+        );
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .font_family(theme::SANS)
+            .bg(theme::paper())
+            .text_color(theme::text())
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
+                this.active()
+                    .update(cx, |tab, cx| tab.prompt_open(false, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
+                this.add(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &CloseTab, window, cx| this.close(this.active, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.step(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &Tab1, window, cx| this.go_to(1, window, cx)))
+            .on_action(cx.listener(|this, _: &Tab2, window, cx| this.go_to(2, window, cx)))
+            .on_action(cx.listener(|this, _: &Tab3, window, cx| this.go_to(3, window, cx)))
+            .on_action(cx.listener(|this, _: &Tab4, window, cx| this.go_to(4, window, cx)))
+            .on_action(cx.listener(|this, _: &Tab5, window, cx| this.go_to(5, window, cx)))
+            .on_action(cx.listener(|this, _: &Tab6, window, cx| this.go_to(6, window, cx)))
+            .on_action(cx.listener(|this, _: &Tab7, window, cx| this.go_to(7, window, cx)))
+            .on_action(cx.listener(|this, _: &Tab8, window, cx| this.go_to(8, window, cx)))
+            .on_action(cx.listener(|this, _: &Tab9, window, cx| this.go_to(9, window, cx)))
+            .on_action(cx.listener(|this, _: &SavePlot, _, cx| {
+                this.active()
+                    .update(cx, |tab, cx| tab.save_plot("plot.png", cx))
+            }))
+            .on_action(cx.listener(|this, _: &SaveData, _, cx| {
+                this.active()
+                    .update(cx, |tab, cx| tab.save_data("cellview.h5ad", cx))
+            }))
+            .on_action(cx.listener(|this, _: &Analyse, _, cx| {
+                this.active().update(cx, |tab, cx| tab.analyse(cx))
+            }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| {
+                this.active()
+                    .update(cx, |tab, cx| tab.focus_input(window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ResetView, _, cx| {
+                this.active().update(cx, |tab, cx| {
+                    tab.reset_zoom();
+                    cx.notify();
+                })
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                this.active().update(cx, |tab, cx| tab.magnify(1.25, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                this.active().update(cx, |tab, cx| tab.magnify(0.8, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDark, _, cx| this.toggle_theme(cx)))
+            .on_action(cx.listener(|this, _: &ToggleLayout, _, cx| this.toggle_layout(cx)))
+            .on_action(cx.listener(|this, _: &ShowEmbedding, _, cx| this.show(View::Embedding, cx)))
+            .on_action(cx.listener(|this, _: &ShowViolin, _, cx| this.show(View::Violin, cx)))
+            .on_action(cx.listener(|this, _: &ShowDots, _, cx| this.show(View::Dots, cx)))
+            .on_action(cx.listener(|this, _: &ShowHeatmap, _, cx| this.show(View::Heatmap, cx)))
+            .on_action(cx.listener(|this, _: &ShowMatrix, _, cx| this.show(View::Matrix, cx)))
+            .on_action(cx.listener(|this, _: &ShowStacked, _, cx| this.show(View::Stacked, cx)))
+            .on_action(cx.listener(|this, _: &ShowVolcano, _, cx| this.show(View::Volcano, cx)))
+            .on_action(cx.listener(|this, _: &ShowMarkers, _, cx| this.show(View::Markers, cx)))
+            .on_action(cx.listener(|this, _: &ShowQuality, _, cx| this.show(View::Quality, cx)))
+            .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &Zoom, window, _| window.zoom_window())
+            // A window that draws its own frame is resized from its edges.
+            .when(client_side, |d| {
+                d.capture_any_mouse_down(|e, window, cx| {
+                    if e.button != MouseButton::Left {
+                        return;
+                    }
+                    if let Some(edge) = resize_edge(e.position, window.viewport_size()) {
+                        cx.stop_propagation();
+                        window.start_window_resize(edge);
+                    }
+                })
+            })
+            // Files dropped anywhere on the window are opened.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.open_paths(paths.paths().to_vec(), window, cx);
+            }))
+            .child(self.tab_bar(window, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.tabs[self.active].clone()),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::viewer::Seen;
+    use gpui::{point, Modifiers, TestAppContext, VisualTestContext};
+
+    fn open(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+        // The engine answers from threads of its own.
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            crate::ui::input::bind_keys(cx);
+            bind_keys(cx);
+        });
+        let (view, cx) = cx.add_window_view(Workspace::new);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    /// Presses an element. Whether one is gone cannot be told by its bounds, which
+    /// GPUI keeps after it is.
+    #[track_caller]
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is not on screen"));
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    fn seen(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Seen {
+        view.read_with(cx, |w, cx| w.active().read(cx).seen())
+    }
+
+    /// Waits for the engine, whose answers parking does not wait for.
+    #[track_caller]
+    fn until(
+        view: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+        what: &str,
+        done: impl Fn(&Seen) -> bool,
+    ) -> Seen {
+        let start = std::time::Instant::now();
+        loop {
+            cx.run_until_parked();
+            let now = seen(view, cx);
+            if view.read_with(cx, |w, cx| w.active().read(cx).settled()) && done(&now) {
+                return now;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(120),
+                "waited in vain for {what}: {now:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn the_sample_is_analysed_and_looked_at(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let (view, cx) = open(cx);
+        assert!(cx.debug_bounds("menu-save").is_none());
+        click(cx, "sample");
+
+        // Raw counts: quality control first, and no groups to plot by.
+        let now = until(&view, cx, "the sample", |s| s.passing.is_some());
+        assert_eq!((now.cells, now.view), (Some(2700), View::Quality));
+        assert_eq!(now.error, None);
+        assert!(cx.debug_bounds("view-violin").is_none());
+
+        // The cutoffs are counted as they are changed, and drawn.
+        let before = now.picture;
+        click(cx, "use-suggested");
+        let now = until(&view, cx, "fewer cells", |s| {
+            s.passing.is_some_and(|n| n < 2700) && s.picture != before
+        });
+        let passing = now.passing;
+        click(cx, "min-genes-more");
+        assert_eq!(seen(&view, cx).params.min_genes, Some(250.));
+        click(cx, "min-genes-less");
+        // One is typed, and one is emptied.
+        click(cx, "neighbors-value");
+        cx.simulate_input("20");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(seen(&view, cx).params.n_neighbors, 20.);
+
+        click(cx, "analyse");
+        let now = until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        assert_eq!(now.view, View::Embedding);
+        assert_eq!(now.by.as_deref(), Some("leiden"));
+        assert_eq!(now.cells, passing);
+        assert_eq!(now.error, None);
+
+        // Every view is drawn, and each is another picture.
+        let mut pictures = vec![now.picture];
+        for id in [
+            "view-X_pca",
+            "view-violin",
+            "view-dotplot",
+            "view-heatmap",
+            "view-matrix",
+            "view-stacked",
+            "view-volcano",
+            "view-markers",
+            "view-quality",
+            "view-elbow",
+        ] {
+            click(cx, id);
+            let now = until(&view, cx, id, |_| true);
+            if id == "view-violin" {
+                // No gene is chosen yet, and it says so.
+                assert!(now.error.unwrap().contains("Search for a gene"));
+                assert!(cx.debug_bounds("refused").is_some());
+                continue;
+            }
+            assert_eq!(now.error, None, "{id}");
+            assert!(!pictures.contains(&now.picture), "{id}");
+            pictures.push(now.picture);
+        }
+
+        // A gene is found by a part of its name, and colours the cells.
+        click(cx, "search-field");
+        cx.simulate_input("cst3");
+        assert!(cx.debug_bounds("hit-0").is_some());
+        cx.simulate_keystrokes("enter");
+        let now = until(&view, cx, "a gene", |_| true);
+        assert_eq!(now.by.as_deref(), Some("CST3"));
+        assert_eq!(
+            (now.view, now.genes),
+            (View::Embedding, vec!["CST3".into()])
+        );
+        assert!(!now.listing);
+
+        // What is under the pointer is read out.
+        let mark = view
+            .read_with(cx, |w, cx| w.active().read(cx).some_mark())
+            .expect("a cell");
+        cx.simulate_mouse_move(mark, None, Modifiers::none());
+        let lines = seen(&view, cx).hover.expect("a card");
+        assert!(lines.iter().any(|(name, _)| name == "CST3"), "{lines:?}");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("hover").is_some());
+
+        // The wheel magnifies, and a double-click puts it back.
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: mark,
+            delta: gpui::ScrollDelta::Lines(point(0., 6.)),
+            ..Default::default()
+        });
+        assert!(seen(&view, cx).zoom > 1.2);
+        until(&view, cx, "a sharper plot", |_| true);
+        click(cx, "reset-zoom");
+        assert_eq!(seen(&view, cx).zoom, 1.);
+
+        // Markers are found, and one is pressed.
+        click(cx, "find-markers");
+        until(&view, cx, "markers", |s| s.markers);
+        click(cx, "marker-0-0");
+        let now = until(&view, cx, "a marker", |s| s.genes.len() == 2);
+        assert_eq!(now.by.as_ref(), now.genes.last());
+
+        // A cluster is named; the names are a grouping of their own.
+        let row = cx.debug_bounds("group-0").unwrap().center();
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position: row,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position: row,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+        }
+        cx.run_until_parked();
+        cx.simulate_input("T cells");
+        cx.simulate_keystrokes("enter");
+        let now = until(&view, cx, "the name", |s| {
+            s.groups.first().is_some_and(|g| g == "T cells")
+        });
+        assert_eq!(now.grouping.as_deref(), Some("annotation"));
+        assert_eq!(now.error, None);
+
+        // Dark is another picture of the same.
+        cx.simulate_keystrokes("secondary-shift-d");
+        let dark = until(&view, cx, "a dark plot", |s| s.picture != now.picture);
+        assert_eq!(dark.error, None);
+        cx.simulate_keystrokes("secondary-shift-d");
+    }
+
+    /// Picks a line of the Save menu, names the file, and waits until it is there.
+    #[track_caller]
+    fn save(
+        view: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+        item: &'static str,
+        path: &std::path::Path,
+    ) {
+        click(cx, "menu-save");
+        click(cx, item);
+        let to = path.to_path_buf();
+        cx.simulate_new_path_selection(move |_| Some(to));
+        let there = path.with_extension(path.extension().unwrap_or("png".as_ref()));
+        until(view, cx, item, |s| s.saved.as_deref() == Some(&there));
+        assert!(there.exists(), "{item}");
+    }
+
+    #[gpui::test]
+    fn everything_is_saved_and_opens_again(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("saved");
+        std::fs::create_dir_all(&folder).unwrap();
+        // A copy, so its analysis is not another test's.
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        // Tall enough for the whole panel, which is scrolled otherwise.
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update_in(cx, |w, window, cx| {
+            w.open_paths(vec![data.clone()], window, cx)
+        });
+        until(&view, cx, "the file", |s| s.passing.is_some());
+
+        // An analysis that is stopped leaves things as they were.
+        click(cx, "analyse");
+        click(cx, "stop");
+        let now = until(&view, cx, "the stop", |_| true);
+        assert_eq!((now.cells, now.error), (Some(2700), None));
+
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        // Finer clusters, without the rest of it again.
+        for _ in 0..5 {
+            click(cx, "resolution-more");
+        }
+        let before = seen(&view, cx).groups.len();
+        click(cx, "cluster");
+        let now = until(&view, cx, "finer clusters", |s| s.groups.len() > before);
+        assert_eq!(now.params.resolution, 1.5);
+
+        // Without an ending, a file gets that of its kind.
+        save(&view, cx, "save-png", &folder.join("plot"));
+        save(&view, cx, "save-svg", &folder.join("plot.svg"));
+        save(&view, cx, "save-pdf", &folder.join("plot.pdf"));
+        save(&view, cx, "save-markers", &folder.join("markers.csv"));
+        save(&view, cx, "save-script", &folder.join("again.py"));
+        save(&view, cx, "save-cpx", &folder.join("again.cpx"));
+        save(&view, cx, "save-h5ad", &folder.join("again.h5ad"));
+
+        for name in ["again.h5ad", "again.cpx"] {
+            view.update_in(cx, |w, window, cx| {
+                w.open_paths(vec![folder.join(name)], window, cx)
+            });
+            let again = until(&view, cx, name, |s| s.groups.len() > 1);
+            assert_eq!((again.cells, again.view), (now.cells, View::Embedding));
+            assert_eq!((again.groups, again.error), (now.groups.clone(), None));
+        }
+        assert_eq!(tabs(&view, cx).0, 3);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn a_file_that_cannot_be_read_says_so(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        cx.simulate_input("/nowhere/cells.h5ad");
+        cx.simulate_keystrokes("enter");
+        assert!(seen(&view, cx).error.unwrap().contains("There is no"));
+        assert!(cx.debug_bounds("error").is_some());
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        view.update_in(cx, |w, window, cx| {
+            w.open_paths(vec!["Cargo.toml".into()], window, cx)
+        });
+        let now = until(&view, cx, "a refusal", |s| s.error.is_some());
+        assert_eq!(now.cells, None);
+        // The tab is empty again, and takes another file.
+        assert!(view.read_with(cx, |w, cx| w.active().read(cx).is_blank()));
+    }
+
+    fn tabs(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> (usize, usize) {
+        view.read_with(cx, |w, _| (w.tabs.len(), w.active))
+    }
+
+    #[gpui::test]
+    fn tabs_open_switch_and_close(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        assert_eq!(tabs(&view, cx), (1, 0));
+        cx.simulate_keystrokes("secondary-t secondary-t");
+        assert_eq!(tabs(&view, cx), (3, 2));
+        click(cx, "tab-0");
+        assert_eq!(tabs(&view, cx), (3, 0));
+        cx.simulate_keystrokes("secondary-}");
+        assert_eq!(tabs(&view, cx), (3, 1));
+        cx.simulate_keystrokes("secondary-9");
+        assert_eq!(tabs(&view, cx), (3, 2));
+        click(cx, "new-tab");
+        assert_eq!(tabs(&view, cx), (4, 3));
+        for left in [3, 2, 1, 1] {
+            cx.simulate_keystrokes("secondary-w");
+            assert_eq!(tabs(&view, cx).0, left);
+        }
+    }
+
+    #[gpui::test]
+    fn the_window_turns_dark_and_the_panel_goes_under(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        click(cx, "theme");
+        assert!(theme::dark());
+        cx.simulate_keystrokes("secondary-shift-d");
+        assert!(!theme::dark());
+
+        let beside = cx.debug_bounds("stage").unwrap();
+        click(cx, "layout");
+        assert!(theme::vertical());
+        let above = cx.debug_bounds("stage").unwrap();
+        assert!(above.origin.x < beside.origin.x);
+        assert!(above.size.height < beside.size.height);
+        click(cx, "layout");
+        assert!(!theme::vertical());
+    }
+
+    #[gpui::test]
+    fn menus_open_and_close(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        click(cx, "menu-open");
+        assert!(seen(&view, cx).menu);
+        assert!(cx.debug_bounds("open-sample").is_some());
+        // Its own title closes it, and does not open it again.
+        click(cx, "menu-open");
+        assert!(!seen(&view, cx).menu);
+        click(cx, "menu-open");
+        assert!(seen(&view, cx).menu);
+        click(cx, "stage");
+        assert!(!seen(&view, cx).menu);
+        // One closed from elsewhere opens at the first press.
+        click(cx, "menu-open");
+        assert!(seen(&view, cx).menu);
+    }
+
+    /// Windows moves, sizes and closes the window itself, on the presses that are left
+    /// to it.
+    #[cfg(windows)]
+    #[gpui::test]
+    fn windows_gets_the_presses_on_its_title_bar(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        for area in ["window-drag", "window-min", "window-max", "window-close"] {
+            let there = cx.debug_bounds(area).expect(area).center();
+            cx.simulate_mouse_move(there, None, Modifiers::none());
+            cx.simulate_mouse_down(there, MouseButton::Left, Modifiers::none());
+            let taken = cx.update(|window, _| window.default_prevented());
+            assert!(!taken, "{area}");
+        }
+    }
+}

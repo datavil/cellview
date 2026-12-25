@@ -1,0 +1,56 @@
+# cellview
+
+Single-cell analysis in a desktop window, for macOS, Windows and Linux. The analysis
+is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
+[Cellestial](https://pypi.org/project/cellestial/)'s, and the window is drawn with
+[GPUI](https://www.gpui.rs).
+
+![cellview showing a UMAP of PBMC 3k](docs/window.png)
+
+## What it does
+
+- **Opens** h5ad, 10x (h5 or matrix folder), zarr and cpx: by dialog, by path, or dropped
+  on the window. Each file has a tab. A sample, PBMC 3k, is built in.
+- **Quality control** with cutoffs drawn on the plots, a live count of the cells that
+  pass, and cutoffs suggested from the data.
+- **Analysis** in one press: normalisation, variable genes, PCA, neighbours, UMAP and
+  Leiden clusters. The clusters can be found again at another resolution without the rest.
+- **Plots**: embeddings, violins, dot plots, heatmaps, matrix plots, stacked violins,
+  volcano plots, marker genes, quality control and elbow. Point at a mark to read it,
+  scroll to zoom.
+- **Marker genes** of each group; press one to see it on the cells. Double-click a
+  cluster to name it.
+- **Saves** the plot (PNG, SVG, PDF), the data (h5ad, cpx), the markers (CSV), and the
+  whole analysis as a Python script that runs without cellview.
+
+The files you open are never changed. Analyses are kept under `~/.cellview/cache` and come
+back when a file is opened again; one not opened for 60 days is dropped.
+
+## Running it
+
+```sh
+cargo run --release
+cargo run --release -- cells.h5ad more.h5ad
+```
+
+[`uv`](https://docs.astral.sh/uv/) has to be installed. The first time a file is opened,
+cellview uses it to put Python, Cytoplex and Cellestial into `~/.cellview/engine` (about
+600 MB). This needs the network; nothing after it does.
+
+On Linux, `sudo bash scripts/linux-deps.sh` installs what the build needs.
+
+## Keys
+
+`Ctrl` stands for `⌘` off a Mac.
+
+| | |
+|---|---|
+| `⌘O` `⌘T` `⌘W` | open, new tab, close tab |
+| `⌘F` | search genes and columns |
+| `⌘R` | run the analysis |
+| `⌘S` `⇧⌘S` | save the plot, save the data |
+| `⌥⌘1` to `⌥⌘9` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality |
+| `⌘0` `⌘=` `⌘-` | reset the view, zoom in, zoom out |
+| `⇧⌘D` `⇧⌘L` | dark or light, panel under or beside |
+
+MIT licensed.

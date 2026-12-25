@@ -1,0 +1,3455 @@
+//! A tab: one dataset, the panel that describes it, and the plot in front.
+
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use gpui::{
+    canvas, deferred, div, point, prelude::*, px, relative, size, Animation, AnimationExt, App,
+    Bounds, Context, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathPromptOptions, Pixels, Point, RenderImage, ScrollWheelEvent, SharedString,
+    Subscription, Task, Window,
+};
+use serde_json::{json, Value};
+
+use crate::data::{
+    embedding_label, search, thousands, Column, Group, Hit, Info, Kind, Knob, Look, MarkerSet,
+    Params, Suggested, Tips, View, NAMED,
+};
+use crate::engine::{self, Answer};
+use crate::settings::{self, Settings};
+use crate::theme;
+use crate::ui::input::{InputEvent, TextInput};
+use crate::ui::parts::{
+    card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, primary,
+    secondary, spaced, swallow, tab, tile, tip,
+};
+
+pub const TOOLBAR: f32 = 36.;
+/// A column of the panel, where there is room for more than one.
+const COLUMN: f32 = 320.;
+/// The room left round a plot for the rows of pills above and below it.
+const ABOVE: f32 = 58.;
+const BELOW: f32 = 66.;
+const ASIDE: f32 = 22.;
+/// The longest side of a plot's picture, in pixels.
+const LARGEST: f32 = 4096.;
+/// The furthest it is magnified.
+const CLOSEST: f32 = 12.;
+/// How many genes a plot of many is given.
+const MANY_GENES: usize = 40;
+
+const SAMPLE: &str = "sample:pbmc3k";
+static PBMC3K: &[u8] = include_bytes!("../../samples/pbmc3k.h5ad");
+
+/// The colours on offer, as the engine names them and as they are shown.
+const PALETTES: [(&str, &str); 3] = [
+    ("cellestial", "Cellestial"),
+    ("npg", "Nature"),
+    ("d3", "D3"),
+];
+const RAMPS: [(&str, &str); 4] = [
+    ("cellestial", "Cellestial"),
+    ("viridis", "Viridis"),
+    ("magma", "Magma"),
+    ("mako", "Mako"),
+];
+
+/// A line of the hover card: a name and its value.
+type Line = (String, String);
+
+/// Something that keeps the whole tab waiting.
+struct Busy {
+    title: SharedString,
+    text: String,
+    fraction: Option<f32>,
+    log: Vec<String>,
+    /// The engine's number for it, to stop it by.
+    request: u64,
+    _task: Task<()>,
+}
+
+/// A plot as it was drawn.
+struct Picture {
+    image: Arc<RenderImage>,
+    /// The size it was laid out at, which its tips are measured in.
+    width: f32,
+    height: f32,
+    tips: Tips,
+    key: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Dropdown {
+    Open,
+    Analysis,
+    Image,
+    Save,
+    By,
+    GroupBy,
+    Chosen,
+    Palette,
+}
+
+/// The parts of the panel under the card, each a row that opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Part {
+    Cutoffs,
+    Steps,
+    Groups,
+    Genes,
+    Columns,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Editing {
+    Knob(Knob),
+    Group(String),
+}
+
+struct Drag {
+    from: Point<Pixels>,
+    pan: Point<Pixels>,
+    moved: bool,
+}
+
+pub struct Viewer {
+    focus: FocusHandle,
+    input: Entity<TextInput>,
+    _input: Subscription,
+
+    /// The engine's number for what is open: a new one for each file, so an answer
+    /// about the last file is not taken for one about this.
+    data: u64,
+    /// What was opened, as `reopen` takes it.
+    origin: Option<String>,
+    info: Option<Arc<Info>>,
+    /// Counts the times the data changed, as the same plot is then another picture.
+    revision: u64,
+    busy: Option<Busy>,
+    error: Option<SharedString>,
+    /// A file just saved, to be shown where it is.
+    saved: Option<PathBuf>,
+
+    view: View,
+    embedding: Option<String>,
+    by: Option<String>,
+    grouping: Option<String>,
+    genes: Vec<String>,
+    chosen: Option<String>,
+
+    groups: Arc<Vec<Group>>,
+    markers: Option<(String, Arc<Vec<MarkerSet>>)>,
+    finding: bool,
+    markers_error: Option<SharedString>,
+
+    params: Params,
+    suggested: Option<Suggested>,
+    passing: Option<usize>,
+
+    picture: Option<Picture>,
+    /// Pictures no longer shown, to be taken out of the window's memory.
+    stale: Vec<Arc<RenderImage>>,
+    drawing: Option<Task<()>>,
+    /// The plot that could not be drawn, and why.
+    refused: Option<(String, SharedString)>,
+    /// Where the plot was last painted.
+    painted: Rc<Cell<Bounds<Pixels>>>,
+    zoom: f32,
+    pan: Point<Pixels>,
+    drag: Option<Drag>,
+    resizing: bool,
+    /// What is under the pointer, by name and value, and where the pointer is.
+    hover: Option<(Vec<Line>, Point<Pixels>)>,
+
+    open: Option<Dropdown>,
+    /// The menu this press closed, so that a press on its own title leaves it closed.
+    shut: Option<Dropdown>,
+    parts: HashSet<Part>,
+    editing: Option<(Editing, Entity<TextInput>, Subscription)>,
+    hits: Vec<Hit>,
+    highlight: usize,
+    listing: bool,
+    mark: [Arc<gpui::Image>; 2],
+    dialog: Option<Task<()>>,
+}
+
+/// Why a request came to nothing.
+struct Failure {
+    error: String,
+    stopped: bool,
+    gone: bool,
+}
+
+impl Viewer {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| TextInput::new("Open a file, or type its path", cx));
+        let _input = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            InputEvent::Changed => this.typed(cx),
+            InputEvent::Submit => this.submit(window, cx),
+            InputEvent::Cancel => {
+                this.listing = false;
+                window.focus(&this.focus);
+                cx.notify();
+            }
+            InputEvent::Up => this.step_hit(-1, cx),
+            InputEvent::Down => this.step_hit(1, cx),
+        });
+        // A closed tab lets go of its data and its picture.
+        cx.on_release_in(window, |this, window, _| {
+            engine::shared().close(this.data);
+            this.drop_picture();
+            for image in this.stale.drain(..) {
+                let _ = window.drop_image(image);
+            }
+        })
+        .detach();
+        let mark = |bytes: &[u8]| {
+            Arc::new(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                bytes.to_vec(),
+            ))
+        };
+        Viewer {
+            focus: cx.focus_handle(),
+            input,
+            _input,
+            data: engine::new_dataset(),
+            origin: None,
+            info: None,
+            revision: 0,
+            busy: None,
+            error: None,
+            saved: None,
+            view: View::Embedding,
+            embedding: None,
+            by: None,
+            grouping: None,
+            genes: Vec::new(),
+            chosen: None,
+            groups: Arc::default(),
+            markers: None,
+            finding: false,
+            markers_error: None,
+            params: Params::default(),
+            suggested: None,
+            passing: None,
+            picture: None,
+            stale: Vec::new(),
+            drawing: None,
+            refused: None,
+            painted: Rc::default(),
+            zoom: 1.,
+            pan: Point::default(),
+            drag: None,
+            resizing: false,
+            hover: None,
+            open: None,
+            shut: None,
+            parts: HashSet::from([Part::Groups]),
+            editing: None,
+            hits: Vec::new(),
+            highlight: 0,
+            listing: false,
+            mark: [
+                mark(include_bytes!("../../assets/mark.png")),
+                mark(include_bytes!("../../assets/mark-dark.png")),
+            ],
+            dialog: None,
+        }
+    }
+
+    // -- for the window --------------------------------------------------------------
+
+    pub fn title(&self) -> SharedString {
+        match (&self.info, &self.origin) {
+            (Some(info), _) => info.title.clone().into(),
+            (None, Some(origin)) => origin_name(origin).into(),
+            _ => "New tab".into(),
+        }
+    }
+
+    /// Whether something runs, and how far it is where that is known.
+    pub fn activity(&self) -> Option<Option<f32>> {
+        self.busy.as_ref().map(|b| b.fraction)
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.origin.is_none()
+    }
+
+    /// What it takes to open the tab again as it is.
+    pub fn session(&self) -> Value {
+        json!({
+            "open": self.origin,
+            "view": self.view.key(),
+            "embedding": self.embedding,
+            "by": self.by,
+            "group": self.grouping,
+            "genes": self.genes,
+        })
+    }
+
+    pub fn restore(&mut self, from: &Value, cx: &mut Context<Self>) {
+        let text = |k: &str| from[k].as_str().map(str::to_string);
+        self.view = text("view")
+            .and_then(|v| View::from_key(&v))
+            .unwrap_or(View::Embedding);
+        self.embedding = text("embedding");
+        self.by = text("by");
+        self.grouping = text("group");
+        self.genes = from["genes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g.as_str().map(str::to_string))
+            .collect();
+        if let Some(origin) = text("open") {
+            self.reopen(&origin, true, cx);
+        }
+    }
+
+    pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.input.read(cx).focus_handle(cx));
+    }
+
+    // -- talking to the engine -------------------------------------------------------
+
+    /// Asks something that is answered soon, and does not keep the tab waiting. An
+    /// answer about a file no longer open is dropped.
+    fn ask(
+        &mut self,
+        op: &str,
+        with: Value,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<Value, Failure>, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
+        let data = self.data;
+        let (_, mut answers) = engine::shared().ask(data, op, with);
+        cx.spawn(async move |this, cx| {
+            let result = loop {
+                match answers.next().await {
+                    Some(Answer::Progress { .. }) => {}
+                    Some(Answer::Done(value)) => break Ok(value),
+                    Some(Answer::Failed {
+                        error,
+                        stopped,
+                        gone,
+                    }) => {
+                        break Err(Failure {
+                            error,
+                            stopped,
+                            gone,
+                        })
+                    }
+                    None => return,
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.data != data {
+                    return;
+                }
+                if matches!(&result, Err(f) if f.gone) {
+                    this.lost(cx);
+                }
+                then(this, result, cx);
+                cx.notify();
+            });
+        })
+    }
+
+    /// The small questions, left to run until answered.
+    fn ask_soon(
+        &mut self,
+        op: &str,
+        with: Value,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Result<Value, Failure>, &mut Context<Self>) + 'static,
+    ) {
+        self.ask(op, with, cx, then).detach();
+    }
+
+    /// Asks something that keeps the tab waiting, with its progress on the stage.
+    fn work(
+        &mut self,
+        title: impl Into<SharedString>,
+        op: &str,
+        with: Value,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Value, &mut Context<Self>) + 'static,
+    ) {
+        let mut then = Some(then);
+        self.error = None;
+        self.saved = None;
+        self.open = None;
+        self.hover = None;
+        let data = self.data;
+        let (request, mut answers) = engine::shared().ask(data, op, with);
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(answer) = answers.next().await {
+                let over = !matches!(answer, Answer::Progress { .. });
+                let ours = this.update(cx, |this, cx| {
+                    if this.data != data || this.busy.as_ref().is_none_or(|b| b.request != request)
+                    {
+                        return false;
+                    }
+                    cx.notify();
+                    match answer {
+                        Answer::Progress { text, fraction } => {
+                            if let Some(busy) = &mut this.busy {
+                                if busy.text != text && !busy.text.is_empty() {
+                                    busy.log.push(std::mem::take(&mut busy.text));
+                                }
+                                busy.text = text;
+                                busy.fraction = fraction;
+                            }
+                            return true;
+                        }
+                        Answer::Done(value) => {
+                            // Kept until the end of this, which it is running in.
+                            let busy = this.busy.take();
+                            cx.defer(move |_| drop(busy));
+                            if let Some(then) = then.take() {
+                                then(this, value, cx)
+                            }
+                        }
+                        Answer::Failed {
+                            error,
+                            stopped,
+                            gone,
+                        } => {
+                            let busy = this.busy.take();
+                            cx.defer(move |_| drop(busy));
+                            if gone {
+                                this.lost(cx);
+                            }
+                            if this.info.is_none() {
+                                this.origin = None;
+                            }
+                            if !stopped {
+                                this.error = Some(error.into());
+                            }
+                        }
+                    }
+                    true
+                });
+                if over || !matches!(ours, Ok(true)) {
+                    return;
+                }
+            }
+        });
+        self.busy = Some(Busy {
+            title: title.into(),
+            text: String::new(),
+            fraction: None,
+            log: Vec::new(),
+            request,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(busy) = &mut self.busy {
+            engine::shared().cancel(self.data, busy.request);
+            busy.title = "Stopping".into();
+            cx.notify();
+        }
+    }
+
+    /// The engine ended, and what it had open went with it. The file can be opened
+    /// again; the analysis is kept beside it and comes back.
+    fn lost(&mut self, _: &mut Context<Self>) {
+        self.info = None;
+        self.origin = None;
+        self.drop_picture();
+        self.data = engine::new_dataset();
+        self.error = Some("The engine stopped. Open the file again to go on.".into());
+    }
+
+    // -- opening ---------------------------------------------------------------------
+
+    pub fn reopen(&mut self, origin: &str, keep_look: bool, cx: &mut Context<Self>) {
+        if origin != SAMPLE {
+            return self.open_as(PathBuf::from(origin), origin.to_string(), keep_look, cx);
+        }
+        let path = settings::home().join("samples").join("pbmc3k.h5ad");
+        if std::fs::metadata(&path).ok().map(|m| m.len()) != Some(PBMC3K.len() as u64) {
+            if let Err(e) = settings::write_whole(&path, PBMC3K) {
+                self.error = Some(format!("The sample could not be written: {e}").into());
+                return cx.notify();
+            }
+        }
+        self.open_as(path, SAMPLE.into(), keep_look, cx)
+    }
+
+    pub fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        let origin = path.to_string_lossy().into_owned();
+        self.open_as(path, origin, false, cx)
+    }
+
+    fn open_as(&mut self, path: PathBuf, origin: String, keep_look: bool, cx: &mut Context<Self>) {
+        if !path.exists() {
+            self.error = Some(format!("There is no {}", path.display()).into());
+            return cx.notify();
+        }
+        engine::shared().close(self.data);
+        self.data = engine::new_dataset();
+        self.info = None;
+        self.origin = Some(origin.clone());
+        self.drawing = None;
+        self.drop_picture();
+        self.refused = None;
+        self.markers = None;
+        self.finding = false;
+        self.markers_error = None;
+        self.groups = Arc::default();
+        self.suggested = None;
+        self.passing = None;
+        self.editing = None;
+        self.reset_zoom();
+        if !keep_look {
+            self.view = View::Embedding;
+            self.embedding = None;
+            self.by = None;
+            self.grouping = None;
+            self.genes.clear();
+            self.chosen = None;
+        }
+        self.input.update(cx, |i, cx| i.set_text("", cx));
+        let title = format!("Opening {}", origin_name(&origin));
+        self.work(
+            title,
+            "open",
+            json!({ "path": path.to_string_lossy() }),
+            cx,
+            move |this, value, cx| {
+                settings::remember(&origin);
+                this.take(value, cx);
+                let Some(info) = this.info.clone() else {
+                    return;
+                };
+                this.parts = if info.analysed || !info.has_counts {
+                    HashSet::from([Part::Groups])
+                } else {
+                    HashSet::from([Part::Cutoffs, Part::Steps])
+                };
+                if info.has_counts {
+                    this.ask_soon("suggest", json!({}), cx, |this, value, _| {
+                        this.suggested = value.ok().and_then(|v| serde_json::from_value(v).ok());
+                    });
+                    this.count_passing(cx);
+                }
+            },
+        );
+    }
+
+    /// Takes the engine's description of the data, and keeps of the look what still
+    /// makes sense with it.
+    fn take(&mut self, value: Value, cx: &mut Context<Self>) {
+        let info: Info = match serde_json::from_value(value) {
+            Ok(info) => info,
+            Err(e) => {
+                self.error = Some(format!("The engine said something unexpected: {e}").into());
+                return;
+            }
+        };
+        self.revision += 1;
+        self.params = info.params.clone();
+        let known = |c: &Option<String>| c.as_ref().is_some_and(|c| info.kind(c).is_some());
+        let genes: HashSet<&String> = info.genes.iter().collect();
+        self.genes.retain(|g| genes.contains(g));
+        if !known(&self.by) && !self.by.as_ref().is_some_and(|g| genes.contains(g)) {
+            self.by = info.best_grouping();
+        }
+        if !known(&self.grouping) {
+            self.grouping = info.best_grouping();
+        }
+        if !self
+            .embedding
+            .as_ref()
+            .is_some_and(|e| info.embeddings.contains(e))
+        {
+            self.embedding = info.embeddings.first().cloned();
+        }
+        self.info = Some(Arc::new(info));
+        if !self.can_show(self.view) {
+            self.view = View::ALL
+                .into_iter()
+                .find(|v| *v == View::Quality && self.can_show(*v))
+                .or_else(|| View::ALL.into_iter().find(|v| self.can_show(*v)))
+                .unwrap_or(View::Embedding);
+        }
+        self.markers = None;
+        self.markers_error = None;
+        let hint = "Search genes or columns";
+        self.input
+            .update(cx, |input, cx| input.set_placeholder(hint, cx));
+        self.regroup(cx);
+        cx.notify();
+    }
+
+    fn can_show(&self, view: View) -> bool {
+        let Some(info) = &self.info else {
+            return false;
+        };
+        match view {
+            View::Embedding => !info.embeddings.is_empty(),
+            View::Quality => info.has_counts,
+            View::Elbow => info.analysed,
+            // Statistics of raw counts would mean nothing.
+            View::Volcano | View::Markers => self.grouping.is_some() && info.layer_kind == "log",
+            _ => self.grouping.is_some(),
+        }
+    }
+
+    /// Fetches the groups the cells are split into, with their sizes and colours.
+    fn regroup(&mut self, cx: &mut Context<Self>) {
+        let Some(column) = self.grouping.clone() else {
+            self.groups = Arc::default();
+            return;
+        };
+        let palette = cx.global::<Settings>().palette.clone();
+        let with = json!({ "column": column, "palette": palette });
+        self.ask_soon("groups", with, cx, move |this, value, _| {
+            if this.grouping.as_ref() != Some(&column) {
+                return;
+            }
+            let groups: Vec<Group> = value
+                .ok()
+                .and_then(|mut v| serde_json::from_value(v["groups"].take()).ok())
+                .unwrap_or_default();
+            if !groups.iter().any(|g| Some(&g.name) == this.chosen.as_ref()) {
+                this.chosen = groups.first().map(|g| g.name.clone());
+            }
+            this.groups = Arc::new(groups);
+        });
+    }
+
+    pub fn prompt_open(&mut self, folders: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        // Only a Mac's dialog can offer both files and folders.
+        let both = cfg!(target_os = "macos");
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: !folders || both,
+            directories: folders || both,
+            multiple: false,
+            prompt: Some("Open".into()),
+        });
+        self.dialog = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(path) = paths.into_iter().next() {
+                        this.open_path(path, cx);
+                    }
+                });
+            }
+        }));
+        cx.notify();
+    }
+
+    // -- analysis --------------------------------------------------------------------
+
+    pub fn analyse(&mut self, cx: &mut Context<Self>) {
+        if self.info.is_none() || self.busy.is_some() {
+            return;
+        }
+        self.finish_editing(cx);
+        let with = json!({ "params": self.params });
+        self.work("Analysing the cells", "analyse", with, cx, |this, v, cx| {
+            this.after_analysis(v, cx)
+        });
+    }
+
+    fn cluster(&mut self, cx: &mut Context<Self>) {
+        if !self.can_cluster() || self.busy.is_some() {
+            return;
+        }
+        self.finish_editing(cx);
+        let kept = self.params.clone();
+        let with = json!({ "resolution": self.params.resolution });
+        self.work(
+            "Finding clusters",
+            "cluster",
+            with,
+            cx,
+            move |this, v, cx| {
+                this.after_analysis(v, cx);
+                // The other settings are as they were being changed.
+                this.params = Params {
+                    resolution: this.params.resolution,
+                    ..kept
+                };
+            },
+        );
+    }
+
+    fn after_analysis(&mut self, value: Value, cx: &mut Context<Self>) {
+        self.by = Some("leiden".into());
+        self.grouping = self.by.clone();
+        self.embedding = Some("X_umap".into());
+        self.view = View::Embedding;
+        self.parts.insert(Part::Groups);
+        self.parts.remove(&Part::Cutoffs);
+        self.reset_zoom();
+        self.take(value, cx);
+        self.count_passing(cx);
+    }
+
+    fn can_cluster(&self) -> bool {
+        self.info.as_ref().is_some_and(|i| i.analysed)
+    }
+
+    fn forget(&mut self, cx: &mut Context<Self>) {
+        self.work(
+            "Going back to the file",
+            "forget",
+            json!({}),
+            cx,
+            |this, v, cx| {
+                this.take(v, cx);
+                this.count_passing(cx);
+            },
+        );
+    }
+
+    fn turn(&mut self, knob: Knob, up: bool, cx: &mut Context<Self>) {
+        knob.step(&mut self.params, up);
+        self.turned(knob, cx);
+    }
+
+    fn turned(&mut self, knob: Knob, cx: &mut Context<Self>) {
+        if knob.is_cutoff() {
+            self.count_passing(cx);
+        }
+        cx.notify();
+    }
+
+    fn use_suggested(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.suggested {
+            self.params.max_genes = s.max_genes;
+            self.params.max_mito = s.max_mito;
+            self.count_passing(cx);
+            cx.notify();
+        }
+    }
+
+    fn count_passing(&mut self, cx: &mut Context<Self>) {
+        if !self.info.as_ref().is_some_and(|i| i.has_counts) {
+            return;
+        }
+        let params = self.params.clone();
+        let with = json!({ "params": params });
+        self.ask_soon("passing", with, cx, move |this, value, _| {
+            // Only the answer about the cutoffs as they are now.
+            if this.params == params {
+                this.passing = value
+                    .ok()
+                    .and_then(|v| v["cells"].as_u64())
+                    .map(|n| n as usize);
+            }
+        });
+    }
+
+    fn find_markers(&mut self, cx: &mut Context<Self>) {
+        let Some(column) = self.grouping.clone() else {
+            return;
+        };
+        if self.finding || self.markers.as_ref().is_some_and(|(c, _)| *c == column) {
+            return;
+        }
+        self.finding = true;
+        self.markers_error = None;
+        let with = json!({ "column": column });
+        self.ask_soon("markers", with, cx, move |this, value, _| {
+            this.finding = false;
+            if this.grouping.as_ref() != Some(&column) {
+                return;
+            }
+            match value {
+                Ok(mut v) => {
+                    let sets = serde_json::from_value(v["markers"].take()).unwrap_or_default();
+                    this.markers = Some((column, Arc::new(sets)));
+                }
+                Err(f) => this.markers_error = Some(f.error.into()),
+            }
+        });
+        cx.notify();
+    }
+
+    /// Gives a group another name. The names are kept in a column of their own, and the
+    /// clusters stay as they were found.
+    fn rename(&mut self, group: &str, name: &str, cx: &mut Context<Self>) {
+        let (Some(info), Some(shown)) = (self.info.clone(), self.grouping.clone()) else {
+            return;
+        };
+        let name = name.trim();
+        if name == group {
+            return;
+        }
+        let (column, mut names) = match info.names.iter().next() {
+            // Named already: whatever is called this is called that from now on.
+            Some((column, names)) if shown == NAMED => (column.clone(), names.clone()),
+            Some((column, names)) if *column == shown => (shown, names.clone()),
+            _ if shown == NAMED => {
+                self.error = Some("These names came with the file and stay as they are.".into());
+                return cx.notify();
+            }
+            _ => (shown, Default::default()),
+        };
+        let mut hit = false;
+        for given in names.values_mut().filter(|n| *n == group) {
+            *given = name.to_string();
+            hit = true;
+        }
+        if !hit {
+            names.insert(group.to_string(), name.to_string());
+        }
+        names.retain(|k, v| !v.is_empty() && k != v);
+        let next = if names.is_empty() {
+            column.clone()
+        } else {
+            NAMED.to_string()
+        };
+        let with = json!({ "column": column, "names": names });
+        self.ask_soon("name", with, cx, move |this, value, cx| match value {
+            Ok(value) => {
+                let params = this.params.clone();
+                if this.by == this.grouping {
+                    this.by = Some(next.clone());
+                }
+                this.grouping = Some(next);
+                this.take(value, cx);
+                this.params = params;
+            }
+            Err(f) => this.error = Some(f.error.into()),
+        });
+    }
+
+    // -- choosing what to see --------------------------------------------------------
+
+    pub fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        if !self.can_show(view) {
+            return;
+        }
+        if self.view != view {
+            self.view = view;
+            self.reset_zoom();
+        }
+        self.open = None;
+        cx.notify();
+    }
+
+    fn show_embedding(&mut self, name: String, cx: &mut Context<Self>) {
+        self.embedding = Some(name);
+        self.reset_zoom();
+        self.show(View::Embedding, cx);
+    }
+
+    fn color_by(&mut self, column: String, cx: &mut Context<Self>) {
+        let grouping = self
+            .info
+            .as_ref()
+            .is_some_and(|i| i.kind(&column) == Some(Kind::Groups));
+        self.by = Some(column.clone());
+        self.open = None;
+        if grouping {
+            self.group_by(column, cx);
+        }
+        cx.notify();
+    }
+
+    fn group_by(&mut self, column: String, cx: &mut Context<Self>) {
+        self.open = None;
+        if self.grouping.as_ref() != Some(&column) {
+            self.grouping = Some(column);
+            self.markers = None;
+            self.markers_error = None;
+            self.chosen = None;
+            self.regroup(cx);
+        }
+        cx.notify();
+    }
+
+    /// Shows a gene: on the cells, and among the genes of the plots that take many.
+    pub fn choose_gene(&mut self, gene: &str, cx: &mut Context<Self>) {
+        self.by = Some(gene.to_string());
+        if !self.genes.iter().any(|g| g == gene) {
+            if self.genes.len() == MANY_GENES {
+                self.genes.remove(0);
+            }
+            self.genes.push(gene.to_string());
+        }
+        if !self.view.takes_genes() && self.view != View::Embedding {
+            let to = [View::Embedding, View::Violin]
+                .into_iter()
+                .find(|v| self.can_show(*v));
+            if let Some(to) = to {
+                self.view = to;
+                self.reset_zoom();
+            }
+        }
+        cx.notify();
+    }
+
+    fn drop_gene(&mut self, gene: &str, cx: &mut Context<Self>) {
+        self.genes.retain(|g| g != gene);
+        cx.notify();
+    }
+
+    pub fn change_settings(&mut self, cx: &mut Context<Self>, with: impl FnOnce(&mut Settings)) {
+        settings::change(cx, with);
+        self.open = None;
+        self.regroup(cx);
+        cx.notify();
+    }
+
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text().to_string();
+        self.hits = match &self.info {
+            Some(info) => search(info, &text, 40),
+            None => Vec::new(),
+        };
+        self.highlight = 0;
+        self.listing = self.info.is_some() && !text.trim().is_empty() && !looks_like_path(&text);
+        cx.notify();
+    }
+
+    fn step_hit(&mut self, by: isize, cx: &mut Context<Self>) {
+        if !self.hits.is_empty() {
+            self.listing = true;
+            let n = self.hits.len() as isize;
+            self.highlight = (self.highlight as isize + by).rem_euclid(n) as usize;
+            cx.notify();
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text().trim().to_string();
+        if text.is_empty() {
+            if self.info.is_none() {
+                self.prompt_open(false, window, cx);
+            }
+            return;
+        }
+        if self.info.is_none() || looks_like_path(&text) {
+            return self.open_path(expand(&text), cx);
+        }
+        self.pick_hit(self.highlight, cx);
+    }
+
+    fn pick_hit(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.hits.get(i).cloned() else {
+            return;
+        };
+        match hit {
+            Hit::Gene(gene) => self.choose_gene(&gene, cx),
+            Hit::Column(column) => {
+                if !matches!(self.view, View::Embedding | View::Violin) {
+                    self.show(View::Embedding, cx);
+                }
+                self.color_by(column, cx);
+            }
+        }
+        self.input.update(cx, |i, cx| i.set_text("", cx));
+        self.listing = false;
+    }
+
+    fn edit(&mut self, what: Editing, window: &mut Window, cx: &mut Context<Self>) {
+        let text = match &what {
+            Editing::Knob(knob) => match knob.get(&self.params) {
+                Some(v) => v.to_string(),
+                None => String::new(),
+            },
+            Editing::Group(name) => name.clone(),
+        };
+        let field = cx.new(|cx| {
+            let mut field = TextInput::new("", cx);
+            field.set_text(text, cx);
+            field.select_everything(cx);
+            field
+        });
+        let watch = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            InputEvent::Submit => {
+                this.finish_editing(cx);
+                window.focus(&this.focus);
+            }
+            InputEvent::Cancel => {
+                this.editing = None;
+                window.focus(&this.focus);
+                cx.notify();
+            }
+            _ => {}
+        });
+        window.focus(&field.read(cx).focus_handle(cx));
+        self.editing = Some((what, field, watch));
+        cx.notify();
+    }
+
+    /// Takes what was typed over a figure or a name.
+    fn finish_editing(&mut self, cx: &mut Context<Self>) {
+        let Some((what, field, _)) = self.editing.take() else {
+            return;
+        };
+        let text = field.read(cx).text().trim().to_string();
+        match what {
+            Editing::Knob(knob) => {
+                let value: Option<f64> = text.replace(',', "").parse().ok();
+                // Emptied, a cutoff is off; anything else unreadable changes nothing.
+                if value.is_some() || text.is_empty() || text == "off" {
+                    knob.set(&mut self.params, value);
+                    self.turned(knob, cx);
+                }
+            }
+            Editing::Group(name) => self.rename(&name, &text, cx),
+        }
+        cx.notify();
+    }
+
+    // -- the plot --------------------------------------------------------------------
+
+    fn look(&self, cx: &App) -> Look {
+        let settings = cx.global::<Settings>();
+        let groups = self.view == View::Violin
+            || self
+                .by
+                .as_ref()
+                .zip(self.info.as_ref())
+                .is_some_and(|(by, info)| info.kind(by) == Some(Kind::Groups));
+        Look {
+            view: self.view,
+            embedding: self.embedding.clone(),
+            by: self.by.clone(),
+            group: self.grouping.clone(),
+            genes: self.genes.clone(),
+            chosen: self.chosen.clone(),
+            labels: settings.labels,
+            arrows: settings.arrows,
+            palette: if groups {
+                settings.palette.clone()
+            } else {
+                settings.ramp.clone()
+            },
+            cutoffs: (
+                self.params.min_genes,
+                self.params.max_genes,
+                self.params.max_mito,
+            ),
+            dark: theme::dark(),
+        }
+    }
+
+    /// The room for the plot, from the stage's top left corner.
+    fn room(&self, window: &Window) -> Bounds<Pixels> {
+        let stage = stage_size(window);
+        // The pills wrap onto a second line in a narrow stage.
+        let above = ABOVE
+            + if f32::from(stage.width) < 760. {
+                32.
+            } else {
+                0.
+            };
+        Bounds::new(
+            point(px(ASIDE), px(above)),
+            size(
+                (stage.width - px(2. * ASIDE)).max(px(160.)),
+                (stage.height - px(above + BELOW)).max(px(120.)),
+            ),
+        )
+    }
+
+    /// Where the plot goes: as large as fits the room, magnified and moved.
+    fn place(&self, window: &Window) -> Bounds<Pixels> {
+        let room = self.room(window);
+        let Some(picture) = &self.picture else {
+            return room;
+        };
+        let fit = (f32::from(room.size.width) / picture.width)
+            .min(f32::from(room.size.height) / picture.height);
+        let size = size(
+            px(picture.width * fit * self.zoom),
+            px(picture.height * fit * self.zoom),
+        );
+        Bounds::centered_at(room.center() + self.pan, size)
+    }
+
+    /// Asks for the plot as it should be now, unless it is there or one is under way.
+    /// Called for every frame, so whatever changed while one was being drawn is in the
+    /// next.
+    fn keep_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for image in self.stale.drain(..) {
+            let _ = window.drop_image(image);
+        }
+        if self.info.is_none() || self.busy.is_some() || self.drawing.is_some() {
+            return;
+        }
+        if !self.can_show(self.view) {
+            return;
+        }
+        let room = self.room(window).size;
+        let (width, height) = (
+            f32::from(room.width).round(),
+            f32::from(room.height).round(),
+        );
+        // Sharper as it is magnified, in steps, so a turn of the wheel does not draw it
+        // over and over.
+        let sharper = 2f32.powf((self.zoom.log2() * 2.).ceil() / 2.);
+        let scale = (window.scale_factor() * sharper).min(LARGEST / width.max(height));
+        let spec = self
+            .look(cx)
+            .spec(width as u32, height as u32, (scale * 100.).round() / 100.);
+        let key = format!("{}{spec}", self.revision);
+        if self.picture.as_ref().is_some_and(|p| p.key == key)
+            || self.refused.as_ref().is_some_and(|(k, _)| *k == key)
+        {
+            return;
+        }
+        let data = self.data;
+        let (_, mut answers) = engine::shared().ask(data, "plot", json!({ "spec": spec }));
+        self.drawing = Some(cx.spawn(async move |this, cx| {
+            let result = loop {
+                match answers.next().await {
+                    Some(Answer::Progress { .. }) => {}
+                    Some(Answer::Done(value)) => {
+                        // Unpacking a large picture takes longer than a frame.
+                        break cx
+                            .background_executor()
+                            .spawn(async move { unpack(value) })
+                            .await
+                            .map_err(|e| (e.to_string(), false));
+                    }
+                    Some(Answer::Failed { error, gone, .. }) => break Err((error, gone)),
+                    None => return,
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.data != data {
+                    return;
+                }
+                this.drawing = None;
+                match result {
+                    Ok((image, width, height, tips)) => {
+                        this.drop_picture();
+                        this.refused = None;
+                        this.picture = Some(Picture {
+                            image,
+                            width,
+                            height,
+                            tips,
+                            key,
+                        });
+                    }
+                    Err((_, true)) => this.lost(cx),
+                    Err((error, _)) => {
+                        this.drop_picture();
+                        this.refused = Some((key, error.into()));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn drop_picture(&mut self) {
+        if let Some(old) = self.picture.take() {
+            self.stale.push(old.image);
+        }
+        self.hover = None;
+    }
+
+    pub fn reset_zoom(&mut self) {
+        self.zoom = 1.;
+        self.pan = Point::default();
+        self.hover = None;
+    }
+
+    pub fn magnify(&mut self, by: f32, cx: &mut Context<Self>) {
+        let middle = self.painted.get().center() - self.pan;
+        self.zoom_about(by, middle, cx);
+    }
+
+    /// Magnifies, keeping what is under a place of the window where it is.
+    fn zoom_about(&mut self, by: f32, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let old = self.zoom;
+        self.zoom = (old * by).clamp(1., CLOSEST);
+        let by = self.zoom / old;
+        let from = at - self.painted.get().center();
+        self.pan = point(
+            self.pan.x + from.x * (1. - by),
+            self.pan.y + from.y * (1. - by),
+        );
+        self.hold();
+        self.hover = None;
+        cx.notify();
+    }
+
+    /// Keeps the plot from being moved out of sight.
+    fn hold(&mut self) {
+        let shown = self.painted.get().size;
+        let far = |side: Pixels| side * 0.5;
+        let limit = |v: Pixels, most: Pixels| v.max(-most).min(most);
+        self.pan = if self.zoom <= 1.001 {
+            Point::default()
+        } else {
+            point(
+                limit(self.pan.x, far(shown.width)),
+                limit(self.pan.y, far(shown.height)),
+            )
+        };
+    }
+
+    fn tip_at(&self, at: Point<Pixels>) -> Option<Vec<(String, String)>> {
+        let picture = self.picture.as_ref()?;
+        let shown = self.painted.get();
+        if !shown.contains(&at) {
+            return None;
+        }
+        let scale = f32::from(shown.size.width) / picture.width;
+        let there = at - shown.origin;
+        picture
+            .tips
+            .at(f32::from(there.x) / scale, f32::from(there.y) / scale)
+    }
+
+    fn on_scroll(&mut self, e: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.picture.is_none() || self.busy.is_some() {
+            return;
+        }
+        let lines = f32::from(e.delta.pixel_delta(px(20.)).y) / 20.;
+        self.zoom_about((lines * 0.08).clamp(-0.5, 0.5).exp(), e.position, cx);
+    }
+
+    fn on_stage_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        self.listing = false;
+        self.finish_editing(cx);
+        window.focus(&self.focus);
+        if e.click_count >= 2 {
+            self.reset_zoom();
+        } else {
+            self.drag = Some(Drag {
+                from: e.position,
+                pan: self.pan,
+                moved: false,
+            });
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resizing {
+            if theme::vertical() {
+                theme::set_band_height(f32::from(window.viewport_size().height - e.position.y));
+            } else {
+                theme::set_side_width(f32::from(e.position.x));
+            }
+            return cx.notify();
+        }
+        if let Some(drag) = &mut self.drag {
+            let by = e.position - drag.from;
+            drag.moved |= f32::from(by.x).abs() + f32::from(by.y).abs() > 4.;
+            if drag.moved {
+                self.pan = drag.pan + by;
+                self.hover = None;
+                self.hold();
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_stage_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.as_ref().is_some_and(|d| d.moved) || self.resizing || self.busy.is_some() {
+            return;
+        }
+        let hover = self.tip_at(e.position).map(|lines| (lines, e.position));
+        if hover.is_some() || self.hover.is_some() {
+            self.hover = hover;
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.resizing) {
+            settings::change(cx, |_| {});
+            cx.notify();
+        }
+        let Some(drag) = self.drag.take() else { return };
+        // A press on a mark that stands for a gene chooses the gene.
+        if drag.moved || self.view == View::Embedding || self.view.takes_genes() {
+            return;
+        }
+        let gene = self.tip_at(e.position).and_then(|lines| {
+            let genes = &self.info.as_ref()?.genes;
+            lines
+                .into_iter()
+                .map(|(_, value)| value)
+                .find(|v| genes.contains(v))
+        });
+        if let Some(gene) = gene {
+            self.choose_gene(&gene, cx);
+        }
+    }
+
+    // -- saving ----------------------------------------------------------------------
+
+    fn save_as(
+        &mut self,
+        ending: &'static str,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+    ) {
+        self.open = None;
+        let Some(info) = &self.info else { return };
+        let folder = match self.origin.as_deref() {
+            Some(origin) if origin != SAMPLE => Path::new(origin).parent().map(Path::to_path_buf),
+            _ => dirs::document_dir(),
+        }
+        .or_else(dirs::home_dir)
+        .unwrap_or_default();
+        let name = format!("{}-{}", info.title, ending);
+        let chosen = cx.prompt_for_new_path(&folder, Some(&name));
+        self.dialog = Some(cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(mut path))) = chosen.await {
+                // The kind of file is told by its ending, so one typed without gets it.
+                if path.extension().is_none() {
+                    if let Some(kind) = Path::new(ending).extension() {
+                        path.set_extension(kind);
+                    }
+                }
+                let _ = this.update(cx, |this, cx| then(this, path, cx));
+            }
+        }));
+        cx.notify();
+    }
+
+    fn saved(&mut self, path: PathBuf, result: Result<Value, Failure>) {
+        match result {
+            Ok(_) => {
+                self.error = None;
+                self.saved = Some(path);
+            }
+            Err(f) if f.stopped => {}
+            Err(f) => self.error = Some(f.error.into()),
+        }
+    }
+
+    /// The plot as it is shown, on light paper unless the window is dark.
+    fn plot_to(&self, path: &Path, cx: &App) -> Value {
+        let (width, height) = self
+            .picture
+            .as_ref()
+            .map_or((900., 640.), |p| (p.width, p.height));
+        let mut spec = self.look(cx).spec(width as u32, height as u32, 4.);
+        spec["path"] = json!(path.to_string_lossy());
+        spec
+    }
+
+    pub fn save_plot(&mut self, ending: &'static str, cx: &mut Context<Self>) {
+        if self.info.is_none() {
+            return;
+        }
+        self.save_as(ending, cx, |this, path, cx| {
+            let spec = this.plot_to(&path, cx);
+            this.ask_soon("save_plot", json!({ "spec": spec }), cx, |this, r, _| {
+                this.saved(path, r)
+            });
+        });
+    }
+
+    fn save_script(&mut self, cx: &mut Context<Self>) {
+        self.save_as("analysis.py", cx, |this, path, cx| {
+            let with = json!({ "spec": this.plot_to(&path, cx), "path": path.to_string_lossy() });
+            this.ask_soon("save_script", with, cx, |this, r, _| this.saved(path, r));
+        });
+    }
+
+    fn save_markers(&mut self, cx: &mut Context<Self>) {
+        let Some(column) = self.grouping.clone() else {
+            return;
+        };
+        self.save_as("markers.csv", cx, move |this, path, cx| {
+            let with = json!({ "column": column, "path": path.to_string_lossy() });
+            this.ask_soon("save_markers", with, cx, |this, r, _| this.saved(path, r));
+        });
+    }
+
+    pub fn save_data(&mut self, ending: &'static str, cx: &mut Context<Self>) {
+        self.save_as(ending, cx, |this, path, cx| {
+            let with = json!({ "path": path.to_string_lossy() });
+            this.work("Saving the data", "save_data", with, cx, |this, v, _| {
+                this.saved(path, Ok(v))
+            });
+        });
+    }
+}
+
+/// `CELLVIEW_SHOW=save` opens that menu by itself, `hover` reads out a cell and
+/// `find:cd3` types into the search field: for photographing what a pointer brings up.
+/// Not in a release.
+#[cfg(debug_assertions)]
+impl Viewer {
+    pub fn show_off(&mut self, what: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.open = match what.as_str() {
+                    "open" => Some(Dropdown::Open),
+                    "analysis" => Some(Dropdown::Analysis),
+                    "image" => Some(Dropdown::Image),
+                    "save" => Some(Dropdown::Save),
+                    "by" => Some(Dropdown::By),
+                    "palette" => Some(Dropdown::Palette),
+                    _ => None,
+                };
+                if what == "hover" {
+                    let at = this.some_mark();
+                    this.hover = at.and_then(|at| Some((this.tip_at(at)?, at)));
+                    this.find_markers(cx);
+                    this.parts.insert(Part::Columns);
+                }
+                if let Some(text) = what.strip_prefix("find:") {
+                    this.input
+                        .update(cx, |i, cx| i.set_text(text.to_string(), cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A place of the window with a mark under it.
+    pub fn some_mark(&self) -> Option<Point<Pixels>> {
+        let shown = self.painted.get();
+        (0..400)
+            .flat_map(|i| (0..400).map(move |j| (i, j)))
+            .map(|(i, j)| {
+                shown.origin
+                    + point(
+                        shown.size.width * (i as f32 / 400.),
+                        shown.size.height * (j as f32 / 400.),
+                    )
+            })
+            .find(|at| self.tip_at(*at).is_some())
+    }
+}
+
+type Unpacked = (Arc<RenderImage>, f32, f32, Tips);
+
+/// Turns the engine's answer into something to paint.
+fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value["png"].as_str().unwrap_or_default())?;
+    let mut image = image::load_from_memory(&bytes)?.into_rgba8();
+    // gpui paints blue first.
+    for pixel in image.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    let image = RenderImage::new(smallvec::smallvec![image::Frame::new(image)]);
+    Ok((
+        Arc::new(image),
+        value["width"].as_f64().unwrap_or(1.) as f32,
+        value["height"].as_f64().unwrap_or(1.) as f32,
+        Tips::read(value["tooltips"].take()),
+    ))
+}
+
+/// The view beside the panel, or over it.
+fn stage_size(window: &Window) -> gpui::Size<Pixels> {
+    let whole = window.viewport_size();
+    let top = crate::ui::workspace::TAB_BAR + TOOLBAR;
+    if theme::vertical() {
+        size(
+            whole.width,
+            whole.height - px(top + MASTHEAD + 1.) - px(theme::band_height()),
+        )
+    } else {
+        size(
+            whole.width - px(theme::side_width() + 1.),
+            whole.height - px(top),
+        )
+    }
+}
+
+/// The strip with the app's name, where the panel is under the view.
+const MASTHEAD: f32 = 53.;
+
+fn origin_name(origin: &str) -> String {
+    if origin == SAMPLE {
+        return "PBMC 3k".into();
+    }
+    Path::new(origin)
+        .file_name()
+        .map_or(origin.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Whether text is a path to a file, rather than a gene: no gene has a slash and an
+/// existing file at the end of it.
+fn looks_like_path(text: &str) -> bool {
+    let text = text.trim();
+    (text.contains('/') || text.contains('\\') || text.starts_with('~')) && expand(text).exists()
+}
+
+fn expand(text: &str) -> PathBuf {
+    match text.strip_prefix('~') {
+        Some(rest) => dirs::home_dir()
+            .unwrap_or_default()
+            .join(rest.trim_start_matches(['/', '\\'])),
+        None => PathBuf::from(text),
+    }
+}
+
+impl Focusable for Viewer {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The bar along the top
+// ---------------------------------------------------------------------------
+
+impl Viewer {
+    fn toggle(&mut self, which: Dropdown, cx: &mut Context<Self>) {
+        let here = self.open == Some(which) || self.shut.take() == Some(which);
+        self.open = (!here).then_some(which);
+        cx.notify();
+    }
+
+    fn closing(&self, d: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        d.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.shut = this.open.take();
+            cx.notify();
+        }))
+    }
+
+    fn tab_with_menu(
+        &self,
+        which: Dropdown,
+        id: &'static str,
+        name: &'static str,
+        cx: &mut Context<Self>,
+        card: impl FnOnce(&Self, &mut Context<Self>) -> gpui::Div,
+    ) -> impl IntoElement {
+        let open = self.open == Some(which);
+        let list = open.then(|| {
+            let list = card(self, cx);
+            self.closing(list, cx)
+        });
+        div()
+            .relative()
+            .child(
+                tab(id, name, open)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(which, cx))),
+            )
+            .children(list.map(|list| deferred(list).with_priority(2)))
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let info = self.info.clone();
+        let idle = self.busy.is_none();
+        let roomy = theme::vertical() || theme::side_width() < 480.;
+        div()
+            .id("toolbar")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .h(px(TOOLBAR))
+            .pl(px(12.))
+            .pr(px(16.))
+            .bg(theme::surface())
+            .border_b_1()
+            .border_color(theme::border())
+            .child(self.tab_with_menu(Dropdown::Open, "open", "Open", cx, Self::open_menu))
+            .when(info.is_some() && idle, |d| {
+                d.child(self.tab_with_menu(
+                    Dropdown::Analysis,
+                    "analysis",
+                    "Analysis",
+                    cx,
+                    Self::analysis_menu,
+                ))
+                .child(self.tab_with_menu(Dropdown::Image, "image", "Image", cx, Self::image_menu))
+                .child(self.tab_with_menu(
+                    Dropdown::Save,
+                    "save",
+                    "Save",
+                    cx,
+                    Self::save_menu,
+                ))
+            })
+            .child(div().flex_1())
+            .when_some(info.filter(|_| roomy), |d, info| {
+                let name =
+                    |n: &'static str| div().text_size(px(9.)).text_color(theme::faint()).child(n);
+                let figure = |v: String| {
+                    div()
+                        .font_family(theme::MONO)
+                        .text_size(px(10.5))
+                        .text_color(theme::muted())
+                        .mr(px(12.))
+                        .child(v)
+                };
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .child(name("CELLS"))
+                        .child(figure(thousands(info.cells)))
+                        .child(name("GENES"))
+                        .child(figure(thousands(info.genes.len())))
+                        .child(name("ZOOM"))
+                        .child(figure(format!("{:.2}×", self.zoom)))
+                        .child(
+                            div()
+                                .font_family(theme::MONO)
+                                .text_size(px(10.))
+                                .text_color(theme::faint())
+                                .child(format!("{} · {}", clip(&info.title, 24), info.format)),
+                        ),
+                )
+            })
+    }
+
+    fn open_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let recent = settings::recent();
+        menu(260.)
+            .child(
+                item("open-file", "Open a file…", false)
+                    .child(keys("⌘O"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.prompt_open(false, window, cx)),
+                    ),
+            )
+            .when(cfg!(not(target_os = "macos")), |d| {
+                d.child(
+                    item("open-folder", "Open a folder (cpx, zarr, 10x)…", false).on_click(
+                        cx.listener(|this, _, window, cx| this.prompt_open(true, window, cx)),
+                    ),
+                )
+            })
+            .child(divide())
+            .child(heading("SAMPLE"))
+            .child(
+                item("open-sample", "PBMC 3k", false)
+                    .child(label("blood cells, raw counts"))
+                    .on_click(cx.listener(|this, _, _, cx| this.reopen(SAMPLE, false, cx))),
+            )
+            .when(!recent.is_empty(), |d| {
+                d.child(divide()).child(heading("RECENT")).children(
+                    recent.into_iter().enumerate().map(|(i, origin)| {
+                        item(("recent", i), clip(&origin_name(&origin), 38), false).on_click(
+                            cx.listener(move |this, _, _, cx| this.reopen(&origin, false, cx)),
+                        )
+                    }),
+                )
+            })
+    }
+
+    fn analysis_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let info = self.info.as_ref();
+        menu(230.)
+            .child(
+                item("menu-analyse", "Run the analysis", false)
+                    .child(keys("⌘R"))
+                    .on_click(cx.listener(|this, _, _, cx| this.analyse(cx))),
+            )
+            .when(self.can_cluster(), |d| {
+                d.child(
+                    item("menu-cluster", "Find the clusters again", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.cluster(cx))),
+                )
+            })
+            .when(self.suggested.is_some(), |d| {
+                d.child(
+                    item("menu-suggested", "Use the suggested cutoffs", false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.open = None;
+                            this.parts.insert(Part::Cutoffs);
+                            this.use_suggested(cx);
+                        }),
+                    ),
+                )
+            })
+            .child(
+                item("menu-defaults", "Put the settings back", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.open = None;
+                        this.params = Params::default();
+                        this.count_passing(cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .when(info.is_some_and(|i| i.analysed), |d| {
+                d.child(divide()).child(
+                    item("menu-forget", "Go back to the file", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
+                )
+            })
+    }
+
+    fn image_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let (labels, arrows) = {
+            let s = cx.global::<Settings>();
+            (s.labels, s.arrows)
+        };
+        menu(220.)
+            .child(
+                item("menu-labels", "Group names on the cells", labels).on_click(cx.listener(
+                    move |this, _, _, cx| this.change_settings(cx, |s| s.labels = !labels),
+                )),
+            )
+            .child(item("menu-arrows", "Short axes", arrows).on_click(
+                cx.listener(move |this, _, _, cx| this.change_settings(cx, |s| s.arrows = !arrows)),
+            ))
+            .child(divide())
+            .children(self.palette_items(cx))
+            .child(divide())
+            .child(
+                item("menu-reset", "Reset the view", false)
+                    .child(keys("⌘0"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open = None;
+                        this.reset_zoom();
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn palette_items(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let (palette, ramp) = {
+            let s = cx.global::<Settings>();
+            (s.palette.clone(), s.ramp.clone())
+        };
+        let mut out = vec![heading("GROUPS").into_any_element()];
+        for (key, name) in PALETTES {
+            out.push(
+                item(
+                    SharedString::from(format!("palette-{key}")),
+                    name,
+                    palette == key,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_settings(cx, |s| s.palette = key.into())
+                }))
+                .into_any_element(),
+            );
+        }
+        out.push(heading("NUMBERS").into_any_element());
+        for (key, name) in RAMPS {
+            out.push(
+                item(SharedString::from(format!("ramp-{key}")), name, ramp == key)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_settings(cx, |s| s.ramp = key.into())
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn save_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let log = self.can_show(View::Markers);
+        menu(250.)
+            .child(heading("PLOT"))
+            .child(
+                item("save-png", "Picture (PNG)…", false)
+                    .child(keys("⌘S"))
+                    .on_click(cx.listener(|this, _, _, cx| this.save_plot("plot.png", cx))),
+            )
+            .child(
+                item("save-svg", "Vector (SVG)…", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_plot("plot.svg", cx))),
+            )
+            .child(
+                item("save-pdf", "Document (PDF)…", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_plot("plot.pdf", cx))),
+            )
+            .child(divide())
+            .child(heading("DATA"))
+            .child(
+                item("save-h5ad", "AnnData (h5ad)…", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_data("cellview.h5ad", cx))),
+            )
+            .child(
+                item("save-cpx", "Cytoplex (cpx)…", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_data("cellview.cpx", cx))),
+            )
+            .when(log, |d| {
+                d.child(
+                    item("save-markers", "Marker genes (CSV)…", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.save_markers(cx))),
+                )
+            })
+            .child(divide())
+            .child(
+                item("save-script", "All of it as Python…", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_script(cx))),
+            )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The panel
+// ---------------------------------------------------------------------------
+
+impl Viewer {
+    fn masthead(&self) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .px(px(20.))
+            .child(
+                gpui::img(self.mark[usize::from(theme::dark())].clone())
+                    .size(px(26.))
+                    .flex_none(),
+            )
+            .child(
+                div()
+                    .font_family(theme::ROUNDED)
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_size(px(20.))
+                    .line_height(px(26.))
+                    .whitespace_nowrap()
+                    .text_color(theme::ink())
+                    .child("cellview"),
+            )
+    }
+
+    fn search_field(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let text = self.input.read(cx).text().to_string();
+        let empty = text.trim().is_empty();
+        let path = self.info.is_none() || looks_like_path(&text);
+        let ready = if path { !empty } else { !self.hits.is_empty() };
+        let hint = match (&self.info, empty) {
+            (None, _) => "h5ad, 10x h5 or folder, zarr or cpx; or drop it here",
+            (Some(_), true) => "Colours the cells, and joins the gene plots",
+            (Some(_), false) if path => "↵ to open it here",
+            (Some(_), false) => "↑↓ to choose · ↵ to show · esc to close",
+        };
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(20.))
+            .child(
+                div()
+                    .id("search-field")
+                    .debug_selector(|| "search-field".into())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(40.))
+                    .pl(px(12.))
+                    .pr(px(7.))
+                    .rounded(px(9.))
+                    .bg(if focused {
+                        theme::surface()
+                    } else {
+                        theme::sunken()
+                    })
+                    .border_1()
+                    .border_color(if focused {
+                        theme::border_focus()
+                    } else {
+                        theme::border()
+                    })
+                    .text_size(px(12.5))
+                    .text_color(theme::text())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(!empty, |d| d.font_family(theme::MONO))
+                            .child(self.input.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("run")
+                            .debug_selector(|| "run".into())
+                            .flex_none()
+                            .h(px(26.))
+                            .px(px(9.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .text_size(px(11.))
+                            .when(ready, |d| {
+                                d.bg(theme::ink())
+                                    .text_color(theme::on_ink())
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.86))
+                            })
+                            .when(!ready, |d| {
+                                d.border_1()
+                                    .border_color(theme::border())
+                                    .text_color(theme::faint())
+                            })
+                            .child("↵")
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme::faint())
+                    .child(hint),
+            )
+            .when(self.listing, |d| {
+                d.child(deferred(self.results(&text, cx)).with_priority(2))
+            })
+    }
+
+    fn results(&self, text: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        // Twelve at a time, with the one chosen always among them.
+        let from = self.highlight.saturating_sub(11);
+        for (i, hit) in self.hits.iter().enumerate().skip(from).take(12) {
+            rows.push(
+                div()
+                    .id(("hit", i))
+                    .debug_selector(move || format!("hit-{i}"))
+                    .flex()
+                    .items_baseline()
+                    .justify_between()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(i == self.highlight, |d| d.bg(theme::sunken()))
+                    .hover(|s| s.bg(theme::sunken()))
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .text_size(px(11.5))
+                            .text_color(theme::ink())
+                            .child(clip(hit.name(), 30)),
+                    )
+                    .child(label(match hit {
+                        Hit::Gene(_) => "gene",
+                        Hit::Column(_) => "cells",
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_hit(i, cx)))
+                    .into_any_element(),
+            );
+        }
+        div()
+            .absolute()
+            .top(px(44.))
+            .left(px(20.))
+            .w(px(280.))
+            .p(px(4.))
+            .rounded(px(9.))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, swallow)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.listing = false;
+                cx.notify();
+            }))
+            .children(rows)
+            .when(self.hits.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .text_size(px(11.))
+                        .text_color(theme::faint())
+                        .child(format!("Nothing is called “{}”", clip(text.trim(), 24))),
+                )
+            })
+    }
+
+    fn status(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let notes = self
+            .info
+            .as_ref()
+            .filter(|i| !i.notes.is_empty())
+            .map(|i| i.notes.join(" "));
+        if self.error.is_none() && notes.is_none() && self.saved.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .w(px(theme::side_width() - 40.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .text_size(px(11.))
+                .children(self.error.clone().map(|e| {
+                    div()
+                        .debug_selector(|| "error".into())
+                        .text_color(theme::danger())
+                        .child(e)
+                }))
+                .children(self.saved.clone().map(|path| {
+                    let name = origin_name(&path.to_string_lossy());
+                    div()
+                        .id("saved")
+                        .debug_selector(|| "saved".into())
+                        .text_color(theme::muted())
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme::ink()))
+                        .child(format!("Saved {} · show it", clip(&name, 30)))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path)))
+                }))
+                .children(notes.map(|n| div().text_color(theme::muted()).child(n)))
+                .into_any_element(),
+        )
+    }
+
+    fn examples(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let recent = settings::recent();
+        let row = |id: gpui::ElementId, name: String, note: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .items_baseline()
+                .gap(px(8.))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(theme::text())
+                        .hover(|s| s.text_color(theme::ink()))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme::faint())
+                        .child(note),
+                )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .child(label(spaced("SAMPLE")))
+            .child(
+                row(
+                    "sample".into(),
+                    "PBMC 3k".into(),
+                    "2,700 blood cells, raw counts",
+                )
+                .debug_selector(|| "sample".into())
+                .on_click(cx.listener(|this, _, _, cx| this.reopen(SAMPLE, false, cx))),
+            )
+            .when(!recent.is_empty(), |d| {
+                d.child(div().h(px(8.)))
+                    .child(label(spaced("RECENT")))
+                    .children(recent.into_iter().take(6).enumerate().map(|(i, origin)| {
+                        row(("again", i).into(), clip(&origin_name(&origin), 40), "").on_click(
+                            cx.listener(move |this, _, _, cx| this.reopen(&origin, false, cx)),
+                        )
+                    }))
+            })
+            .into_any_element()
+    }
+
+    /// The parts of the panel for what is open.
+    fn sections(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut out = vec![self.summary(info).into_any_element()];
+        if self.grouping.is_some() {
+            out.push(self.group_part(info, cx));
+        }
+        out.push(self.gene_part(cx));
+        if !info.columns.is_empty() {
+            out.push(self.column_part(info, cx));
+        }
+        if info.has_counts {
+            out.push(self.cutoff_part(info, cx));
+        }
+        out.push(self.step_part(info, cx));
+        if !info.analysed && info.has_counts && self.parts.contains(&Part::Cutoffs) {
+            // What is wanted first of raw counts is the analysis.
+            let steps = out.pop();
+            let cutoffs = out.pop();
+            out.splice(1..1, cutoffs.into_iter().chain(steps));
+        }
+        out
+    }
+
+    fn summary(&self, info: &Info) -> impl IntoElement {
+        let from = Path::new(&info.path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let source = if self.origin.as_deref() == Some(SAMPLE) {
+            "PBMC 3k, from 10x Genomics".to_string()
+        } else {
+            let home = dirs::home_dir().unwrap_or_default();
+            let from = match Path::new(&from).strip_prefix(&home) {
+                Ok(rest) => format!("~/{}", rest.display()),
+                Err(_) => from,
+            };
+            let chars = from.chars().count();
+            match chars {
+                0..=40 => from,
+                _ => format!("…{}", from.chars().skip(chars - 39).collect::<String>()),
+            }
+        };
+        let kept = if info.cells < info.cells_read {
+            format!(
+                "{} of {} cells kept",
+                thousands(info.cells),
+                thousands(info.cells_read)
+            )
+        } else {
+            match info.layer_kind.as_str() {
+                "counts" => "raw counts".into(),
+                "log" => "log-normalised values".into(),
+                "normalized" => "normalised values".into(),
+                _ => "values of an unknown kind".to_string(),
+            }
+        };
+        card()
+            .debug_selector(|| "summary".into())
+            .mb(px(12.))
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme::ink())
+                    .child(clip(&info.title, 34)),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme::muted())
+                    .child(source),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(theme::muted())
+                    .child(kept),
+            )
+            .child(
+                div()
+                    .mt(px(10.))
+                    .flex()
+                    .gap(px(6.))
+                    .child(tile(thousands(info.cells), "cells"))
+                    .child(tile(thousands(info.genes.len()), "genes"))
+                    .child(tile(
+                        if self.groups.is_empty() {
+                            "–".into()
+                        } else {
+                            thousands(self.groups.len())
+                        },
+                        "groups",
+                    )),
+            )
+    }
+
+    fn fold(
+        &self,
+        part: Part,
+        id: &'static str,
+        name: &'static str,
+        note: Option<String>,
+        cx: &mut Context<Self>,
+        body: impl FnOnce(&Self, &mut Context<Self>) -> gpui::AnyElement,
+    ) -> gpui::AnyElement {
+        let open = self.parts.contains(&part);
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .py(px(9.))
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .cursor_pointer()
+                    .text_color(theme::text())
+                    .hover(|s| s.text_color(theme::ink()))
+                    .child(div().flex_none().text_size(px(11.5)).child(name))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_end()
+                            .text_size(px(10.5))
+                            .text_color(theme::muted())
+                            .children(note),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(10.))
+                            .flex()
+                            .justify_center()
+                            .text_size(px(13.))
+                            .line_height(px(13.))
+                            .text_color(theme::muted())
+                            .child(if open { "−" } else { "+" }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.parts.remove(&part) {
+                            this.parts.insert(part);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| d.child(div().pb(px(12.)).child(body(self, cx))))
+            .into_any_element()
+    }
+
+    fn group_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let column = self.grouping.clone().unwrap_or_default();
+        let can_rank = self.can_show(View::Markers);
+        let total = info.cells.max(1);
+        self.fold(
+            Part::Groups,
+            "part-groups",
+            "Groups",
+            Some(clip(&column, 26)),
+            cx,
+            |this, cx| {
+                let markers = this.markers.as_ref().filter(|(c, _)| *c == column);
+                let rows = this.groups.iter().enumerate().map(|(i, g)| {
+                    let genes = markers
+                        .and_then(|(_, sets)| sets.iter().find(|s| s.group == g.name))
+                        .map(|s| s.genes.iter().take(4).cloned().collect::<Vec<_>>())
+                        .unwrap_or_default();
+                    this.group_row(i, g, genes, total, cx)
+                });
+                let rows: Vec<_> = rows.collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children(rows)
+                    .when(can_rank && markers.is_none(), |d| {
+                        d.child(div().pt(px(8.)).flex().child(if this.finding {
+                            label("Comparing the groups…").into_any_element()
+                        } else {
+                            secondary("find-markers", "Find marker genes")
+                                .on_click(cx.listener(|this, _, _, cx| this.find_markers(cx)))
+                                .into_any_element()
+                        }))
+                    })
+                    .children(this.markers_error.clone().map(|e| {
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme::danger())
+                            .child(e)
+                    }))
+                    .into_any_element()
+            },
+        )
+    }
+
+    fn group_row(
+        &self,
+        i: usize,
+        g: &Group,
+        genes: Vec<crate::data::Marker>,
+        total: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let chosen = self.view == View::Volcano && self.chosen.as_ref() == Some(&g.name);
+        let editing = match &self.editing {
+            Some((Editing::Group(name), field, _)) if *name == g.name => Some(field.clone()),
+            _ => None,
+        };
+        let (name, to_edit) = (g.name.clone(), g.name.clone());
+        let share = 100. * g.cells as f64 / total as f64;
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(("group", i))
+                    .debug_selector(move || format!("group-{i}"))
+                    .group("group-row")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(22.))
+                    .mx(px(-6.))
+                    .px(px(6.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(chosen, |d| d.bg(theme::sunken()))
+                    .hover(|s| s.bg(theme::sunken()))
+                    .tooltip(tip(format!(
+                        "{share:.1}% of the cells · double-click to name"
+                    )))
+                    .child(div().flex_none().size(px(8.)).rounded_full().bg(g.hue()))
+                    .child(match editing {
+                        Some(field) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(4.))
+                            .rounded(px(4.))
+                            .bg(theme::surface())
+                            .border_1()
+                            .border_color(theme::border_focus())
+                            .text_size(px(11.))
+                            .on_mouse_down(MouseButton::Left, swallow)
+                            .child(field)
+                            .into_any_element(),
+                        None => div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_size(px(11.))
+                            .text_color(theme::text())
+                            .child(clip(&g.name, 30))
+                            .into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(theme::MONO)
+                            .text_size(px(10.))
+                            .text_color(theme::muted())
+                            .child(thousands(g.cells)),
+                    )
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                        if e.click_count() >= 2 {
+                            return this.edit(Editing::Group(to_edit.clone()), window, cx);
+                        }
+                        this.chosen = Some(name.clone());
+                        // The cells in their groups again, after a gene.
+                        if this.view == View::Embedding && this.by != this.grouping {
+                            this.by = this.grouping.clone();
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(!genes.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .pl(px(16.))
+                        .pb(px(5.))
+                        .children(genes.into_iter().enumerate().map(|(k, m)| {
+                            let hint = format!(
+                                "log fold change {} · adjusted p {}",
+                                m.change.map_or("–".into(), |v| format!("{v:.2}")),
+                                m.p.map_or("–".into(), |v| format!("{v:.1e}")),
+                            );
+                            let gene = m.gene.clone();
+                            chip(
+                                ("marker", i * 100 + k),
+                                clip(&m.gene, 16),
+                                self.by.as_ref() == Some(&m.gene),
+                            )
+                            .debug_selector(move || format!("marker-{i}-{k}"))
+                            .tooltip(tip(hint))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.choose_gene(&gene, cx)),
+                            )
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn gene_part(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let n = self.genes.len();
+        let note = if n == 0 {
+            "the markers".to_string()
+        } else {
+            n.to_string()
+        };
+        self.fold(
+            Part::Genes,
+            "part-genes",
+            "Genes to plot",
+            Some(note),
+            cx,
+            |this, cx| {
+                if this.genes.is_empty() {
+                    return div()
+                        .text_size(px(10.5))
+                        .text_color(theme::faint())
+                        .child("Dots, Heatmap, Matrix and Stacked draw the marker genes of each group. Search for genes to draw those.")
+                        .into_any_element();
+                }
+                let chips: Vec<_> = this
+                    .genes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, gene)| {
+                        let (show, gone) = (gene.clone(), gene.clone());
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(1.))
+                            .child(
+                                chip(
+                                    ("gene", i),
+                                    clip(gene, 20),
+                                    this.by.as_ref() == Some(gene),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.choose_gene(&show, cx)
+                                })),
+                            )
+                            .child(
+                                div()
+                                    .id(("drop-gene", i))
+                                    .debug_selector(move || format!("drop-gene-{i}"))
+                                    .px(px(3.))
+                                    .text_size(px(11.))
+                                    .text_color(theme::faint())
+                                    .cursor_pointer()
+                                    .hover(|s| s.text_color(theme::ink()))
+                                    .child("×")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.drop_gene(&gone, cx)
+                                    })),
+                            )
+                    })
+                    .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().flex().flex_wrap().gap(px(4.)).children(chips))
+                    .child(
+                        div().flex().child(
+                            secondary("clear-genes", "Draw the markers instead").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.genes.clear();
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                    )
+                    .into_any_element()
+            },
+        )
+    }
+
+    fn column_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let info = info.clone();
+        self.fold(
+            Part::Columns,
+            "part-columns",
+            "About the cells",
+            Some(thousands(info.columns.len())),
+            cx,
+            move |this, cx| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(info.columns.iter().enumerate().map(|(i, c)| {
+                        let (name, usable) = (c.name.clone(), c.kind != Kind::Text);
+                        div()
+                            .id(("column", i))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .h(px(21.))
+                            .mx(px(-6.))
+                            .px(px(6.))
+                            .rounded(px(5.))
+                            .text_size(px(11.))
+                            .when(this.by.as_ref() == Some(&c.name), |d| {
+                                d.bg(theme::sunken()).text_color(theme::ink())
+                            })
+                            .when(usable, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(theme::sunken()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !matches!(this.view, View::Embedding | View::Violin) {
+                                            this.show(View::Embedding, cx);
+                                        }
+                                        this.color_by(name.clone(), cx)
+                                    }))
+                            })
+                            .child(clip(&c.name, 32))
+                            .child(label(column_note(c)))
+                    }))
+                    .into_any_element()
+            },
+        )
+    }
+
+    fn knob_row(&self, knob: Knob, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let editing = match &self.editing {
+            Some((Editing::Knob(k), field, _)) if *k == knob => Some(field.clone()),
+            _ => None,
+        };
+        let button = |up: bool| {
+            let id = format!("{}-{}", knob.id(), if up { "more" } else { "less" });
+            let selector = id.clone();
+            div()
+                .id(gpui::ElementId::from(SharedString::from(id)))
+                .debug_selector(move || selector)
+                .size(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .text_size(px(12.))
+                .text_color(theme::muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                .child(if up { "+" } else { "−" })
+        };
+        let off = knob.get(&self.params).is_none();
+        div()
+            .flex()
+            .items_center()
+            .h(px(24.))
+            .child(
+                div()
+                    .id(SharedString::from(format!("{}-name", knob.id())))
+                    .flex_1()
+                    .text_size(px(11.))
+                    .text_color(theme::text())
+                    .tooltip(tip(knob.tip()))
+                    .child(knob.label()),
+            )
+            .child(button(false).on_click(cx.listener(move |t, _, _, cx| t.turn(knob, false, cx))))
+            .child(match editing {
+                Some(field) => div()
+                    .w(px(54.))
+                    .px(px(4.))
+                    .rounded(px(4.))
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(theme::border_focus())
+                    .font_family(theme::MONO)
+                    .text_size(px(10.5))
+                    .child(field)
+                    .into_any_element(),
+                None => div()
+                    .id(SharedString::from(format!("{}-value", knob.id())))
+                    .debug_selector(move || format!("{}-value", knob.id()))
+                    .w(px(54.))
+                    .flex()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::sunken()))
+                    .font_family(theme::MONO)
+                    .text_size(px(10.5))
+                    .text_color(if off { theme::faint() } else { theme::ink() })
+                    .child(knob.show(&self.params))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.finish_editing(cx);
+                        this.edit(Editing::Knob(knob), window, cx)
+                    }))
+                    .into_any_element(),
+            })
+            .child(button(true).on_click(cx.listener(move |t, _, _, cx| t.turn(knob, true, cx))))
+            .into_any_element()
+    }
+
+    fn cutoff_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let read = info.cells_read;
+        let note = self.passing.map(|n| {
+            if n == read {
+                format!("all {} cells pass", thousands(n))
+            } else {
+                format!("{} of {} pass", thousands(n), thousands(read))
+            }
+        });
+        let suggested = self
+            .suggested
+            .clone()
+            .filter(|s| (s.max_genes, s.max_mito) != (self.params.max_genes, self.params.max_mito));
+        self.fold(
+            Part::Cutoffs,
+            "part-cutoffs",
+            "Quality control",
+            note,
+            cx,
+            move |this, cx| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(Knob::CUTOFFS.map(|k| this.knob_row(k, cx)))
+                    .children(suggested.map(|s| {
+                        let mut words = Vec::new();
+                        if let Some(genes) = s.max_genes {
+                            words.push(format!("≤ {} genes", thousands(genes as usize)));
+                        }
+                        if let Some(mito) = s.max_mito {
+                            words.push(format!("≤ {mito}% mito"));
+                        }
+                        div().pt(px(8.)).flex().child(
+                            secondary(
+                                "use-suggested",
+                                format!("Use suggested: {}", words.join(", ")),
+                            )
+                            .tooltip(tip("5 and 3 deviations from the middle cell"))
+                            .on_click(cx.listener(|this, _, _, cx| this.use_suggested(cx))),
+                        )
+                    }))
+                    .into_any_element()
+            },
+        )
+    }
+
+    fn step_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let analysed = info.analysed;
+        // Whether only the resolution differs from the analysis shown.
+        let only_clusters = analysed && {
+            let mut same = self.params.clone();
+            same.resolution = info.params.resolution;
+            same == info.params
+        };
+        let note = analysed.then(|| {
+            if self.params == info.params {
+                "done".to_string()
+            } else {
+                "changed".to_string()
+            }
+        });
+        let changed = self.params != info.params;
+        self.fold(
+            Part::Steps,
+            "part-steps",
+            "Analysis",
+            note,
+            cx,
+            move |this, cx| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(Knob::STEPS.map(|k| this.knob_row(k, cx)))
+                    .child(
+                        div()
+                            .pt(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(if only_clusters && changed {
+                                primary("cluster", "Find the clusters again")
+                                    .on_click(cx.listener(|this, _, _, cx| this.cluster(cx)))
+                            } else {
+                                primary(
+                                    "analyse",
+                                    if analysed {
+                                        "Run it again"
+                                    } else {
+                                        "Run the analysis"
+                                    },
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.analyse(cx)))
+                            })
+                            .when(analysed, |d| {
+                                d.child(
+                                    secondary("forget", "Back to the file")
+                                        .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            },
+        )
+    }
+
+    fn panel(&self, focused: bool, vertical: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = match &self.info {
+            Some(info) => self.sections(info, cx),
+            None if self.busy.is_some() => Vec::new(),
+            None => vec![self.examples(cx)],
+        };
+        let status = self.status(cx);
+        if !vertical {
+            let inner = theme::side_width() - 40.;
+            return div()
+                .id("side")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(16.))
+                .pt(px(20.))
+                .w(px(theme::side_width()))
+                .h_full()
+                .bg(theme::surface())
+                .child(self.masthead())
+                .child(self.search_field(focused, cx))
+                .child(
+                    div()
+                        .id("panel")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .w(px(inner + 40.))
+                                .px(px(20.))
+                                .pb(px(24.))
+                                .flex()
+                                .flex_col()
+                                .children(status.map(|s| div().pb(px(12.)).child(s)))
+                                .children(sections),
+                        ),
+                );
+        }
+        div()
+            .id("side")
+            .flex()
+            .flex_none()
+            .w_full()
+            .h(px(theme::band_height()))
+            .bg(theme::surface())
+            .child(
+                div()
+                    .id("band-search")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(14.))
+                    .w(px(COLUMN))
+                    .h_full()
+                    .pt(px(18.))
+                    .pb(px(16.))
+                    .border_r_1()
+                    .border_color(theme::border())
+                    .child(self.search_field(focused, cx))
+                    .children(status.map(|s| div().px(px(20.)).child(s))),
+            )
+            .child(
+                div()
+                    .id("panel")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(div().flex().flex_wrap().items_start().pb(px(20.)).children(
+                        sections.into_iter().map(|section| {
+                            div().w(px(COLUMN)).px(px(20.)).pt(px(18.)).child(section)
+                        }),
+                    )),
+            )
+    }
+
+    /// The line between the panel and the view, which can be dragged to give one more
+    /// room and the other less. A double-click puts it back.
+    fn divider(&self, vertical: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let grip = div()
+            .id("divider")
+            .debug_selector(|| "divider".into())
+            .absolute()
+            .when(vertical, |d| {
+                d.left_0()
+                    .right_0()
+                    .top(px(-3.))
+                    .h(px(7.))
+                    .cursor_row_resize()
+            })
+            .when(!vertical, |d| {
+                d.top_0()
+                    .bottom_0()
+                    .left(px(-3.))
+                    .w(px(7.))
+                    .cursor_col_resize()
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if e.click_count >= 2 {
+                        theme::set_side_width(theme::SIDE_WIDTH);
+                        theme::set_band_height(theme::BAND_HEIGHT);
+                        settings::change(cx, |_| {});
+                        cx.notify();
+                        return;
+                    }
+                    this.resizing = true;
+                }),
+            );
+        div()
+            .relative()
+            .flex_none()
+            .bg(if self.resizing {
+                theme::faint()
+            } else {
+                theme::border()
+            })
+            .when(vertical, |d| d.w_full().h(px(1.)))
+            .when(!vertical, |d| d.h_full().w(px(1.)))
+            .child(grip)
+    }
+}
+
+fn column_note(c: &Column) -> String {
+    match c.kind {
+        Kind::Groups => format!("{} groups", c.groups.unwrap_or(0)),
+        Kind::Numbers => "number".into(),
+        Kind::Text => "text".into(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The stage
+// ---------------------------------------------------------------------------
+
+impl Viewer {
+    /// The row over the plot: the views there are of these data.
+    fn views(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let info = self.info.clone();
+        let embeddings: Vec<gpui::AnyElement> = info
+            .iter()
+            .flat_map(|i| i.embeddings.iter().take(4))
+            .map(|name| {
+                let on = self.view == View::Embedding && self.embedding.as_ref() == Some(name);
+                let (id, to) = (format!("view-{name}"), name.clone());
+                pill(SharedString::from(id.clone()), embedding_label(name), on)
+                    .debug_selector(move || id)
+                    .tooltip(tip(View::Embedding.tip()))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.show_embedding(to.clone(), cx)),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let plain = |views: &[View]| -> Vec<gpui::AnyElement> {
+            views
+                .iter()
+                .copied()
+                .filter(|v| self.can_show(*v))
+                .map(|v| {
+                    let id = format!("view-{}", v.key());
+                    pill(SharedString::from(id.clone()), v.label(), self.view == v)
+                        .debug_selector(move || id)
+                        .tooltip(tip(v.tip()))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show(v, cx)))
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let plots = plain(&View::PLOTS);
+        let checks = plain(&[View::Quality, View::Elbow]);
+        div()
+            .absolute()
+            .top(px(12.))
+            .left(px(16.))
+            .right(px(16.))
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap(px(8.))
+            .children(
+                [embeddings, plots, checks]
+                    .into_iter()
+                    .filter(|g| !g.is_empty())
+                    .map(|g| {
+                        group(g).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    }),
+            )
+    }
+
+    fn pill_with_menu(
+        &self,
+        which: Dropdown,
+        id: &'static str,
+        name: String,
+        cx: &mut Context<Self>,
+        list: impl FnOnce(&Self, &mut Context<Self>) -> Vec<gpui::AnyElement>,
+    ) -> gpui::AnyElement {
+        let open = self.open == Some(which);
+        let list = open.then(|| {
+            let items = list(self, cx);
+            let card = menu(230.).relative().top_0().left_0().child(
+                div()
+                    .id("menu-items")
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .max_h(px(340.))
+                    .overflow_y_scroll()
+                    .children(items),
+            );
+            self.closing(card, cx)
+        });
+        div()
+            .relative()
+            .child(
+                pill(id, name, false)
+                    .debug_selector(move || id.into())
+                    .when(open, |d| d.bg(theme::sunken()).text_color(theme::ink()))
+                    // The menu closes on a press outside it, which this is too: it
+                    // would close and open again.
+                    .on_mouse_down(MouseButton::Left, swallow)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(which, cx))),
+            )
+            .children(list.map(|list| hang(list, true)))
+            .into_any_element()
+    }
+
+    /// The row under the plot: what this view can be asked to do.
+    fn controls(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let info = self.info.clone()?;
+        let mut pills: Vec<gpui::AnyElement> = Vec::new();
+        let by = self.by.clone().unwrap_or_else(|| "nothing".into());
+        let columns = |kinds: &'static [Kind]| {
+            info.columns
+                .iter()
+                .filter(|c| kinds.contains(&c.kind))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        if self.view == View::Embedding {
+            let columns = columns(&[Kind::Groups, Kind::Numbers]);
+            pills.push(self.pill_with_menu(
+                Dropdown::By,
+                "color-by",
+                format!("Colour: {} ▾", clip(&by, 24)),
+                cx,
+                |this, cx| {
+                    let genes = this.genes.iter().map(|g| (g.clone(), "gene".to_string()));
+                    columns
+                        .iter()
+                        .map(|c| (c.name.clone(), column_note(c)))
+                        .chain(genes)
+                        .enumerate()
+                        .map(|(i, (name, note))| {
+                            let on = this.by.as_ref() == Some(&name);
+                            item(("by", i), clip(&name, 24), on)
+                                .child(label(note))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.color_by(name.clone(), cx)
+                                }))
+                                .into_any_element()
+                        })
+                        .collect()
+                },
+            ));
+            let (labels, arrows) = {
+                let s = cx.global::<Settings>();
+                (s.labels, s.arrows)
+            };
+            if info.kind(&by) == Some(Kind::Groups) {
+                pills.push(
+                    pill("labels", "Names on cells", labels)
+                        .debug_selector(|| "labels".into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change_settings(cx, |s| s.labels = !labels)
+                        }))
+                        .into_any_element(),
+                );
+            }
+            pills.push(
+                pill("arrows", "Short axes", arrows)
+                    .debug_selector(|| "arrows".into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_settings(cx, |s| s.arrows = !arrows)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if self.view.takes_group() {
+            let columns = columns(&[Kind::Groups]);
+            let now = self.grouping.clone().unwrap_or_default();
+            pills.push(self.pill_with_menu(
+                Dropdown::GroupBy,
+                "group-by",
+                format!("Groups: {} ▾", clip(&now, 24)),
+                cx,
+                |this, cx| {
+                    columns
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            let name = c.name.clone();
+                            item(
+                                ("grouping", i),
+                                clip(&c.name, 24),
+                                this.grouping.as_ref() == Some(&c.name),
+                            )
+                            .child(label(column_note(c)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.group_by(name.clone(), cx)),
+                            )
+                            .into_any_element()
+                        })
+                        .collect()
+                },
+            ));
+        }
+        if self.view == View::Volcano {
+            let now = self.chosen.clone().unwrap_or_default();
+            pills.push(self.pill_with_menu(
+                Dropdown::Chosen,
+                "chosen",
+                format!("{} against the rest ▾", clip(&now, 20)),
+                cx,
+                |this, cx| {
+                    this.groups
+                        .iter()
+                        .enumerate()
+                        .map(|(i, g)| {
+                            let name = g.name.clone();
+                            item(
+                                ("chosen", i),
+                                clip(&g.name, 28),
+                                this.chosen.as_ref() == Some(&g.name),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.chosen = Some(name.clone());
+                                this.open = None;
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                        })
+                        .collect()
+                },
+            ));
+        }
+        if matches!(self.view, View::Embedding | View::Violin) {
+            pills.push(self.pill_with_menu(
+                Dropdown::Palette,
+                "palette",
+                "Palette ▾".into(),
+                cx,
+                |this, cx| this.palette_items(cx),
+            ));
+        }
+        if self.zoom > 1.001 {
+            pills.push(
+                pill("reset-zoom", format!("{:.1}× · Reset", self.zoom), false)
+                    .debug_selector(|| "reset-zoom".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reset_zoom();
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if pills.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .bottom(px(22.))
+                .left(px(16.))
+                .right(px(16.))
+                .flex()
+                .justify_center()
+                .child(
+                    group(pills).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                ),
+        )
+    }
+
+    fn working(&self, busy: &Busy, cx: &mut Context<Self>) -> impl IntoElement {
+        let percent = busy.fraction.map(|f| format!("{:.0}%", f * 100.0));
+        let bar = div()
+            .relative()
+            .h(px(4.))
+            .w_full()
+            .rounded_full()
+            .bg(theme::sunken())
+            .overflow_hidden()
+            .child(match busy.fraction {
+                Some(f) => div()
+                    .h_full()
+                    .w(relative(f.clamp(0.005, 1.0)))
+                    .rounded_full()
+                    .bg(theme::ink())
+                    .into_any_element(),
+                None => div()
+                    .id("indeterminate")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(relative(0.28))
+                    .rounded_full()
+                    .bg(theme::ink())
+                    .with_animation(
+                        "travel",
+                        Animation::new(Duration::from_millis(1600)).repeat(),
+                        |el, delta| el.left(relative(-0.28 + delta * 1.28)),
+                    )
+                    .into_any_element(),
+            });
+        let log: Vec<String> = busy.log.iter().rev().take(6).rev().cloned().collect();
+        div()
+            .absolute()
+            .inset_0()
+            .bg(theme::paper())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .debug_selector(|| "working".into())
+                    .w(px(430.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(11.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(theme::ink())
+                                    .child(busy.title.clone()),
+                            )
+                            .children(percent.map(|p| {
+                                div()
+                                    .font_family(theme::MONO)
+                                    .text_size(px(11.5))
+                                    .text_color(theme::muted())
+                                    .child(p)
+                            })),
+                    )
+                    .child(bar)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .h(px(20.))
+                            .child(
+                                div()
+                                    .font_family(theme::MONO)
+                                    .text_size(px(10.5))
+                                    .text_color(theme::muted())
+                                    .child(clip(&busy.text, 58)),
+                            )
+                            .child(
+                                div()
+                                    .id("stop")
+                                    .debug_selector(|| "stop".into())
+                                    .px(px(7.))
+                                    .py(px(2.))
+                                    .rounded(px(5.))
+                                    .text_size(px(11.))
+                                    .text_color(theme::muted())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                                    .child("Stop")
+                                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .font_family(theme::MONO)
+                            .text_size(px(10.))
+                            .text_color(theme::faint())
+                            .children(log.into_iter().map(|line| div().child(clip(&line, 68)))),
+                    ),
+            )
+    }
+
+    fn hover_card(&self, window: &Window) -> Option<gpui::AnyElement> {
+        let (lines, at) = self.hover.as_ref()?;
+        let stage = stage_size(window);
+        let left = if theme::vertical() {
+            0.
+        } else {
+            theme::side_width() + 1.
+        };
+        let top =
+            crate::ui::workspace::TAB_BAR + TOOLBAR + if theme::vertical() { MASTHEAD } else { 0. };
+        let at = *at - point(px(left), px(top));
+        let mut tip = div().absolute();
+        tip = if at.x > stage.width * 0.6 {
+            tip.right(stage.width - at.x + px(14.))
+        } else {
+            tip.left(at.x + px(14.))
+        };
+        tip = if at.y < stage.height * 0.7 {
+            tip.top(at.y + px(14.))
+        } else {
+            tip.bottom(stage.height - at.y + px(14.))
+        };
+        Some(
+            tip.child(
+                div()
+                    .debug_selector(|| "hover".into())
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(theme::border())
+                    .shadow_md()
+                    .children(lines.iter().map(|(name, value)| {
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme::muted())
+                                    .child(clip(name, 28)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme::MONO)
+                                    .text_size(px(10.5))
+                                    .text_color(theme::ink())
+                                    .child(clip(value, 36)),
+                            )
+                    })),
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn message(lines: Vec<SharedString>) -> impl IntoElement {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .children(lines.into_iter().enumerate().map(|(i, line)| {
+                div()
+                    .max_w(px(440.))
+                    .text_size(px(if i == 0 { 12. } else { 10.5 }))
+                    .text_color(theme::faint())
+                    .child(line)
+            }))
+    }
+
+    fn stage(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let idle = self.busy.is_none();
+        let loaded = self.info.is_some();
+        let place = self.place(window);
+        let painted = self.painted.clone();
+        let image = self.picture.as_ref().map(|p| p.image.clone());
+        let blank = loaded && !self.can_show(self.view);
+        div()
+            .id("stage")
+            .debug_selector(|| "stage".into())
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(if loaded { theme::page() } else { theme::paper() })
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_stage_down))
+            .on_mouse_move(cx.listener(Self::on_stage_move))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over && this.hover.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(
+                canvas(
+                    move |bounds, _, _| Bounds::new(bounds.origin + place.origin, place.size),
+                    move |_, place, window, _| {
+                        painted.set(place);
+                        if let Some(image) = image {
+                            let _ = window.paint_image(place, px(0.).into(), image, 0, false);
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .when(!loaded && idle, |d| {
+                d.child(Self::message(vec![
+                    "Open single-cell data to begin".into(),
+                    "Drop a file on the window, or try the sample in the panel".into(),
+                ]))
+            })
+            .when(blank && idle, |d| {
+                d.child(Self::message(vec![
+                    "There is nothing to draw of these cells yet".into(),
+                    "Run the analysis to find clusters and a map of the cells".into(),
+                ]))
+            })
+            .when(idle && self.drawing.is_none(), |d| {
+                d.children(
+                    self.refused
+                        .clone()
+                        .filter(|_| self.picture.is_none())
+                        .map(|(_, why)| {
+                            div()
+                                .debug_selector(|| "refused".into())
+                                .absolute()
+                                .inset_0()
+                                .child(Self::message(vec![why]))
+                        }),
+                )
+            })
+            .when(loaded && idle, |d| {
+                d.child(self.views(cx))
+                    .children(self.controls(cx))
+                    .children(self.hover_card(window))
+                    // Most plots are there before this is seen.
+                    .when(self.drawing.is_some(), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom(px(24.))
+                                .right(px(20.))
+                                .text_size(px(10.))
+                                .text_color(theme::faint())
+                                .child("drawing…")
+                                .with_animation(
+                                    ("late", self.revision),
+                                    Animation::new(Duration::from_millis(600)),
+                                    |el, t| el.opacity(if t < 0.6 { 0. } else { 1. }),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(4.))
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .text_size(px(9.5))
+                            .text_color(theme::faint())
+                            .child(
+                                "point at a mark to read it · scroll to zoom · drag to move · double-click to reset",
+                            ),
+                    )
+            })
+            .children(self.busy.as_ref().map(|b| self.working(b, cx)))
+    }
+}
+
+impl Render for Viewer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_up(window, cx);
+        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
+        let vertical = theme::vertical();
+        let panel = self.panel(focused, vertical, cx).into_any_element();
+        let divider = self.divider(vertical, cx).into_any_element();
+        let stage = self.stage(window, cx).into_any_element();
+        let parts = if vertical {
+            // The name of the app over the view, as a page's masthead is over its
+            // picture.
+            let masthead = div()
+                .flex_none()
+                .w_full()
+                .h(px(MASTHEAD))
+                .pt(px(13.))
+                .bg(theme::surface())
+                .border_b_1()
+                .border_color(theme::border())
+                .child(self.masthead())
+                .into_any_element();
+            vec![masthead, stage, divider, panel]
+        } else {
+            vec![panel, divider, stage]
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme::paper())
+            .text_color(theme::text())
+            .track_focus(&self.focus)
+            // Before anything under the pointer hears of the press.
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.shut = None))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .child(self.toolbar(cx))
+            .child(
+                div()
+                    .flex()
+                    .when(vertical, |d| d.flex_col())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .children(parts),
+            )
+    }
+}
+
+#[cfg(test)]
+impl Viewer {
+    /// What the tests look at, in one line.
+    pub fn seen(&self) -> Seen {
+        Seen {
+            cells: self.info.as_ref().map(|i| i.cells),
+            view: self.view,
+            by: self.by.clone(),
+            grouping: self.grouping.clone(),
+            genes: self.genes.clone(),
+            groups: self.groups.iter().map(|g| g.name.clone()).collect(),
+            passing: self.passing,
+            zoom: self.zoom,
+            error: self
+                .error
+                .as_ref()
+                .or(self.refused.as_ref().map(|r| &r.1))
+                .map(|e| e.to_string()),
+            picture: self.picture.as_ref().map(|p| p.key.clone()),
+            hover: self.hover.as_ref().map(|h| h.0.clone()),
+            params: self.params.clone(),
+            markers: self.markers.is_some(),
+            menu: self.open.is_some(),
+            listing: self.listing,
+            saved: self.saved.clone(),
+        }
+    }
+
+    /// Whether nothing more is on its way.
+    pub fn settled(&self) -> bool {
+        let done = self.picture.is_some() || self.refused.is_some() || !self.can_show(self.view);
+        self.busy.is_none() && self.drawing.is_none() && !self.finding && done
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub struct Seen {
+    pub cells: Option<usize>,
+    pub view: View,
+    pub by: Option<String>,
+    pub grouping: Option<String>,
+    pub genes: Vec<String>,
+    pub groups: Vec<String>,
+    pub passing: Option<usize>,
+    pub zoom: f32,
+    pub error: Option<String>,
+    pub picture: Option<String>,
+    pub hover: Option<Vec<(String, String)>>,
+    pub params: Params,
+    pub markers: bool,
+    pub menu: bool,
+    pub listing: bool,
+    pub saved: Option<PathBuf>,
+}
