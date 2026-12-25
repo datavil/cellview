@@ -611,7 +611,9 @@ pub struct Opt {
     pub step: Option<f64>,
     /// Where the first press starts from.
     pub start: Option<f64>,
-    /// What a figure is called while there is none.
+    /// What is wrong with what was typed.
+    pub trouble: Option<String>,
+    /// What a figure is called while there is none, or an example of code.
     pub unset: Option<String>,
     /// The option of the layer this one is about.
     pub under: Option<String>,
@@ -628,6 +630,7 @@ pub enum OptKind {
     Choice,
     Text,
     Color,
+    Code,
 }
 
 /// A colour as it was typed, `#abc` and `aabbcc` too.
@@ -682,7 +685,7 @@ impl Opt {
             return Some(self.default.clone());
         }
         match self.kind {
-            OptKind::Text => Some(json!(text)),
+            OptKind::Text | OptKind::Code => Some(json!(text)),
             OptKind::Color => hex(text).map(Value::String),
             _ => {
                 let v: f64 = text.replace(',', "").parse().ok()?;

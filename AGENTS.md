@@ -73,6 +73,9 @@ Update `CHANGELOG.md` and `README.md` when what a user sees changes.
   or a `Call` in `additions`, which makes it in the plot and in the script alike. List
   none that would do nothing: a test changes each and compares the pictures. What belongs
   to a layer goes in `layer_details`: it is listed `under` its switch while that is on.
+- What is typed for a plot (`kwargs` and `layers` in its `tune`) becomes `Typed` in
+  `cellview_options.py`: a value in the window, itself in the script. `sound` leaves out what does
+  not work and says why, so draw through it. Names it may use are in `vocabulary`.
 - A grid is a plot whose spec has `panels`, the specs of others. Each plot's cells are in its
   `tune` as `grid_cols` and `grid_rows`, which `panels_of` takes out before it is drawn.
   `View::Grid` is not in `KINDS`.

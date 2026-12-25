@@ -1407,6 +1407,22 @@ mod tests {
         let now = changed(cx, "an end put back");
         assert!(now.tune.get("y_from").is_none());
 
+        // Python is typed too: what works is drawn, and of the rest it is said why not.
+        set(cx, "option-layers");
+        cx.simulate_input("theme_bw()");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(changed(cx, "a layer").tune["layers"], "theme_bw()");
+        assert!(cx.debug_bounds("trouble-layers").is_none());
+        set(cx, "option-layers");
+        cx.simulate_input("geom_foo()");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(changed(cx, "no layer").tune["layers"], "geom_foo()");
+        assert!(cx.debug_bounds("trouble-layers").is_some());
+        set(cx, "option-layers");
+        cx.simulate_keystrokes("backspace enter");
+        let now = changed(cx, "nothing typed");
+        assert!(now.tune.get("layers").is_none());
+
         // It belongs to this plot, and is there on coming back to it.
         click(cx, "view-quality");
         let other = until(&view, cx, "another", |s| s.view == View::Quality);

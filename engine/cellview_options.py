@@ -11,6 +11,8 @@ a script says what the window did.
 
 from __future__ import annotations
 
+import ast
+import functools
 import re
 
 ACCENT, INK = "#e4572e", "#1f1f1f"
@@ -64,6 +66,11 @@ def bound(key, label, unset="auto"):
 
 def text(key, label):
     return {"key": key, "label": label, "kind": "text", "default": None}
+
+
+def code(key, label, hint):
+    """Python that is typed. `hint` is an example of it."""
+    return {"key": key, "label": label, "kind": "code", "default": None, "unset": hint}
 
 
 def choice(key, label, choices, default=None, unset="As drawn"):
@@ -438,8 +445,14 @@ def options(view: str, facts: dict) -> list[dict]:
 
     tune = facts.get("tune") or {}
     layers = with_details(layers, layer_details(view, facts), tune)
-    found = (("Layers", layers), ("Values", values), ("Scales", scales), ("Labels", labels),
-             ("Theme", look))
+    trouble = facts.get("trouble") or {}
+    typed = [
+        code("kwargs", "Arguments of the plot", "size=2, alpha=0.4"),
+        code("layers", "Layers to add", "stream()" if view in MAPS else "geom_rug() + theme_bw()"),
+    ]
+    typed = [{**o, "trouble": trouble.get(o["key"])} for o in typed]
+    found = (("Layers", layers), ("Code", typed), ("Values", values), ("Scales", scales),
+             ("Labels", labels), ("Theme", look))
     idle = set()
     if tune.get("legend") == "none" or (
         view == "embedding" and facts.get("labels") and facts["by"] == "groups"
@@ -471,7 +484,7 @@ def cleaned(sections: list[dict], tune: dict | None) -> dict:
                 continue
         elif kind == "switch" and not isinstance(value, bool):
             continue
-        elif kind == "text" and not (isinstance(value, str) and value.strip()):
+        elif kind in ("text", "code") and not (isinstance(value, str) and value.strip()):
             continue
         elif kind == "choice" and all(c["value"] != value for c in option["choices"]):
             continue
@@ -548,8 +561,91 @@ ARGUMENTS = {
 }
 
 
-def arguments(view: str, tune: dict) -> dict:
-    """What the function that draws the plot is told."""
+# The layers of Cellestial, which are typed without `cl.` as those of ggrust are.
+LAYERS = ("arrow_axis", "borders", "bracket", "cluster_outlines", "highlight", "ondata_legend", "stream")
+# What the script needs for the names in typed code.
+IMPORTS = ["from ggrust import *", f"from cellestial import {', '.join(LAYERS)}"]
+
+
+@functools.cache
+def vocabulary() -> dict:
+    """The names that typed code can use. Python's own that open files or run programs
+    are not among them: a plot needs none, and it may be code copied from somewhere."""
+    import builtins
+
+    import cellestial as cl
+    import ggrust
+    import polars as pl
+
+    plain = ("abs", "bool", "dict", "float", "int", "len", "list", "max", "min", "range", "round",
+             "set", "sorted", "str", "sum", "tuple", "zip")
+    return {
+        **{name: getattr(ggrust, name) for name in ggrust.__all__},
+        **{name: getattr(cl, name) for name in LAYERS},
+        "cl": cl, "ggrust": ggrust, "pl": pl,
+        "__builtins__": {name: getattr(builtins, name) for name in plain},
+    }
+
+
+class Typed:
+    """A piece of typed code: a value in the window, and itself in the script."""
+
+    def __init__(self, node: ast.expr) -> None:
+        self.text = ast.unparse(node)
+
+    def value(self):
+        return eval(self.text, dict(vocabulary()))  # noqa: S307 (typed by the user to be run)
+
+    def __repr__(self) -> str:
+        return self.text
+
+    # As a `Call` is.
+    def on(self, plot):
+        return self.value()
+
+    def write(self, plot: str) -> str:
+        return self.text
+
+
+def typed_arguments(text: str) -> dict[str, Typed]:
+    """`size=2, alpha=0.4`, by name."""
+    try:
+        call = ast.parse(f"plot({text}\n)", mode="eval").body
+    except SyntaxError:
+        call = None
+    if (not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.args
+            or any(k.arg is None for k in call.keywords)):
+        raise ValueError("Write arguments as name=value, with commas between them: size=2, alpha=0.4")
+    return {k.arg: Typed(k.value) for k in call.keywords}
+
+
+def typed_layers(text: str) -> list[Typed]:
+    """`stream() + theme_bw()`, one by one. A + before the first is as good as none."""
+    try:
+        node = ast.parse(text.strip().lstrip("+").strip(), mode="eval").body
+    except SyntaxError as error:
+        raise ValueError(
+            "Write layers as they are added to a plot: stream() + theme_bw()"
+        ) from error
+    if isinstance(node, ast.Tuple):
+        return [Typed(one) for one in node.elts]
+    out = []
+    while isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        out.insert(0, Typed(node.right))
+        node = node.left
+    return [Typed(node), *out]
+
+
+def arguments(view: str, tune: dict, write: bool = False) -> dict:
+    """What the function that draws the plot is told. To be written, what was typed is left
+    as it is."""
+    out = _arguments(view, tune)
+    for name, typed in typed_arguments(tune.get("kwargs", "")).items():
+        out[name] = typed if write else typed.value()
+    return out
+
+
+def _arguments(view: str, tune: dict) -> dict:
     out = {k: v for k, v in tune.items() if k in ARGUMENTS}
     if view != "markers":
         # Of every other plot it is the size of the text around it.
@@ -574,7 +670,7 @@ def arguments(view: str, tune: dict) -> dict:
     return out
 
 
-def additions(view: str, tune: dict, plot, colors) -> list[Call]:
+def additions(view: str, tune: dict, plot, colors) -> list[Call | Typed]:
     """What is added to the plot, or to each of those it is made of.
 
     `colors` gives the colours of its scale of numbers, and that scale's name.
@@ -709,7 +805,8 @@ def additions(view: str, tune: dict, plot, colors) -> list[Call]:
         look["legend_position"] = tune["legend"]
     if look:
         out.append(Call("theme", **look))
-    return out
+    # Last, so that what is typed has the last word.
+    return out + (typed_layers(tune["layers"]) if "layers" in tune else [])
 
 
 def titles(tune: dict) -> list[Call]:

@@ -37,6 +37,10 @@ is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
   tests, reference lines), the values it reads, its scales and limits, labels and theme.
   Every layer has settings of its own under it, such as the colour, size and shape of the
   mean, or the width of a box. Only what works for the plot shown is listed, and the exported script has it too.
+- **Type the rest.** Under “Code” in that panel, write any argument of the plot
+  (`size=2, alpha=0.4`) and any layer of ggrust or Cellestial to add to it, such as
+  `stream()` for the RNA velocities in a file, or `geom_rug() + theme_bw()`. A slip leaves the
+  plot as it was and says what is wrong.
 - **Marker genes** of each group; press one to see it on the cells. Double-click a
   cluster to name it.
 - **Saves** the plot (PNG, SVG, PDF), the data (h5ad, cpx), the markers (CSV), and the

@@ -105,6 +105,18 @@ def explain(error: BaseException) -> str:
     return "\n".join(lines[:3]) or type(error).__name__
 
 
+def explain_typed(error: BaseException) -> str:
+    """What is wrong with code that was typed for a plot."""
+    twice = re.search(r"multiple values for keyword argument '(\w+)'", str(error))
+    if twice:
+        return f"{twice[1]} is set by the window already. Choose it there."
+    if "unsupported operand type(s) for +" in str(error):
+        return "That is not a layer, or anything else to add to a plot."
+    if isinstance(error, NameError) and getattr(error, "name", None):
+        return f"There is nothing called {error.name}."
+    return explain(error)
+
+
 # --------------------------------------------------------------------------------------
 # Opening
 # --------------------------------------------------------------------------------------
@@ -188,6 +200,8 @@ class Dataset:
         self.notes: list[str] = []
         self.plots: OrderedDict[str, object] = OrderedDict()
         self.themes: dict[str, dict] = {}
+        # What `sound` found, by the plot.
+        self.sounded: OrderedDict[str, tuple[dict, dict]] = OrderedDict()
         self.ranked: dict[tuple, object] = {}
         self.metrics = None
         self.params: dict | None = None
@@ -396,6 +410,7 @@ class Dataset:
         self._apply_names()
         self._read_genes()
         self.plots.clear()
+        self.sounded.clear()
         self.themes.clear()
         self.ranked.clear()
         self.columns_seen.clear()
@@ -829,11 +844,13 @@ class Dataset:
         from ggrust.export import to_png_with_tooltips
 
         width, height, scale = self.size_of(spec)
-        plot = self.figure(spec) + ggsize(width, height)
+        sound, trouble = self.sound(spec)
+        plot = self.figure(sound) + ggsize(width, height)
         if spec["view"] == "grid":
             said = self.grid_options(spec)
         else:
-            said = {"options": self.options(spec, theme=self.themes[self.key_of(spec)])}
+            theme = self.themes[self.key_of(sound)]
+            said = {"options": self.options(spec, theme=theme, trouble=trouble)}
         drawn = to_png_with_tooltips(plot, scale=scale)
         layers = []
         for layer in drawn.tooltips.get("layers", []):
@@ -856,7 +873,7 @@ class Dataset:
         from ggrust import ggsize
 
         width, height, _ = self.size_of(spec)
-        plot = self.figure(spec) + ggsize(width, height)
+        plot = self.figure(self.sound(spec)[0]) + ggsize(width, height)
         text = str(plot.to_svg())
         # As many shapes as that would take the window's memory.
         return {"svg": text if len(text) < MOST_SHAPES else None}
@@ -907,11 +924,15 @@ class Dataset:
     def grid_options(self, spec: dict) -> dict:
         panels = self.panels_of(spec)
         columns = columns_for(sum(w * h for _, (w, h) in panels))
+
+        def listed(one: dict) -> list[dict]:
+            sound, trouble = self.sound(one)
+            return self.options(one, theme=self.themes.get(self.key_of(sound), {}), trouble=trouble)
+
         return {
             "options": tuning.grid_options(len(panels), columns, self.text_size(spec)),
             "panels": [
-                [tuning.place_options(), *self.options(one, theme=self.themes.get(self.key_of(one), {}))]
-                for one, _ in panels
+                [tuning.place_options(), *listed(one)] for one, _ in panels
             ],
         }
 
@@ -924,7 +945,7 @@ class Dataset:
         figures = []
         for number, (one, _) in enumerate(panels):
             try:
-                plot = self.figure(one)
+                plot = self.figure(self.sound(one)[0])
                 # The grid sets things of its plots, and these are kept for other pictures.
                 figures.append(type(plot).duplicate(plot))
             except Exception as error:
@@ -1036,6 +1057,74 @@ class Dataset:
         keep = {k: v for k, v in spec.items() if k not in ("width", "height", "scale", "path")}
         return json.dumps(keep, sort_keys=True)
 
+    def sound(self, spec: dict) -> tuple[dict, dict[str, str]]:
+        """The plot without what was typed for it that does not work, and why it does not. So
+        a slip leaves the plot in sight, with what is wrong beside where it was typed."""
+        tune = spec.get("tune") or {}
+        typed = [key for key in ("kwargs", "layers") if tune.get(key)]
+        if not typed or spec["view"] == "grid":
+            return spec, {}
+        key = self.key_of(spec)
+        if key in self.sounded:
+            return self.sounded[key]
+
+        def without(*keys) -> dict:
+            return {**spec, "tune": {k: v for k, v in tune.items() if k not in keys}}
+
+        heard = []
+
+        def fault(one: dict) -> str | None:
+            try:
+                # Some of it is only found out as it is drawn.
+                self._refuse_old_velocities(one)
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always")
+                    self.figure(one).to_svg()
+                heard.extend(caught)
+            except Exception as error:  # noqa: BLE001 (whatever typed code may do)
+                return explain_typed(error)
+            return None
+
+        trouble, ignored = {}, {}
+        whole = fault(spec)
+        if whole and fault(without(*typed)) is None:
+            for one in typed:
+                why = fault(without(*(k for k in typed if k != one)))
+                if why:
+                    trouble[one] = why
+            # Each works, and not both.
+            trouble = trouble or {"layers": whole}
+        for said in heard:
+            # What a layer does not know is left out with no more than a warning.
+            found = re.search(r"(\w+) does not support option '(\w+)'", str(said.message))
+            for one in typed if found else []:
+                if re.search(rf"\b{found[2]}\s*=", tune[one]):
+                    ignored[one] = f"{found[1]} has no {found[2]}, so it does nothing."
+        out = (without(*(typed if whole and not trouble else trouble)), ignored | trouble)
+        self.sounded[key] = out
+        while len(self.sounded) > 64:
+            self.sounded.popitem(last=False)
+        return out
+
+    def _refuse_old_velocities(self, spec: dict) -> None:
+        """Velocities point where the cells of the file's own embedding go. The analysis puts
+        the cells elsewhere under the same name, and streams there would be wrong."""
+        name = str(spec.get("embedding"))
+        layers = (spec.get("tune") or {}).get("layers", "")
+        if (self.params is not None and name in ("X_umap", "X_pca")
+                and re.search(r"\b(stream|geom_streamline|stat_streamline)\s*\(", layers)
+                and any(e["name"].lower() == f"velocity_{name[2:]}"
+                        for e in self.raw.schema()["embeddings"])):
+            raise Problem("The velocities in the file go with its own map of the cells, not with "
+                          "the one made here. Press Back to the file to draw them.")
+
+    def refuse_faults(self, spec: dict) -> None:
+        """What is saved has all that was typed, or is not saved."""
+        for one in [p for p, _ in self.panels_of(spec)] if spec["view"] == "grid" else [spec]:
+            sound, trouble = self.sound(one)
+            if sound != one:
+                raise Problem(f"What was typed for the plot does not work: {'. '.join(trouble.values())}")
+
     def figure(self, spec: dict):
         key = self.key_of(spec)
         if key in self.plots:
@@ -1079,7 +1168,7 @@ class Dataset:
         if view == "density":
             name = spec["embedding"]
             return ramped(cl.embedding_density(
-                atlas, dimensions=name, embedding_key=name, **self._axes(spec), **more
+                atlas, dimensions=name, embedding_key=name, **{**self._axes(spec), **more}
             ), spec, "color", name="density")
         if view == "genes":
             if not genes:
@@ -1091,7 +1180,7 @@ class Dataset:
             name = spec["embedding"]
             return cl.blend(
                 atlas, tuple(genes[-2:]), dimensions=name, embedding_key=name,
-                **self._axes(spec), **more,
+                **{**self._axes(spec), **more},
             )
         if view == "elbow":
             return cl.elbow(atlas, **more)
@@ -1218,8 +1307,8 @@ class Dataset:
         said = dict(zip(METRICS, ("Genes in a cell", "Counts in a cell", "Mitochondrial, %")))
         plots, drawn = [], tuning.cutoff_lines(self.tuned(spec))
         for key in METRICS:
-            plot = cl.violin(atlas, key, geom_fill="#2b4a6f" if spec.get("dark") else "#dbe9fb",
-                             **tuning.arguments("quality", self.tuned(spec)))
+            fill = {"geom_fill": "#2b4a6f" if spec.get("dark") else "#dbe9fb"}
+            plot = cl.violin(atlas, key, **{**fill, **tuning.arguments("quality", self.tuned(spec))})
             for value in lines[key]:
                 if value is not None and drawn is not None:
                     plot = plot + geom_hline(yintercept=float(value), **drawn)
@@ -1231,6 +1320,7 @@ class Dataset:
     def save_plot(self, spec: dict) -> dict:
         from ggrust import ggsave, ggsize
 
+        self.refuse_faults(spec)
         plot = self.figure(spec) + ggsize(int(spec["width"]), int(spec["height"]))
         options = {} if spec["path"].lower().endswith(".svg") else {"scale": float(spec["scale"])}
         return {"path": ggsave(plot, spec["path"], **options)}
@@ -1267,8 +1357,13 @@ class Dataset:
 
     def script(self, spec: dict) -> str:
         """What the window did, as Python to run without it."""
+        self.refuse_faults(spec)
         quoted = json.dumps
-        out = ["import cellestial as cl", "import cytoplex as cp", "import ggrust",
+        plots = [p for p, _ in self.panels_of(spec)] if spec["view"] == "grid" else [spec]
+        typed = any((p.get("tune") or {}).get(k) for p in plots for k in ("kwargs", "layers"))
+        # First, so that no name of theirs stands before one of the script.
+        out = list(tuning.IMPORTS) if typed else []
+        out += ["import cellestial as cl", "import cytoplex as cp", "import ggrust",
                "import polars as pl"]
         out += ["from cytoplex import cell_col, gene_col, qc", ""]
         source = quoted(str(self.path))
@@ -1352,7 +1447,7 @@ class Dataset:
     def script_plot(self, spec: dict) -> list[str]:
         quoted = json.dumps
         tune = self.tuned(spec)
-        told = tuning.arguments(spec["view"], tune)
+        told = tuning.arguments(spec["view"], tune, write=True)
 
         def more(**usual) -> str:
             return "".join(f", {k}={v!r}" for k, v in {**usual, **told}.items())
@@ -1372,9 +1467,9 @@ class Dataset:
             name = spec["embedding"]
             short = {"X_umap": "umap", "X_pca": "pca", "X_tsne": "tsne"}.get(name)
             named = spec.get("labels") and tune.get("names", True)
-            options = ", legend_ondata=True" if named else ""
-            options += ', axis_type="arrow"' if spec.get("arrows") else ""
-            options += more()
+            options = {"legend_ondata": True} if named else {}
+            options |= {"axis_type": "arrow"} if spec.get("arrows") else {}
+            options = more(**options)
             if short:
                 out = [f"plot = cl.{short}(atlas, {by!r}{options})"]
             else:
@@ -1386,7 +1481,7 @@ class Dataset:
                 out.append(f"plot += cl.highlight({spec['lit']!r})")
             return out
         place = f"dimensions={spec.get('embedding')!r}, embedding_key={spec.get('embedding')!r}"
-        place += ', axis_type="arrow"' if spec.get("arrows") else ""
+        place += ', axis_type="arrow"' if spec.get("arrows") and "axis_type" not in told else ""
         if view == "density":
             return [f"plot = cl.embedding_density(atlas, {place}{more()}){ramp('color')}"]
         if view == "genes":

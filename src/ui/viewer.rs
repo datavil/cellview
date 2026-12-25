@@ -3208,6 +3208,9 @@ impl Viewer {
         place: (usize, usize),
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        if o.kind == OptKind::Code {
+            return self.code_row(o, cx).into_any_element();
+        }
         let value = self.tuned(o).clone();
         let changed = value != o.default;
         let id = |what: &str| SharedString::from(format!("{what}-{}", o.key));
@@ -3247,7 +3250,7 @@ impl Viewer {
                     .into_any_element()
             }
             OptKind::Choice => self.option_choices(o, &value, place, cx),
-            OptKind::Number | OptKind::Text | OptKind::Color => {
+            OptKind::Number | OptKind::Text | OptKind::Color | OptKind::Code => {
                 let wide = match (o.kind, o.step) {
                     (OptKind::Text, _) => 170.,
                     (OptKind::Color, _) => 62.,
@@ -3347,6 +3350,77 @@ impl Viewer {
             .child(name)
             .child(div().flex_none().child(control))
             .into_any_element()
+    }
+
+    /// Somewhere to type Python, over the width of the panel, with what is wrong with it.
+    fn code_row(&self, o: &Opt, cx: &mut Context<Self>) -> impl IntoElement {
+        let value = self.tuned(o).clone();
+        let text = value.as_str().map(String::from);
+        let hint = o.unset.clone().unwrap_or_default();
+        let field = div()
+            .w_full()
+            .h(px(24.))
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .rounded(px(4.))
+            .border_1()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .font_family(theme::MONO)
+            .text_size(px(10.));
+        let field = match &self.editing {
+            Some((Editing::Option(e), input, _)) if e.key == o.key => field
+                .border_color(theme::border_focus())
+                .child(div().w_full().child(input.clone()))
+                .into_any_element(),
+            _ => {
+                let (id, option) = (format!("option-{}", o.key), o.clone());
+                field
+                    .id(SharedString::from(id.clone()))
+                    .debug_selector(move || id)
+                    .border_color(theme::border())
+                    .cursor_text()
+                    .hover(|s| s.bg(theme::sunken()))
+                    .text_color(if text.is_some() {
+                        theme::ink()
+                    } else {
+                        theme::faint()
+                    })
+                    .child(text.clone().unwrap_or(hint))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.finish_editing(cx);
+                        this.edit(Editing::Option(Box::new(option.clone())), window, cx)
+                    }))
+                    .into_any_element()
+            }
+        };
+        let trouble = o.trouble.clone().filter(|_| text.is_some());
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(3.))
+            .py(px(4.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme::text())
+                    .when(text.is_some(), |d| {
+                        d.text_color(theme::ink())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .child(o.label.clone()),
+            )
+            .child(field)
+            .children(trouble.map(|why| {
+                let id = format!("trouble-{}", o.key);
+                div()
+                    .debug_selector(move || id)
+                    .text_size(px(10.5))
+                    .text_color(theme::danger())
+                    .child(why)
+            }))
     }
 
     /// A colour, which opens those at hand.

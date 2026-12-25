@@ -73,7 +73,9 @@ TUNE = {"title": "It's \"quoted\"", "caption": "Below", "theme": "light", "text_
         "contours": True, "y_trans": "sqrt", "y_from": 0.5, "c_reverse": True, "c_from": 0.5,
         "values": "normalized", "ncol": 1, "counts": True, "trend": "lm", "line_y": 1,
         "line_y_color": "#2f6fe8", "mean_shape": 23, "box_fill": "#ffbd00", "contours_bins": 5,
-        "counts_size": 6, "trend_band": False, "point_color": "#c61c71"}
+        "counts_size": 6, "trend_band": False, "point_color": "#c61c71",
+        "kwargs": "alpha=0.4",
+        "layers": "labs(tag='T') + theme(plot_title=element_text(color='#c61c71'))"}
 
 
 def listed(plot):
@@ -145,12 +147,87 @@ class TestEngine(unittest.TestCase):
             return "Something"
         if kind == "color":
             return "#17a2b8"
+        if kind == "code":
+            return {"kwargs": "alpha=0.35", "layers": 'labs(caption="Typed")'}[option["key"]]
         if kind == "choice":
             return [c["value"] for c in option["choices"] if c["value"] != usual][-1]
         if "step" in option:
             return option["high"] if option["high"] != usual else option["low"]
         # An end of an axis, where most of them have something on either side.
         return {"x_from": 1, "x_to": 2, "y_from": 0.01, "y_to": 4000}.get(option["key"], 1.5)
+
+    @staticmethod
+    def troubles(plot):
+        return {o["key"]: o["trouble"] for s in plot["options"] for o in s["options"]
+                if o.get("trouble")}
+
+    def test_arguments_and_layers_are_typed(self):
+        def ask(view="embedding", **tune):
+            return self.engine.ask("plot", spec=spec(view, genes=["CST3"], tune=tune))
+
+        for view in ("embedding", "violin", "dotplot"):
+            plain = ask(view)
+            pictures = {plain["png"]}
+            for typed in ({"kwargs": "alpha=0.2"}, {"layers": "+ theme_bw() + labs(title='Hi')"},
+                          {"layers": "theme_bw(), labs(title='Hi', x=str(max(1, 2)))"}):
+                out = ask(view, **typed)
+                self.assertEqual(self.troubles(out), {})
+                pictures.add(out["png"])
+            self.assertEqual(len(pictures), 4)
+        # An argument typed goes before the same one set in the panel.
+        self.assertEqual(ask(size=1.0, kwargs="size=4")["png"], ask(size=4.0)["png"])
+
+        # What does not work is said, and leaves the plot and all else as they are.
+        plain = ask()["png"]
+        for key, text, why in (
+            ("kwargs", "size=", "name=value"), ("kwargs", "2", "name=value"),
+            ("kwargs", "size=2)(3", "name=value"), ("kwargs", "size=foo", "nothing called foo"),
+            ("kwargs", "dimensions='X_pca'", "set by the window"),
+            ("kwargs", "nonsense=1", "has no nonsense"),
+            ("layers", "geom_foo()", "nothing called geom_foo"), ("layers", "theme_bw(", "as they are added"),
+            ("layers", "3", "not a layer"), ("layers", "open('x')", "nothing called open"),
+            ("layers", "geom_point(aes(x='nope'))", "nope"), ("layers", "stream()", "Velocity columns"),
+        ):
+            with self.subTest(text):
+                out = ask(**{key: text})
+                self.assertIn(why, self.troubles(out)[key])
+                self.assertEqual(out["png"], plain)
+        out = ask(kwargs="alpha=0.2", layers="geom_foo()")
+        self.assertEqual(list(self.troubles(out)), ["layers"])
+        self.assertEqual(out["png"], ask(kwargs="alpha=0.2")["png"])
+        out = ask(kwargs="nonsense=1", layers="geom_foo()")
+        self.assertEqual(set(self.troubles(out)), {"kwargs", "layers"})
+        # It is not left out of what is saved without a word.
+        to = str(Path(self.folder.name) / "typed.py")
+        broken = spec("embedding", tune={"layers": "geom_foo()"})
+        self.assertIn("geom_foo", self.engine.wait(
+            self.engine.post("save_script", spec=broken, path=to))["error"])
+        # In a grid it is told of the plot it was typed for.
+        grid = {**spec("grid"), "panels": [spec("sizes"), broken]}
+        self.assertNotIn("Code", [s["title"] for s in self.engine.ask("plot", spec=grid)["options"]])
+        panels = self.engine.ask("plot", spec=grid)["panels"]
+        self.assertEqual([list(self.troubles({"options": p})) for p in panels], [[], ["layers"]])
+
+    def test_streams_are_drawn_where_the_velocities_belong(self):
+        import anndata
+        import numpy as np
+
+        data = anndata.read_h5ad(SAMPLE)[:400].copy()
+        place = np.random.default_rng(0).normal(size=(400, 2))
+        data.obsm["X_umap"], data.obsm["velocity_umap"] = place, np.ones((400, 2))
+        path = Path(self.folder.name) / "velocity.h5ad"
+        data.write_h5ad(path)
+        self.engine.ask("open", data="v", path=str(path))
+        one = {**spec("embedding"), "by": None}
+        plain = self.engine.ask("plot", data="v", spec=one)["png"]
+        streams = {**one, "tune": {"layers": "stream()"}}
+        out = self.engine.ask("plot", data="v", spec=streams)
+        self.assertEqual(self.troubles(out), {})
+        self.assertNotEqual(out["png"], plain)
+        # The analysis makes another map, which they do not belong to.
+        self.engine.ask("analyse", data="v", params={})
+        out = self.engine.ask("plot", data="v", spec=streams)
+        self.assertIn("its own map", self.troubles(out)["layers"])
 
     def test_whatever_can_be_changed_of_a_plot_changes_it(self):
         self.change_everything(VIEWS[::3], {"values", "title", "theme"})
@@ -410,7 +487,7 @@ class TestEngine(unittest.TestCase):
     def test_the_script_of_every_plot_runs(self):
         folder = Path(self.folder.name) / "plots"
         folder.mkdir()
-        lines = []
+        head, lines = "", []
         for view in ("embedding", "heatmap", "density", "genes", "blend", "violin", "box", "ridge", "histogram", "sizes",
                      "tracks", "scatter", "highest", "stacked"):
             for genes in (["CST3", "NKG7"], ["CST3"]):
@@ -423,7 +500,9 @@ class TestEngine(unittest.TestCase):
                 self.engine.ask("save_script", spec=spec(view, genes=genes, **other), path=str(to))
                 text = to.read_text()
                 # The analysis is the same in each, and is made once.
-                head, plot = text[: text.index("plot = ")], text[text.index("plot = "):]
+                before, plot = text[: text.index("plot = ")], text[text.index("plot = "):]
+                # That of a plot with typed code imports more.
+                head = max(head, before, key=len)
                 lines.append(plot.replace("plot.png", f"{view}{len(genes)}.png"))
         to = folder / "grid.py"
         self.engine.ask("save_script", spec=self.grid(tags="A", title="All"), path=str(to))
