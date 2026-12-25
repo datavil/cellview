@@ -8,7 +8,8 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
 - `src/engine.rs`: installs and starts that process, and hands its answers to who asked.
 - `src/data.rs`: what the engine says and is asked, without any UI.
 - `src/shapes.rs`: draws any part of a plot's SVG at any size, for looking closely.
-- `src/ui/viewer.rs`: a tab. `viewer/closer.rs`: the sharp part of a magnified plot. `src/ui/workspace.rs`: the tab bar, keys, menus, UI tests.
+- `src/ui/viewer.rs`: a tab. `viewer/grid.rs`: the tabs over the view.
+  `viewer/closer.rs`: the sharp part of a magnified plot. `src/ui/workspace.rs`: the tab bar, keys, menus, UI tests.
 - `src/ui/parts.rs`: pills, menus, cards. `src/theme.rs`: every colour.
 
 ## Rules

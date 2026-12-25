@@ -49,7 +49,6 @@ actions!(
         ZoomOut,
         ToggleDark,
         ToggleLayout,
-        TogglePlots,
         AdjustPlot,
         ToggleFullScreen,
         Minimize,
@@ -98,7 +97,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary--", ZoomOut, None),
         KeyBinding::new("secondary-shift-d", ToggleDark, None),
         KeyBinding::new("secondary-shift-l", ToggleLayout, None),
-        KeyBinding::new("secondary-shift-p", TogglePlots, None),
         KeyBinding::new("secondary-shift-a", AdjustPlot, None),
         // The plain digits are the tabs, so the views take Alt with them.
         KeyBinding::new("alt-secondary-1", ShowPlot(View::Embedding), None),
@@ -207,14 +205,13 @@ pub fn menus() -> Vec<Menu> {
                     ToggleLayout,
                 ),
                 MenuItem::action(
-                    if theme::plots() {
-                        "Hide the List of Plots"
+                    if theme::sidebar() {
+                        "Hide the Plot's Settings"
                     } else {
-                        "Show the List of Plots"
+                        "Adjust the Plot"
                     },
-                    TogglePlots,
+                    AdjustPlot,
                 ),
-                MenuItem::action("Adjust the Plot", AdjustPlot),
                 MenuItem::separator(),
                 MenuItem::action("Enter Full Screen", ToggleFullScreen),
             ],
@@ -275,7 +272,7 @@ impl Workspace {
         let settings = Settings::load();
         theme::set_dark(settings.dark);
         theme::set_vertical(settings.vertical);
-        theme::set_plots(settings.plots);
+        theme::set_sidebar(settings.sidebar);
         theme::set_side_width(settings.side_width);
         theme::set_band_height(settings.band_height);
         cx.set_global(settings);
@@ -295,9 +292,9 @@ impl Workspace {
         self.redrawn(cx);
     }
 
-    /// Put away the list of plots, or bring it back.
-    fn toggle_plots(&mut self, cx: &mut Context<Self>) {
-        theme::set_plots(!theme::plots());
+    /// Put away the panel that adjusts the plot, or bring it back.
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        theme::set_sidebar(!theme::sidebar());
         self.redrawn(cx);
     }
 
@@ -358,13 +355,13 @@ impl Workspace {
             )
     }
 
-    /// The list of plots, there or not, as a little window with its right side filled in.
-    fn plots_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = theme::plots();
+    /// The panel at the right, there or not, as a little window with that side filled in.
+    fn sidebar_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = theme::sidebar();
         div()
-            .id("plots-toggle")
-            .debug_selector(|| "plots-toggle".into())
-            .group("plots-toggle")
+            .id("sidebar-toggle")
+            .debug_selector(|| "sidebar-toggle".into())
+            .group("sidebar-toggle")
             .flex_none()
             .mb(px(6.))
             .px(px(7.))
@@ -375,11 +372,11 @@ impl Workspace {
             .on_mouse_down(MouseButton::Left, swallow)
             .tooltip(move |_, cx| {
                 let what = if shown { "Hide" } else { "Show" };
-                let keys = theme::keys("⇧⌘P");
-                cx.new(|_| Tip(format!("{what} the list of plots  {keys}").into()))
+                let keys = theme::keys("⇧⌘A");
+                cx.new(|_| Tip(format!("{what} the plot's settings  {keys}").into()))
                     .into()
             })
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_plots(cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
             .child(
                 div()
                     .w(px(14.))
@@ -389,7 +386,7 @@ impl Workspace {
                     .rounded(px(2.))
                     .border_1()
                     .border_color(theme::faint())
-                    .group_hover("plots-toggle", |s| s.border_color(theme::ink()))
+                    .group_hover("sidebar-toggle", |s| s.border_color(theme::ink()))
                     .overflow_hidden()
                     .child(
                         div()
@@ -397,7 +394,7 @@ impl Workspace {
                             .h_full()
                             .w(px(if shown { 5. } else { 1. }))
                             .bg(theme::faint())
-                            .group_hover("plots-toggle", |s| s.bg(theme::ink())),
+                            .group_hover("sidebar-toggle", |s| s.bg(theme::ink())),
                     ),
             )
     }
@@ -619,7 +616,7 @@ impl Workspace {
                     .when(cfg!(windows), |d| d.occlude()),
             )
             .child(self.layout_button(cx))
-            .child(self.plots_button(cx))
+            .child(self.sidebar_button(cx))
             .child(self.theme_button(cx))
             .child(
                 div()
@@ -918,7 +915,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ToggleDark, _, cx| this.toggle_theme(cx)))
             .on_action(cx.listener(|this, _: &ToggleLayout, _, cx| this.toggle_layout(cx)))
-            .on_action(cx.listener(|this, _: &TogglePlots, _, cx| this.toggle_plots(cx)))
+            .on_action(cx.listener(|this, _: &AdjustPlot, _, cx| this.toggle_sidebar(cx)))
             // Without data these have nothing to act on, and the menu bar shows them grey.
             .when(self.active().read(cx).is_ready(), |d| {
                 d.on_action(cx.listener(|this, _: &SavePlot, _, cx| {
@@ -943,9 +940,6 @@ impl Render for Workspace {
                 }))
                 .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
                     this.active().update(cx, |tab, cx| tab.magnify(0.8, cx))
-                }))
-                .on_action(cx.listener(|this, _: &AdjustPlot, _, cx| {
-                    this.active().update(cx, |tab, cx| tab.adjust(true, cx))
                 }))
                 .on_action(cx.listener(|this, a: &ShowPlot, _, cx| this.show(a.0, cx)))
             })
@@ -1002,6 +996,11 @@ mod tests {
     /// GPUI keeps after it is.
     #[track_caller]
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        // A plot is under the tab of its kind.
+        if let Some(plot) = selector.strip_prefix("view-") {
+            let shelf = View::from_key(plot).map_or(0, |v| v.shelf());
+            click(cx, Box::leak(format!("shelf-{shelf}").into_boxed_str()));
+        }
         let bounds = cx
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is not on screen"));
@@ -1206,13 +1205,13 @@ mod tests {
         click(cx, "view-X_umap");
         until(&view, cx, "the map", |_| true);
 
-        // The list is put away, which leaves the plot more room, and is brought back.
+        // The panel is put away, which leaves the plot more room, and is brought back.
         let before = cx.debug_bounds("stage").unwrap();
-        click(cx, "plots-toggle");
-        assert!(!theme::plots());
+        click(cx, "sidebar-toggle");
+        assert!(!theme::sidebar());
         assert!(cx.debug_bounds("stage").unwrap().size.width > before.size.width);
-        click(cx, "show-plots");
-        assert!(theme::plots());
+        click(cx, "adjust");
+        assert!(theme::sidebar());
         assert_eq!(cx.debug_bounds("stage").unwrap(), before);
         until(&view, cx, "the plot", |_| true);
 
@@ -1271,7 +1270,6 @@ mod tests {
         until(&view, cx, "the file", |s| s.passing.is_some());
         click(cx, "view-scatter");
         let plain = until(&view, cx, "the plot", |s| s.view == View::Scatter);
-        cx.simulate_keystrokes("secondary-shift-a");
         assert!(cx.debug_bounds("adjustments").is_some());
 
         // Each kind of option draws the plot again, and put back it is as it was.
@@ -1324,7 +1322,6 @@ mod tests {
         assert!(now.tune.get("y_from").is_none());
 
         // It belongs to this plot, and is there on coming back to it.
-        click(cx, "side-plots");
         click(cx, "view-quality");
         let other = until(&view, cx, "another", |s| s.view == View::Quality);
         assert!(other.tune.is_null());
@@ -1334,8 +1331,8 @@ mod tests {
         let session = view.read_with(cx, |w, cx| w.active().read(cx).session());
         assert_eq!(session["tunes"]["scatter"], now.tune);
 
-        // With the list put away, the button under the plot brings the panel.
-        cx.simulate_keystrokes("secondary-shift-p");
+        // With the panel put away, the button under the plot brings it.
+        cx.simulate_keystrokes("secondary-shift-a");
         click(cx, "adjust");
         until(&view, cx, "the panel", |_| true);
         click(cx, "untune");
@@ -1482,7 +1479,7 @@ mod tests {
             click(cx, "stage");
         }
 
-        // The menu bar shows a plot like the list does.
+        // The menu bar shows a plot like the tabs do.
         cx.dispatch_action(ShowPlot(View::Sizes));
         let now = until(&view, cx, "the menu bar", |s| s.view == View::Sizes);
         assert_eq!(now.error, None);

@@ -31,16 +31,17 @@ use crate::ui::parts::{
 };
 
 mod closer;
+mod grid;
 
 pub const TOOLBAR: f32 = 36.;
 /// A column of the panel, where there is room for more than one.
 const COLUMN: f32 = 320.;
 /// The room left round a plot for the rows of pills above and below it.
 const ABOVE: f32 = 24.;
-/// The same where the button that brings back the list of plots is over it.
-const ABOVE_BUTTON: f32 = 58.;
-/// How wide the list of plots is, and the panel to adjust one, which takes its place.
-const PLOTS: f32 = 224.;
+/// The tabs over the view, with the plots to choose from.
+const SHELVES: f32 = 64.;
+/// How wide the panel is that adjusts the plot.
+const SIDEBAR: f32 = 300.;
 const BELOW: f32 = 66.;
 const ASIDE: f32 = 22.;
 /// How much sharper than the screen a plot magnified this much is drawn. In steps, so a turn
@@ -160,8 +161,8 @@ pub struct Viewer {
     tunes: HashMap<View, Map<String, Value>>,
     /// What can be changed of the plot last drawn, and which that is.
     options: Option<(View, Arc<Vec<Section>>)>,
-    /// Whether the panel at the right has these and not the list of plots.
-    adjusting: bool,
+    /// The kind of plots that is open over the view: its place in `KINDS`, or the grid's.
+    shelf: usize,
 
     groups: Arc<Vec<Group>>,
     markers: Option<(String, Arc<Vec<MarkerSet>>)>,
@@ -272,7 +273,7 @@ impl Viewer {
             painted_in: String::new(),
             tunes: HashMap::new(),
             options: None,
-            adjusting: false,
+            shelf: 0,
             groups: Arc::default(),
             markers: None,
             finding: false,
@@ -345,7 +346,6 @@ impl Viewer {
             "genes": self.genes,
             "tunes": self.tunes.iter().map(|(v, t)| (v.key().to_string(), json!(t)))
                 .collect::<Map<_, _>>(),
-            "adjusting": self.adjusting,
         })
     }
 
@@ -369,7 +369,7 @@ impl Viewer {
             .flatten()
             .filter_map(|(view, tune)| Some((View::from_key(view)?, tune.as_object()?.clone())))
             .collect();
-        self.adjusting = from["adjusting"] == true;
+        self.shelf = self.view.shelf();
         if let Some(origin) = text("open") {
             self.reopen(&origin, true, cx);
         }
@@ -653,6 +653,7 @@ impl Viewer {
                 .or_else(|| View::all().find(|v| self.can_show(*v)))
                 .unwrap_or(View::Embedding);
         }
+        self.shelf = self.view.shelf();
         self.markers = None;
         self.markers_error = None;
         let hint = "Search genes or columns";
@@ -920,6 +921,7 @@ impl Viewer {
         if self.error.is_some() {
             return cx.notify();
         }
+        self.shelf = view.shelf();
         if self.view != view {
             self.view = view;
             self.reset_zoom();
@@ -974,8 +976,7 @@ impl Viewer {
                 .into_iter()
                 .find(|v| self.can_show(*v));
             if let Some(to) = to {
-                self.view = to;
-                self.reset_zoom();
+                self.show(to, cx);
             }
         }
         cx.notify();
@@ -1191,19 +1192,6 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Opens the panel that adjusts the plot, or puts the list of plots back.
-    pub fn adjust(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.finish_editing(cx);
-        self.open = None;
-        self.adjusting = on;
-        if on && !theme::plots() {
-            theme::set_plots(true);
-            settings::change(cx, |_| {});
-            cx.set_menus(crate::ui::workspace::menus());
-        }
-        cx.notify();
-    }
-
     // -- the plot --------------------------------------------------------------------
 
     fn look(&self, cx: &App) -> Look {
@@ -1234,12 +1222,11 @@ impl Viewer {
     /// The room for the plot, from the stage's top left corner.
     fn room(&self, window: &Window) -> Bounds<Pixels> {
         let stage = stage_size(window);
-        let above = if theme::plots() { ABOVE } else { ABOVE_BUTTON };
         Bounds::new(
-            point(px(ASIDE), px(above)),
+            point(px(ASIDE), px(ABOVE)),
             size(
                 (stage.width - px(2. * ASIDE)).max(px(160.)),
-                (stage.height - px(above + BELOW)).max(px(120.)),
+                (stage.height - px(ABOVE + BELOW)).max(px(120.)),
             ),
         )
     }
@@ -1606,7 +1593,7 @@ impl Viewer {
                     "by" => Some(Dropdown::By),
                     "palette" => Some(Dropdown::Palette),
                     "adjust" => {
-                        this.adjusting = true;
+                        theme::set_sidebar(true);
                         None
                     }
                     _ => None,
@@ -1671,11 +1658,12 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
     ))
 }
 
-/// The view beside the panel, or over it, without the list of plots at its right.
+/// The view beside the panel, or over it, without the tabs over it and the panel at its
+/// right.
 fn stage_size(window: &Window) -> gpui::Size<Pixels> {
     let whole = window.viewport_size();
-    let top = crate::ui::workspace::TAB_BAR + TOOLBAR;
-    let list = if theme::plots() { PLOTS } else { 0. };
+    let top = crate::ui::workspace::TAB_BAR + TOOLBAR + SHELVES;
+    let list = if theme::sidebar() { SIDEBAR } else { 0. };
     if theme::vertical() {
         size(
             whole.width - px(list),
@@ -1935,12 +1923,17 @@ impl Viewer {
                     .into_any_element(),
             );
         }
-        first.push(
-            item("menu-adjust", "Adjust the plot…", false)
-                .child(keys("⇧⌘A"))
-                .on_click(cx.listener(|this, _, _, cx| this.adjust(true, cx)))
-                .into_any_element(),
-        );
+        if !theme::sidebar() {
+            first.push(
+                item("menu-adjust", "Adjust the plot…", false)
+                    .child(keys("⇧⌘A"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open = None;
+                        window.dispatch_action(Box::new(crate::ui::workspace::AdjustPlot), cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
         parts.push(first);
         parts.push(self.palette_items(cx));
         if (self.zoom - 1.).abs() > 0.001 {
@@ -3145,142 +3138,20 @@ fn column_note(c: &Column) -> String {
 // ---------------------------------------------------------------------------
 
 impl Viewer {
-    /// The list at the right: every plot there is, by what it is for. Those drawn of
-    /// these data before are bold, and the rest are pale.
-    fn plots(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = |id: String, name: String, view, embedding: Option<&str>, out| {
-            let shown = self.view == view
-                && (view != View::Embedding || self.embedding.as_deref() == embedding);
-            let standing = match out {
-                Some(_) => Standing::Out,
-                None if shown => Standing::Shown,
-                None if self.drawn.contains(&drawn_key(view, embedding)) => Standing::Drawn,
-                None => Standing::New,
-            };
-            plot_row(SharedString::from(id.clone()), name, standing)
-                .debug_selector(move || id)
-                .tooltip(tip(out.unwrap_or(view.tip())))
-        };
-        // The two an analysis makes are listed before there is one.
-        let mut maps = info.embeddings.clone();
-        for name in ["X_umap", "X_pca"] {
-            if !maps.iter().any(|m| m == name) {
-                maps.push(name.into());
-            }
-        }
-        let mut maps: Vec<gpui::AnyElement> = maps
-            .into_iter()
-            .map(|name| {
-                let out = (!info.embeddings.contains(&name)).then_some("Run the analysis first");
-                let title = clip(&embedding_label(&name), 22);
-                row(
-                    format!("view-{name}"),
-                    title,
-                    View::Embedding,
-                    Some(&name),
-                    out,
-                )
-                .when(out.is_none(), |d| {
-                    d.on_click(
-                        cx.listener(move |this, _, _, cx| this.show_embedding(name.clone(), cx)),
-                    )
-                })
-                .into_any_element()
-            })
-            .collect();
-        let kinds: Vec<gpui::Div> = KINDS
-            .iter()
-            .map(|(title, views)| {
-                let views = views.iter().map(|&view| {
-                    let (id, name) = (format!("view-{}", view.key()), view.label().to_string());
-                    row(id, name, view, None, self.why_not(view))
-                        .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
-                        .into_any_element()
-                });
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .px(px(8.))
-                            .pb(px(2.))
-                            .text_size(px(10.))
-                            .text_color(theme::muted())
-                            .child(*title),
-                    )
-                    .children(std::mem::take(&mut maps))
-                    .children(views)
-            })
-            .collect();
+    /// The panel at the right: what can be changed of the plot shown.
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .id("plots")
-            .debug_selector(|| "plots".into())
-            .flex_1()
-            .min_h_0()
-            .px(px(10.))
-            .pb(px(6.))
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            .overflow_y_scroll()
-            .children(kinds)
-    }
-
-    /// The panel at the right: the list of plots, or what can be changed of the one shown.
-    fn sidebar(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
-        let half = |id: &'static str, name: &'static str, on: bool| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py(px(3.))
-                .rounded(px(5.))
-                .text_size(px(11.))
-                .cursor_pointer()
-                .when(on, |d| {
-                    d.bg(theme::surface()).text_color(theme::ink()).shadow_sm()
-                })
-                .when(!on, |d| {
-                    d.text_color(theme::muted())
-                        .hover(|s| s.text_color(theme::ink()))
-                })
-                .child(name)
-        };
-        let on = self.adjusting;
-        let within = if on {
-            self.adjustments(cx).into_any_element()
-        } else {
-            self.plots(info, cx).into_any_element()
-        };
-        div()
+            .debug_selector(|| "sidebar".into())
             .flex_none()
-            .w(px(PLOTS))
+            .w(px(SIDEBAR))
             .h_full()
+            .pt(px(10.))
             .flex()
             .flex_col()
             .bg(theme::surface())
             .border_l_1()
             .border_color(theme::border())
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .m(px(10.))
-                    .p(px(2.))
-                    .rounded(px(7.))
-                    .bg(theme::sunken())
-                    .child(
-                        half("side-plots", "Plots", !on)
-                            .on_click(cx.listener(|this, _, _, cx| this.adjust(false, cx))),
-                    )
-                    .child(
-                        half("side-adjust", "Adjust", on)
-                            .on_click(cx.listener(|this, _, _, cx| this.adjust(true, cx))),
-                    ),
-            )
-            .child(within)
+            .child(self.adjustments(cx))
     }
 
     /// Everything that can be changed of the plot shown: its layers, scales, labels and
@@ -3342,7 +3213,8 @@ impl Viewer {
                         div()
                             .text_size(px(12.))
                             .text_color(theme::ink())
-                            .child(clip(&name, 22)),
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(clip(&name, 32)),
                     )
                     .when(changed, |d| {
                         d.child(
@@ -3466,7 +3338,7 @@ impl Viewer {
                         } else {
                             theme::ink()
                         })
-                        .child(clip(&said, 18))
+                        .child(clip(&said, 28))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.finish_editing(cx);
                             this.edit(Editing::Option(Box::new(option.clone())), window, cx)
@@ -3560,7 +3432,7 @@ impl Viewer {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::border()))
                     .on_mouse_down(MouseButton::Left, swallow)
-                    .child(format!("{} ▾", clip(&o.show(value), 15)))
+                    .child(format!("{} ▾", clip(&o.show(value), 22)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.finish_editing(cx);
                         this.toggle(which, cx)
@@ -3568,35 +3440,6 @@ impl Viewer {
             )
             .children(list.map(|list| hang(list, false)))
             .into_any_element()
-    }
-
-    /// The plot shown, over it, where the list is put away: it brings the list back.
-    fn plots_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = match (self.view, &self.embedding) {
-            (View::Embedding, Some(name)) => embedding_label(name),
-            (view, _) => view.label().to_string(),
-        };
-        let button = pill(
-            "show-plots",
-            format!("{} · All plots", clip(&name, 24)),
-            false,
-        )
-        .debug_selector(|| "show-plots".into())
-        .on_click(cx.listener(|_, _, window, cx| {
-            window.dispatch_action(Box::new(crate::ui::workspace::TogglePlots), cx)
-        }))
-        .into_any_element();
-        div()
-            .absolute()
-            .top(px(12.))
-            .left(px(16.))
-            .right(px(16.))
-            .flex()
-            .justify_center()
-            .child(
-                group(vec![button])
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-            )
     }
 
     fn pill_with_menu(
@@ -3774,18 +3617,16 @@ impl Viewer {
                 }),
             );
         }
-        let adjusting = self.adjusting && theme::plots();
-        let changed = self.tunes.contains_key(&self.view);
-        pills.push(
-            pill(
-                "adjust",
-                if changed { "Adjusted" } else { "Adjust" },
-                adjusting,
-            )
-            .debug_selector(|| "adjust".into())
-            .on_click(cx.listener(move |this, _, _, cx| this.adjust(!adjusting, cx)))
-            .into_any_element(),
-        );
+        if !theme::sidebar() {
+            pills.push(
+                pill("adjust", "Adjust", false)
+                    .debug_selector(|| "adjust".into())
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(Box::new(crate::ui::workspace::AdjustPlot), cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
         if (self.zoom - 1.).abs() > 0.001 {
             pills.push(
                 pill("reset-zoom", format!("{:.1}× · Reset", self.zoom), false)
@@ -4069,8 +3910,7 @@ impl Viewer {
                 )
             })
             .when(loaded && idle, |d| {
-                d.when(!theme::plots(), |d| d.child(self.plots_button(cx)))
-                    .children(self.controls(cx))
+                d.children(self.controls(cx))
                     .children(self.hover_card(window))
                     // Most plots are there before this is seen.
                     .when(self.drawing.is_some(), |d| {
@@ -4115,15 +3955,25 @@ impl Render for Viewer {
         let vertical = theme::vertical();
         let panel = self.panel(focused, vertical, cx).into_any_element();
         let divider = self.divider(vertical, cx).into_any_element();
-        let list = self.info.clone().filter(|_| theme::plots());
-        let list = list.map(|info| self.sidebar(&info, cx).into_any_element());
+        let shelves = self.info.clone();
+        let shelves = shelves.map(|info| self.shelves(&info, cx).into_any_element());
+        let sidebar = self.info.is_some() && theme::sidebar();
+        let sidebar = sidebar.then(|| self.sidebar(cx).into_any_element());
         let stage = div()
             .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .child(self.stage(window, cx))
-            .children(list)
+            .children(shelves)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.stage(window, cx))
+                    .children(sidebar),
+            )
             .into_any_element();
         let parts = if vertical {
             // The name of the app over the view, as a page's masthead is over its

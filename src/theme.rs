@@ -71,33 +71,33 @@ pub fn set_vertical(vertical: bool) {
     VERTICAL.with(|d| d.store(vertical, Ordering::Relaxed));
 }
 
-/// Whether the list of plots is shown at the right of the view.
+/// Whether the panel that adjusts the plot is shown at the right of the view.
 #[cfg(not(test))]
-static PLOTS: AtomicBool = AtomicBool::new(true);
+static SIDEBAR: AtomicBool = AtomicBool::new(true);
 
 #[cfg(test)]
 thread_local! {
-    static PLOTS: AtomicBool = const { AtomicBool::new(true) };
+    static SIDEBAR: AtomicBool = const { AtomicBool::new(true) };
 }
 
 #[cfg(not(test))]
-pub fn plots() -> bool {
-    PLOTS.load(Ordering::Relaxed)
+pub fn sidebar() -> bool {
+    SIDEBAR.load(Ordering::Relaxed)
 }
 
 #[cfg(not(test))]
-pub fn set_plots(shown: bool) {
-    PLOTS.store(shown, Ordering::Relaxed);
+pub fn set_sidebar(shown: bool) {
+    SIDEBAR.store(shown, Ordering::Relaxed);
 }
 
 #[cfg(test)]
-pub fn plots() -> bool {
-    PLOTS.with(|d| d.load(Ordering::Relaxed))
+pub fn sidebar() -> bool {
+    SIDEBAR.with(|d| d.load(Ordering::Relaxed))
 }
 
 #[cfg(test)]
-pub fn set_plots(shown: bool) {
-    PLOTS.with(|d| d.store(shown, Ordering::Relaxed));
+pub fn set_sidebar(shown: bool) {
+    SIDEBAR.with(|d| d.store(shown, Ordering::Relaxed));
 }
 
 /// How wide the panel is beside the view, and how tall its band is
