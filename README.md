@@ -15,8 +15,11 @@ is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
   pass, and cutoffs suggested from the data.
 - **Analysis** in one press: normalisation, variable genes, PCA, neighbours, UMAP and
   Leiden clusters. The clusters can be found again at another resolution without the rest.
-- **Plots**: embeddings, violins, dot plots, heatmaps, matrix plots, stacked violins,
-  volcano plots, marker genes, quality control and elbow. Point at a mark to read it,
+- **Plots**, listed at the right by what they are for: dimensional reduction (UMAP, PCA,
+  density, genes side by side, co-expression, elbow), distribution (violin, box, ridge,
+  histogram, stacked violins, group sizes), expression by group (dot plot, heatmap,
+  matrix, tracks), differential expression (volcano, marker genes) and quality control.
+  Those already drawn of a file are bold, the rest pale. Point at a mark to read it,
   scroll to zoom.
 - **Marker genes** of each group; press one to see it on the cells. Double-click a
   cluster to name it.
@@ -52,5 +55,6 @@ On Linux, `sudo bash scripts/linux-deps.sh` installs what the build needs.
 | `⌥⌘1` to `⌥⌘9` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality |
 | `⌘0` `⌘=` `⌘-` | reset the view, zoom in, zoom out |
 | `⇧⌘D` `⇧⌘L` | dark or light, panel under or beside |
+| `⇧⌘P` | show or hide the list of plots |
 
 MIT licensed.

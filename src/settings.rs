@@ -13,6 +13,8 @@ pub struct Settings {
     pub dark: bool,
     /// The panel under the view rather than beside it.
     pub vertical: bool,
+    /// The list of plots at the right of the view.
+    pub plots: bool,
     pub side_width: f32,
     pub band_height: f32,
     /// Group names written on the cells rather than beside them.
@@ -29,6 +31,7 @@ impl Default for Settings {
         Settings {
             dark: false,
             vertical: false,
+            plots: true,
             side_width: crate::theme::SIDE_WIDTH,
             band_height: crate::theme::BAND_HEIGHT,
             labels: false,
@@ -111,6 +114,7 @@ pub fn change(cx: &mut gpui::App, with: impl FnOnce(&mut Settings)) {
     with(&mut settings);
     settings.dark = crate::theme::dark();
     settings.vertical = crate::theme::vertical();
+    settings.plots = crate::theme::plots();
     settings.side_width = crate::theme::side_width();
     settings.band_height = crate::theme::band_height();
     settings.save();

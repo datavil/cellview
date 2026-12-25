@@ -49,6 +49,7 @@ actions!(
         ZoomOut,
         ToggleDark,
         ToggleLayout,
+        TogglePlots,
         ToggleFullScreen,
         Minimize,
         Zoom,
@@ -100,6 +101,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary--", ZoomOut, None),
         KeyBinding::new("secondary-shift-d", ToggleDark, None),
         KeyBinding::new("secondary-shift-l", ToggleLayout, None),
+        KeyBinding::new("secondary-shift-p", TogglePlots, None),
         // The plain digits are the tabs, so the views take Alt with them.
         KeyBinding::new("alt-secondary-1", ShowEmbedding, None),
         KeyBinding::new("alt-secondary-2", ShowViolin, None),
@@ -203,6 +205,14 @@ pub fn menus() -> Vec<Menu> {
                     },
                     ToggleLayout,
                 ),
+                MenuItem::action(
+                    if theme::plots() {
+                        "Hide the List of Plots"
+                    } else {
+                        "Show the List of Plots"
+                    },
+                    TogglePlots,
+                ),
                 MenuItem::separator(),
                 MenuItem::action("Enter Full Screen", ToggleFullScreen),
             ],
@@ -263,6 +273,7 @@ impl Workspace {
         let settings = Settings::load();
         theme::set_dark(settings.dark);
         theme::set_vertical(settings.vertical);
+        theme::set_plots(settings.plots);
         theme::set_side_width(settings.side_width);
         theme::set_band_height(settings.band_height);
         cx.set_global(settings);
@@ -279,6 +290,12 @@ impl Workspace {
     /// Move the panel under the view, or back beside it.
     fn toggle_layout(&mut self, cx: &mut Context<Self>) {
         theme::set_vertical(!theme::vertical());
+        self.redrawn(cx);
+    }
+
+    /// Put away the list of plots, or bring it back.
+    fn toggle_plots(&mut self, cx: &mut Context<Self>) {
+        theme::set_plots(!theme::plots());
         self.redrawn(cx);
     }
 
@@ -335,6 +352,50 @@ impl Workspace {
                             .when(!vertical, |d| d.h_full().w(px(5.)))
                             .bg(theme::faint())
                             .group_hover("layout", |s| s.bg(theme::ink())),
+                    ),
+            )
+    }
+
+    /// The list of plots, there or not, as a little window with its right side filled in.
+    fn plots_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = theme::plots();
+        div()
+            .id("plots-toggle")
+            .debug_selector(|| "plots-toggle".into())
+            .group("plots-toggle")
+            .flex_none()
+            .mb(px(6.))
+            .px(px(7.))
+            .py(px(6.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::border()))
+            .on_mouse_down(MouseButton::Left, swallow)
+            .tooltip(move |_, cx| {
+                let what = if shown { "Hide" } else { "Show" };
+                let keys = theme::keys("⇧⌘P");
+                cx.new(|_| Tip(format!("{what} the list of plots  {keys}").into()))
+                    .into()
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_plots(cx)))
+            .child(
+                div()
+                    .w(px(14.))
+                    .h(px(11.))
+                    .flex()
+                    .justify_end()
+                    .rounded(px(2.))
+                    .border_1()
+                    .border_color(theme::faint())
+                    .group_hover("plots-toggle", |s| s.border_color(theme::ink()))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .w(px(if shown { 5. } else { 1. }))
+                            .bg(theme::faint())
+                            .group_hover("plots-toggle", |s| s.bg(theme::ink())),
                     ),
             )
     }
@@ -556,6 +617,7 @@ impl Workspace {
                     .when(cfg!(windows), |d| d.occlude()),
             )
             .child(self.layout_button(cx))
+            .child(self.plots_button(cx))
             .child(self.theme_button(cx))
             .child(
                 div()
@@ -877,6 +939,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ToggleDark, _, cx| this.toggle_theme(cx)))
             .on_action(cx.listener(|this, _: &ToggleLayout, _, cx| this.toggle_layout(cx)))
+            .on_action(cx.listener(|this, _: &TogglePlots, _, cx| this.toggle_plots(cx)))
             .on_action(cx.listener(|this, _: &ShowEmbedding, _, cx| this.show(View::Embedding, cx)))
             .on_action(cx.listener(|this, _: &ShowViolin, _, cx| this.show(View::Violin, cx)))
             .on_action(cx.listener(|this, _: &ShowDots, _, cx| this.show(View::Dots, cx)))
@@ -987,7 +1050,12 @@ mod tests {
         let now = until(&view, cx, "the sample", |s| s.passing.is_some());
         assert_eq!((now.cells, now.view), (Some(2700), View::Quality));
         assert_eq!(now.error, None);
-        assert!(cx.debug_bounds("view-violin").is_none());
+        // The rest is listed, and cannot be had yet.
+        click(cx, "view-violin");
+        click(cx, "view-X_umap");
+        assert_eq!(seen(&view, cx).view, View::Quality);
+        let drawn = |s: &Seen| s.drawn.iter().cloned().collect::<Vec<_>>().join(" ");
+        assert_eq!(drawn(&now), "quality");
 
         // The cutoffs are counted as they are changed, and drawn.
         let before = now.picture;
@@ -1017,6 +1085,11 @@ mod tests {
         for id in [
             "view-X_pca",
             "view-violin",
+            "view-density",
+            "view-sizes",
+            "view-tracks",
+            "view-scatter",
+            "view-highest",
             "view-dotplot",
             "view-heatmap",
             "view-matrix",
@@ -1038,6 +1111,15 @@ mod tests {
             assert!(!pictures.contains(&now.picture), "{id}");
             pictures.push(now.picture);
         }
+
+        // What was drawn is told from what was not: the violins had no gene.
+        let now = drawn(&seen(&view, cx));
+        for key in ["embedding:X_umap", "embedding:X_pca", "tracks", "elbow"] {
+            assert!(now.split(' ').any(|d| d == key), "{key}: {now}");
+        }
+        assert!(!now.contains("violin") && !now.contains("ridge"), "{now}");
+        click(cx, "view-X_umap");
+        until(&view, cx, "the map", |_| true);
 
         // A gene is found by a part of its name, and colours the cells.
         click(cx, "search-field");
@@ -1079,6 +1161,33 @@ mod tests {
         click(cx, "marker-0-0");
         let now = until(&view, cx, "a marker", |s| s.genes.len() == 2);
         assert_eq!(now.by.as_ref(), now.genes.last());
+
+        // Two genes are enough for the plots that waited for them.
+        for id in [
+            "view-violin",
+            "view-box",
+            "view-ridge",
+            "view-histogram",
+            "view-genes",
+            "view-blend",
+        ] {
+            click(cx, id);
+            let now = until(&view, cx, id, |_| true);
+            assert_eq!(now.error, None, "{id}");
+            assert!(now.drawn.contains(&id["view-".len()..]), "{id}");
+        }
+        click(cx, "view-X_umap");
+        until(&view, cx, "the map", |_| true);
+
+        // The list is put away, which leaves the plot more room, and is brought back.
+        let before = cx.debug_bounds("stage").unwrap();
+        click(cx, "plots-toggle");
+        assert!(!theme::plots());
+        assert!(cx.debug_bounds("stage").unwrap().size.width > before.size.width);
+        click(cx, "show-plots");
+        assert!(theme::plots());
+        assert_eq!(cx.debug_bounds("stage").unwrap(), before);
+        until(&view, cx, "the plot", |_| true);
 
         // A cluster is named; the names are a grouping of their own.
         let row = cx.debug_bounds("group-0").unwrap().center();

@@ -51,6 +51,11 @@ NAMES = "annotation"
 # More groups than this are not a grouping anyone reads from a legend.
 MAX_GROUPS = 100
 
+# The views of how a value is spread within groups, and what each calls what it draws.
+SPREADS = {"violin": "violins", "box": "boxes", "ridge": "ridges", "histogram": "histogram"}
+# The colours of numbers besides Cellestial's own.
+RAMPS = ("viridis", "magma", "mako")
+
 DEFAULTS = {
     "min_genes": 200,
     "max_genes": None,
@@ -183,6 +188,7 @@ class Dataset:
         self._name_layers()
         self.counts = self._first("counts", prefer=("counts", "raw_counts"))
         self.atlas = self.raw
+        self.drawn = self._drawn_before()
         self._restore()
         self._settle()
 
@@ -327,6 +333,33 @@ class Dataset:
         os.replace(part, self._state())
         self.store = store
 
+    # Which plots were made of this file, for the window to tell them from the rest. Kept
+    # apart from the analysis, which another tab with the same file may be writing.
+
+    def _drawn_before(self) -> list[str]:
+        try:
+            drawn = json.loads((self.home / "drawn.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            return []
+        return [d for d in drawn if isinstance(d, str)] if isinstance(drawn, list) else []
+
+    def _remember_drawn(self, spec: dict) -> None:
+        view = spec["view"]
+        name = f"embedding:{spec['embedding']}" if view == "embedding" else view
+        if name in self.drawn:
+            return
+        self.drawn.append(name)
+        self._write_drawn()
+
+    def _write_drawn(self) -> None:
+        # Not being able to note it is no reason to keep the plot back.
+        try:
+            part = self.home / "drawn.part"
+            part.write_text(json.dumps(self.drawn), "utf-8")
+            os.replace(part, self.home / "drawn.json")
+        except OSError as error:
+            print(f"could not note the plot: {error}", file=sys.stderr)
+
     def _settle(self) -> None:
         """Take stock of the atlas shown: its columns, genes and the layer plots read."""
         self.schema = self.atlas.schema()
@@ -439,6 +472,7 @@ class Dataset:
             "has_graph": any(g["name"] == "connectivities" for g in self.schema["graphs"]),
             "params": self.params or DEFAULTS,
             "names": self.names,
+            "drawn": self.drawn,
             "notes": self.notes,
         }
 
@@ -603,6 +637,8 @@ class Dataset:
     def forget(self) -> dict:
         """Go back to the file as it was opened."""
         self.atlas, self.params, self.names = self.raw, None, {}
+        self.drawn = []
+        self._write_drawn()
         self._settle()
         self._save(None)
         return self.info()
@@ -679,6 +715,7 @@ class Dataset:
             layers.append({k: layer[k] for k in ("panel", "targets", "lines")})
         for layer in layers:
             layer["targets"].pop("rows", None)
+        self._remember_drawn(spec)
         return {
             "png": base64.b64encode(drawn.png).decode("ascii"),
             "width": width,
@@ -702,62 +739,64 @@ class Dataset:
 
     def build(self, spec: dict):
         import cellestial as cl
-        from ggrust import (
-            gggrid,
-            scale_color_manual,
-            scale_color_viridis,
-            scale_fill_manual,
-            theme,
-        )
+        from ggrust import aes, gggrid, labs, scale_fill_manual, theme
 
         atlas, view = self.shown, spec["view"]
         by, group = spec.get("by"), spec.get("group")
         genes = [g for g in spec.get("genes") or [] if g in self.gene_set]
-        numbers = {c["name"]: c["kind"] for c in self.columns()}
 
         if view == "quality":
             return self.quality_figure(spec)
+        if view == "scatter":
+            return self.scatter_figure(spec)
+        if view == "highest":
+            if self.counts is None:
+                raise Problem("This plot needs raw counts, and this file has none.")
+            return cl.highest_expressed_genes(self.raw.with_default_layer(self.counts))
         if view == "embedding":
+            return self.cells_figure(spec, by)
+        if view == "density":
             name = spec["embedding"]
-            options = {}
-            if by is not None and numbers.get(by) == "groups":
-                options["legend_ondata"] = bool(spec.get("labels"))
-                if spec.get("dark"):
-                    options |= {"ondata_color": "#ffffff", "halo_color": PAGE}
-            if spec.get("arrows"):
-                options["axis_type"] = "arrow"
-                if spec.get("dark"):
-                    options["arrow_color"] = SOFT
-            short = {"X_umap": cl.umap, "X_pca": cl.pca, "X_tsne": cl.tsne}.get(name)
-            if short is not None:
-                plot = short(atlas, by, **options)
-            else:
-                plot = cl.dimensional(atlas, by, dimensions=name, embedding_key=name, **options)
-            name = spec.get("palette")
-            if name in PALETTES and numbers.get(by) == "groups":
-                plot += scale_color_manual([g["color"] for g in self.groups(by, name)])
-            elif name in ("viridis", "magma", "mako"):
-                plot += scale_color_viridis(option=name)
-            return plot
+            return cl.embedding_density(
+                atlas, dimensions=name, embedding_key=name, **self._axes(spec)
+            )
+        if view == "genes":
+            if not genes:
+                raise Problem("Search for genes to see each of them on the cells.")
+            return in_grid([self.cells_figure(spec, gene) for gene in genes[:12]])
+        if view == "blend":
+            if len(genes) < 2:
+                raise Problem("Search for two genes to see where they are expressed together.")
+            name = spec["embedding"]
+            return cl.blend(
+                atlas, tuple(genes[-2:]), dimensions=name, embedding_key=name, **self._axes(spec)
+            )
         if view == "elbow":
             return cl.elbow(atlas)
 
         if group is None:
             raise Problem("Choose a column to group the cells by.")
-        if view == "violin":
-            keys = genes or ([by] if by and numbers.get(by) != "groups" else [])
+        # The groups in the colours they have among the cells.
+        colors = scale_fill_manual([g["color"] for g in self.groups(group, spec.get("palette"))])
+        if view in SPREADS:
+            keys = genes or ([by] if by and self._is_number(by) else [])
             if not keys:
-                raise Problem("Search for a gene, or choose a number, to see its violins.")
-            # The groups in the colours they have among the cells.
-            colors = scale_fill_manual(
-                [g["color"] for g in self.groups(group, spec.get("palette"))]
+                raise Problem(f"Search for a gene, or choose a number, to see its {SPREADS[view]}.")
+            draw = {
+                "violin": lambda key: cl.violin(atlas, key, group_by=group, fill=group),
+                # The points besides would show its outliers twice.
+                "box": lambda key: cl.boxplot(atlas, key, group_by=group, fill=group, points=False),
+                "ridge": lambda key: cl.ridge(atlas, key, group, fill=group),
+                "histogram": lambda key: cl.histogram(atlas, key, group_by=group, fill=group),
+            }[view]
+            # Only a histogram does not write the groups on an axis.
+            plain = theme() if view == "histogram" else theme(legend_position="none")
+            return in_grid([draw(key) + colors + plain for key in keys[:12]])
+        if view == "sizes":
+            return (
+                cl.bar(atlas, aes(x=group, fill=group))
+                + colors + theme(legend_position="none") + labs(y="Cells")
             )
-            plots = [
-                cl.violin(atlas, key, group_by=group, fill=group)
-                + colors + theme(legend_position="none")
-                for key in keys[:12]
-            ]
-            return plots[0] if len(plots) == 1 else gggrid(plots, ncol=math.ceil(len(plots) ** 0.5))
         if view == "volcano":
             chosen = spec.get("chosen") or self.groups(group)[0]["name"]
             return cl.volcano(atlas, chosen, group_by=group)
@@ -769,6 +808,7 @@ class Dataset:
             "heatmap": cl.heatmap,
             "matrix": cl.matrixplot,
             "stacked": cl.stacked_violin,
+            "tracks": cl.tracksplot,
         }[view]
         if genes:
             return draw(atlas, genes, group)
@@ -776,6 +816,53 @@ class Dataset:
             # A gene that marks two groups is drawn once, which is as it should be.
             warnings.simplefilter("ignore")
             return draw(atlas, markers=True, group_by=group, n_genes=3)
+
+    @staticmethod
+    def _axes(spec: dict) -> dict:
+        if not spec.get("arrows"):
+            return {}
+        return {"axis_type": "arrow", **({"arrow_color": SOFT} if spec.get("dark") else {})}
+
+    def cells_figure(self, spec: dict, by: str | None):
+        """The cells of an embedding, coloured by a column or a gene."""
+        import cellestial as cl
+        from ggrust import scale_color_manual, scale_color_viridis
+
+        grouped = by is not None and self._groups_things(by)
+        name, options = spec["embedding"], self._axes(spec)
+        if grouped:
+            options["legend_ondata"] = bool(spec.get("labels"))
+            if spec.get("dark"):
+                options |= {"ondata_color": "#ffffff", "halo_color": PAGE}
+        short = {"X_umap": cl.umap, "X_pca": cl.pca, "X_tsne": cl.tsne}.get(name)
+        if short is not None:
+            plot = short(self.shown, by, **options)
+        else:
+            plot = cl.dimensional(self.shown, by, dimensions=name, embedding_key=name, **options)
+        palette = spec.get("palette")
+        if palette in PALETTES and grouped:
+            plot += scale_color_manual([g["color"] for g in self.groups(by, palette)])
+        elif palette in RAMPS:
+            plot += scale_color_viridis(option=palette)
+        return plot
+
+    def scatter_figure(self, spec: dict):
+        """Counts against genes, a cell a point, with the cutoffs on the genes."""
+        import cellestial as cl
+        from ggrust import aes, geom_hline, labs, scale_color_viridis
+
+        self.quality()
+        cutoffs = spec.get("cutoffs") or {}
+        genes, counts, mito = METRICS
+        plot = cl.xyplot(self.with_metrics(), counts, genes, mapping=aes(color=mito))
+        for value in (cutoffs.get("min_genes"), cutoffs.get("max_genes")):
+            if value is not None:
+                plot += geom_hline(
+                    yintercept=float(value), color="#e4572e", linetype="dashed", size=0.7
+                )
+        return plot + scale_color_viridis(option="viridis") + labs(
+            x="Counts in a cell", y="Genes in a cell", color="Mitochondrial, %"
+        )
 
     def quality_figure(self, spec: dict):
         """The three measures of a cell, with the cutoffs drawn across them."""
@@ -932,6 +1019,12 @@ class Dataset:
     def _groups_things(self, name: str | None) -> bool:
         return any(c["name"] == name and c["kind"] == "groups" for c in self.columns())
 
+    def _is_number(self, name: str) -> bool:
+        """Whether a violin can be drawn of it: a column of numbers, or a gene."""
+        return name in self.gene_set or any(
+            c["name"] == name and c["kind"] == "numbers" for c in self.columns()
+        )
+
     def script_plot(self, spec: dict) -> list[str]:
         quoted = json.dumps
         view, by, group = spec["view"], spec.get("by"), spec.get("group")
@@ -950,30 +1043,69 @@ class Dataset:
             if chosen in PALETTES and self._groups_things(by):
                 colors = [g["color"] for g in self.groups(by, chosen)]
                 out.append(f"plot += ggrust.scale_color_manual({colors!r})")
-            elif chosen in ("viridis", "magma", "mako"):
+            elif chosen in RAMPS:
                 out.append(f"plot += ggrust.scale_color_viridis(option={chosen!r})")
             return out
+        place = f"dimensions={spec.get('embedding')!r}, embedding_key={spec.get('embedding')!r}"
+        place += ', axis_type="arrow"' if spec.get("arrows") else ""
+        if view == "density":
+            return [f"plot = cl.embedding_density(atlas, {place})"]
+        if view == "genes":
+            if not genes:
+                raise Problem("Choose genes first: there is no plot to write down yet.")
+            return [f"plot = cl.dimensionals(atlas, {genes[:12]!r}, {place})"]
+        if view == "blend":
+            if len(genes) < 2:
+                raise Problem("Choose two genes first: there is no plot to write down yet.")
+            return [f"plot = cl.blend(atlas, {tuple(genes[-2:])!r}, {place})"]
         if view == "elbow":
             return ["plot = cl.elbow(atlas)"]
+        if view == "highest":
+            if self.params is None:
+                return [f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}))"]
+            return ["# Of the cells after filtering; the window shows them before it.",
+                    f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}))"]
+        if view == "scatter":
+            genes_in, counts, mito = METRICS
+            return ["# The cells after filtering; the window shows them before it.",
+                    f"plot = cl.xyplot(atlas, {counts!r}, {genes_in!r}, "
+                    f"mapping=ggrust.aes(color={mito!r}))"]
         if view == "quality":
             return ["# The cells after filtering; the window shows them before it.",
                     f"plot = cl.violins(atlas, {list(METRICS)!r})"]
-        if view == "violin":
-            keys = genes or [by]
+        fills = [g["color"] for g in self.groups(group, spec.get("palette"))] if group else []
+        fills = f" + ggrust.scale_fill_manual({fills!r})"
+        if view in SPREADS:
+            keys = genes or ([by] if by and self._is_number(by) else [])
+            if not keys:
+                raise Problem("Choose a gene first: there is no plot to write down yet.")
+            draw = {"box": "boxplot"}.get(view, view)
+            more = ", points=False" if view == "box" else ""
             if len(keys) == 1:
-                return [f"plot = cl.violin(atlas, {keys[0]!r}, group_by={group!r}, "
-                        f"fill={group!r})"]
-            return [f"plot = cl.violins(atlas, {keys[:12]!r}, group_by={group!r}, fill={group!r})"]
+                return [f"plot = cl.{draw}(atlas, {keys[0]!r}, group_by={group!r}, "
+                        f"fill={group!r}{more}){fills}"]
+            return ["plot = ggrust.gggrid([",
+                    f"    cl.{draw}(atlas, key, group_by={group!r}, fill={group!r}{more}){fills}",
+                    f"    for key in {keys[:12]!r}",
+                    f"], ncol={math.ceil(len(keys[:12]) ** 0.5)})"]
+        if view == "sizes":
+            return [f"plot = cl.bar(atlas, ggrust.aes(x={group!r}, fill={group!r})){fills}"]
         if view == "volcano":
             chosen = spec.get("chosen") or self.groups(group)[0]["name"]
             return [f"plot = cl.volcano(atlas, {chosen!r}, group_by={group!r})"]
         if view == "markers":
             return [f"plot = cl.markers(atlas, group_by={group!r}, n_genes=10)"]
         draw = {"dotplot": "dotplot", "heatmap": "heatmap", "matrix": "matrixplot",
-                "stacked": "stacked_violin"}[view]
+                "stacked": "stacked_violin", "tracks": "tracksplot"}[view]
         if genes:
             return [f"plot = cl.{draw}(atlas, {genes!r}, {group!r})"]
         return [f"plot = cl.{draw}(atlas, markers=True, group_by={group!r}, n_genes=3)"]
+
+
+def in_grid(plots: list):
+    from ggrust import gggrid
+
+    return plots[0] if len(plots) == 1 else gggrid(plots, ncol=math.ceil(len(plots) ** 0.5))
 
 
 def finite(value) -> float | None:

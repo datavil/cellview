@@ -20,6 +20,11 @@ A GPUI window (`gpui` 0.2.2) over one long-lived Python process. The look follow
   change a plot, change the state and notify; do not ask for it.
 - Colours of groups come from `groups()` in the engine, so the panel and plots agree.
 
+- A new plot is a `View` in `src/data.rs`, placed in `KINDS`, with its drawing in `build`
+  and its line in `script_plot` in the engine. The list of plots follows from `KINDS`.
+- The engine notes each plot drawn in `drawn.json` beside the file's analysis; the names
+  are those of `drawn_key`.
+
 ## Packages
 
 `engine/requirements.txt` is locked for all systems. After changing `requirements.in`:

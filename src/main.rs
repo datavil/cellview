@@ -98,7 +98,7 @@ fn main() {
         let bounds = beside_taskbar(cx).map_or(bounds, |room| fitted(window_size, room));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(760.), px(480.))),
+            window_min_size: Some(size(px(900.), px(480.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("cellview".into()),
                 appears_transparent: true,

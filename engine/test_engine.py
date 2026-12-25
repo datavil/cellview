@@ -54,6 +54,10 @@ class Engine:
         self.process.stderr.close()
 
 
+# What draws only once a gene is chosen.
+NEED_GENES = ("violin", "box", "ridge", "histogram", "genes", "blend")
+
+
 def spec(view, **rest):
     return {"view": view, "width": 700, "height": 500, "scale": 1, "embedding": "X_umap",
             "by": "leiden", "group": "leiden", "genes": [], **rest}
@@ -102,10 +106,11 @@ class TestEngine(unittest.TestCase):
 
     def test_every_view_draws_light_and_dark(self):
         for view in ("embedding", "violin", "dotplot", "heatmap", "matrix", "stacked",
-                     "volcano", "markers", "quality", "elbow"):
+                     "volcano", "markers", "quality", "elbow", "density", "genes", "blend",
+                     "box", "ridge", "histogram", "sizes", "tracks", "scatter", "highest"):
             for genes in ([], ["CST3", "NKG7"]):
                 for dark in (False, True):
-                    if view == "violin" and not genes:
+                    if view in NEED_GENES and not genes:
                         continue
                     with self.subTest(view=view, genes=genes, dark=dark):
                         out = self.engine.ask("plot", spec=spec(view, genes=genes, dark=dark))
@@ -176,6 +181,39 @@ class TestEngine(unittest.TestCase):
         groups = self.engine.ask("groups", column="leiden")["groups"]
         self.assertEqual(json.loads(run.stdout.splitlines()[-1]), sorted(g["cells"] for g in groups))
         self.assertTrue((folder / "plot.png").is_file())
+
+    def test_the_script_of_every_plot_runs(self):
+        folder = Path(self.folder.name) / "plots"
+        folder.mkdir()
+        lines = []
+        for view in ("density", "genes", "blend", "violin", "box", "ridge", "histogram", "sizes",
+                     "tracks", "scatter", "highest", "stacked"):
+            for genes in (["CST3", "NKG7"], ["CST3"]):
+                if view == "blend" and len(genes) < 2:
+                    continue
+                to = folder / f"{view}{len(genes)}.py"
+                self.engine.ask("save_script", spec=spec(view, genes=genes), path=str(to))
+                text = to.read_text()
+                # The analysis is the same in each, and is made once.
+                head, plot = text[: text.index("plot = ")], text[text.index("plot = "):]
+                lines.append(plot.replace("plot.png", f"{view}{len(genes)}.png"))
+        (folder / "all.py").write_text(head + "\n".join(lines))
+        run = subprocess.run([sys.executable, "all.py"], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(len(list(folder.glob("*.png"))), len(lines))
+
+    def test_the_plots_drawn_are_remembered_with_the_file(self):
+        copy = Path(self.folder.name) / "drawn.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        self.assertEqual(self.engine.ask("open", data="d", path=str(copy))["drawn"], [])
+        for view in ("quality", "scatter", "quality"):
+            self.engine.ask("plot", data="d", spec=spec(view))
+        # One that could not be drawn is not among them.
+        self.assertIn("error", self.engine.wait(self.engine.post("plot", data="d", spec=spec("box"))))
+        self.engine.post("close", data="d")
+        again = self.engine.ask("open", data="e", path=str(copy))
+        self.assertEqual(again["drawn"], ["quality", "scatter"])
+        self.assertEqual(self.engine.ask("forget", data="e")["drawn"], [])
 
     def test_errors_are_said_and_do_not_end_the_engine(self):
         for request in ({"op": "open", "data": "x", "path": "/nowhere.h5ad"},

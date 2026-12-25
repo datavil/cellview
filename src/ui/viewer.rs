@@ -17,23 +17,27 @@ use gpui::{
 use serde_json::{json, Value};
 
 use crate::data::{
-    embedding_label, search, thousands, Column, Group, Hit, Info, Kind, Knob, Look, MarkerSet,
-    Params, Suggested, Tips, View, NAMED,
+    drawn_key, embedding_label, search, thousands, Column, Group, Hit, Info, Kind, Knob, Look,
+    MarkerSet, Params, Suggested, Tips, View, KINDS, NAMED,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
 use crate::theme;
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
-    card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, primary,
-    secondary, spaced, swallow, tab, tile, tip,
+    card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, plot_row,
+    primary, secondary, spaced, swallow, tab, tile, tip, Standing,
 };
 
 pub const TOOLBAR: f32 = 36.;
 /// A column of the panel, where there is room for more than one.
 const COLUMN: f32 = 320.;
 /// The room left round a plot for the rows of pills above and below it.
-const ABOVE: f32 = 58.;
+const ABOVE: f32 = 24.;
+/// The same where the button that brings back the list of plots is over it.
+const ABOVE_BUTTON: f32 = 58.;
+/// How wide the list of plots is.
+const PLOTS: f32 = 176.;
 const BELOW: f32 = 66.;
 const ASIDE: f32 = 22.;
 /// The longest side of a plot's picture, in pixels.
@@ -148,6 +152,8 @@ pub struct Viewer {
     markers_error: Option<SharedString>,
 
     params: Params,
+    /// The plots drawn of these data, by `drawn_key`.
+    drawn: HashSet<String>,
     suggested: Option<Suggested>,
     passing: Option<usize>,
 
@@ -236,6 +242,7 @@ impl Viewer {
             finding: false,
             markers_error: None,
             params: Params::default(),
+            drawn: HashSet::new(),
             suggested: None,
             passing: None,
             picture: None,
@@ -561,6 +568,7 @@ impl Viewer {
         };
         self.revision += 1;
         self.params = info.params.clone();
+        self.drawn = info.drawn.iter().cloned().collect();
         let known = |c: &Option<String>| c.as_ref().is_some_and(|c| info.kind(c).is_some());
         let genes: HashSet<&String> = info.genes.iter().collect();
         self.genes.retain(|g| genes.contains(g));
@@ -579,10 +587,9 @@ impl Viewer {
         }
         self.info = Some(Arc::new(info));
         if !self.can_show(self.view) {
-            self.view = View::ALL
-                .into_iter()
-                .find(|v| *v == View::Quality && self.can_show(*v))
-                .or_else(|| View::ALL.into_iter().find(|v| self.can_show(*v)))
+            self.view = Some(View::Quality)
+                .filter(|v| self.can_show(*v))
+                .or_else(|| View::all().find(|v| self.can_show(*v)))
                 .unwrap_or(View::Embedding);
         }
         self.markers = None;
@@ -595,17 +602,24 @@ impl Viewer {
     }
 
     fn can_show(&self, view: View) -> bool {
-        let Some(info) = &self.info else {
-            return false;
-        };
-        match view {
-            View::Embedding => !info.embeddings.is_empty(),
-            View::Quality => info.has_counts,
+        self.info.is_some() && self.why_not(view).is_none()
+    }
+
+    /// What keeps a plot from being drawn of the data as they are.
+    fn why_not(&self, view: View) -> Option<&'static str> {
+        const FIRST: &str = "Run the analysis first";
+        let info = self.info.as_ref()?;
+        let can = match view {
+            _ if view.on_cells() => !info.embeddings.is_empty(),
+            View::Quality | View::Scatter | View::Highest => {
+                return (!info.has_counts).then_some("Needs raw counts, and this file has none")
+            }
             View::Elbow => info.analysed,
             // Statistics of raw counts would mean nothing.
             View::Volcano | View::Markers => self.grouping.is_some() && info.layer_kind == "log",
             _ => self.grouping.is_some(),
-        }
+        };
+        (!can).then_some(FIRST)
     }
 
     /// Fetches the groups the cells are split into, with their sizes and colours.
@@ -950,7 +964,7 @@ impl Viewer {
         match hit {
             Hit::Gene(gene) => self.choose_gene(&gene, cx),
             Hit::Column(column) => {
-                if !matches!(self.view, View::Embedding | View::Violin) {
+                if self.view != View::Embedding && !self.view.is_spread() {
                     self.show(View::Embedding, cx);
                 }
                 self.color_by(column, cx);
@@ -1015,12 +1029,13 @@ impl Viewer {
 
     fn look(&self, cx: &App) -> Look {
         let settings = cx.global::<Settings>();
-        let groups = self.view == View::Violin
-            || self
-                .by
-                .as_ref()
-                .zip(self.info.as_ref())
-                .is_some_and(|(by, info)| info.kind(by) == Some(Kind::Groups));
+        let groups = self.view.fills_groups()
+            || self.view != View::Genes
+                && self
+                    .by
+                    .as_ref()
+                    .zip(self.info.as_ref())
+                    .is_some_and(|(by, info)| info.kind(by) == Some(Kind::Groups));
         Look {
             view: self.view,
             embedding: self.embedding.clone(),
@@ -1047,13 +1062,7 @@ impl Viewer {
     /// The room for the plot, from the stage's top left corner.
     fn room(&self, window: &Window) -> Bounds<Pixels> {
         let stage = stage_size(window);
-        // The pills wrap onto a second line in a narrow stage.
-        let above = ABOVE
-            + if f32::from(stage.width) < 760. {
-                32.
-            } else {
-                0.
-            };
+        let above = if theme::plots() { ABOVE } else { ABOVE_BUTTON };
         Bounds::new(
             point(px(ASIDE), px(above)),
             size(
@@ -1110,6 +1119,7 @@ impl Viewer {
             return;
         }
         let data = self.data;
+        let drawn = drawn_key(self.view, self.embedding.as_deref());
         let (_, mut answers) = engine::shared().ask(data, "plot", json!({ "spec": spec }));
         self.drawing = Some(cx.spawn(async move |this, cx| {
             let result = loop {
@@ -1136,6 +1146,7 @@ impl Viewer {
                     Ok((image, width, height, tips)) => {
                         this.drop_picture();
                         this.refused = None;
+                        this.drawn.insert(drawn);
                         this.picture = Some(Picture {
                             image,
                             width,
@@ -1459,18 +1470,19 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
     ))
 }
 
-/// The view beside the panel, or over it.
+/// The view beside the panel, or over it, without the list of plots at its right.
 fn stage_size(window: &Window) -> gpui::Size<Pixels> {
     let whole = window.viewport_size();
     let top = crate::ui::workspace::TAB_BAR + TOOLBAR;
+    let list = if theme::plots() { PLOTS } else { 0. };
     if theme::vertical() {
         size(
-            whole.width,
+            whole.width - px(list),
             whole.height - px(top + MASTHEAD + 1.) - px(theme::band_height()),
         )
     } else {
         size(
-            whole.width - px(theme::side_width() + 1.),
+            whole.width - px(theme::side_width() + 1. + list),
             whole.height - px(top),
         )
     }
@@ -2481,7 +2493,7 @@ impl Viewer {
                                 d.cursor_pointer()
                                     .hover(|s| s.bg(theme::sunken()))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !matches!(this.view, View::Embedding | View::Violin) {
+                                        if this.view != View::Embedding && !this.view.is_spread() {
                                             this.show(View::Embedding, cx);
                                         }
                                         this.color_by(name.clone(), cx)
@@ -2811,57 +2823,117 @@ fn column_note(c: &Column) -> String {
 // ---------------------------------------------------------------------------
 
 impl Viewer {
-    /// The row over the plot: the views there are of these data.
-    fn views(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let info = self.info.clone();
-        let embeddings: Vec<gpui::AnyElement> = info
-            .iter()
-            .flat_map(|i| i.embeddings.iter().take(4))
+    /// The list at the right: every plot there is, by what it is for. Those drawn of
+    /// these data before are bold, and the rest are pale.
+    fn plots(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = |id: String, name: String, view, embedding: Option<&str>, out| {
+            let shown = self.view == view
+                && (view != View::Embedding || self.embedding.as_deref() == embedding);
+            let standing = match out {
+                Some(_) => Standing::Out,
+                None if shown => Standing::Shown,
+                None if self.drawn.contains(&drawn_key(view, embedding)) => Standing::Drawn,
+                None => Standing::New,
+            };
+            plot_row(SharedString::from(id.clone()), name, standing)
+                .debug_selector(move || id)
+                .tooltip(tip(out.unwrap_or(view.tip())))
+        };
+        // The two an analysis makes are listed before there is one.
+        let mut maps = info.embeddings.clone();
+        for name in ["X_umap", "X_pca"] {
+            if !maps.iter().any(|m| m == name) {
+                maps.push(name.into());
+            }
+        }
+        let mut maps: Vec<gpui::AnyElement> = maps
+            .into_iter()
             .map(|name| {
-                let on = self.view == View::Embedding && self.embedding.as_ref() == Some(name);
-                let (id, to) = (format!("view-{name}"), name.clone());
-                pill(SharedString::from(id.clone()), embedding_label(name), on)
-                    .debug_selector(move || id)
-                    .tooltip(tip(View::Embedding.tip()))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.show_embedding(to.clone(), cx)),
+                let out = (!info.embeddings.contains(&name)).then_some("Run the analysis first");
+                let title = clip(&embedding_label(&name), 22);
+                row(
+                    format!("view-{name}"),
+                    title,
+                    View::Embedding,
+                    Some(&name),
+                    out,
+                )
+                .when(out.is_none(), |d| {
+                    d.on_click(
+                        cx.listener(move |this, _, _, cx| this.show_embedding(name.clone(), cx)),
                     )
-                    .into_any_element()
+                })
+                .into_any_element()
             })
             .collect();
-        let plain = |views: &[View]| -> Vec<gpui::AnyElement> {
-            views
-                .iter()
-                .copied()
-                .filter(|v| self.can_show(*v))
-                .map(|v| {
-                    let id = format!("view-{}", v.key());
-                    pill(SharedString::from(id.clone()), v.label(), self.view == v)
-                        .debug_selector(move || id)
-                        .tooltip(tip(v.tip()))
-                        .on_click(cx.listener(move |this, _, _, cx| this.show(v, cx)))
+        let kinds: Vec<gpui::Div> = KINDS
+            .iter()
+            .map(|(title, views)| {
+                let views = views.iter().map(|&view| {
+                    let (id, name) = (format!("view-{}", view.key()), view.label().to_string());
+                    row(id, name, view, None, self.why_not(view))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
                         .into_any_element()
-                })
-                .collect()
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .pb(px(2.))
+                            .text_size(px(10.))
+                            .text_color(theme::muted())
+                            .child(*title),
+                    )
+                    .children(std::mem::take(&mut maps))
+                    .children(views)
+            })
+            .collect();
+        div()
+            .id("plots")
+            .debug_selector(|| "plots".into())
+            .flex_none()
+            .w(px(PLOTS))
+            .h_full()
+            .px(px(10.))
+            .py(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .overflow_y_scroll()
+            .bg(theme::surface())
+            .border_l_1()
+            .border_color(theme::border())
+            .children(kinds)
+    }
+
+    /// The plot shown, over it, where the list is put away: it brings the list back.
+    fn plots_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = match (self.view, &self.embedding) {
+            (View::Embedding, Some(name)) => embedding_label(name),
+            (view, _) => view.label().to_string(),
         };
-        let plots = plain(&View::PLOTS);
-        let checks = plain(&[View::Quality, View::Elbow]);
+        let button = pill(
+            "show-plots",
+            format!("{} · All plots", clip(&name, 24)),
+            false,
+        )
+        .debug_selector(|| "show-plots".into())
+        .on_click(cx.listener(|_, _, window, cx| {
+            window.dispatch_action(Box::new(crate::ui::workspace::TogglePlots), cx)
+        }))
+        .into_any_element();
         div()
             .absolute()
             .top(px(12.))
             .left(px(16.))
             .right(px(16.))
             .flex()
-            .flex_wrap()
             .justify_center()
-            .gap(px(8.))
-            .children(
-                [embeddings, plots, checks]
-                    .into_iter()
-                    .filter(|g| !g.is_empty())
-                    .map(|g| {
-                        group(g).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    }),
+            .child(
+                group(vec![button])
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
             )
     }
 
@@ -2941,10 +3013,7 @@ impl Viewer {
                         .collect()
                 },
             ));
-            let (labels, arrows) = {
-                let s = cx.global::<Settings>();
-                (s.labels, s.arrows)
-            };
+            let labels = cx.global::<Settings>().labels;
             if info.kind(&by) == Some(Kind::Groups) {
                 pills.push(
                     pill("labels", "Names on cells", labels)
@@ -2955,6 +3024,9 @@ impl Viewer {
                         .into_any_element(),
                 );
             }
+        }
+        if self.view.on_cells() {
+            let arrows = cx.global::<Settings>().arrows;
             pills.push(
                 pill("arrows", "Short axes", arrows)
                     .debug_selector(|| "arrows".into())
@@ -3022,7 +3094,7 @@ impl Viewer {
                 },
             ));
         }
-        if matches!(self.view, View::Embedding | View::Violin) {
+        if self.view.fills_groups() || matches!(self.view, View::Embedding | View::Genes) {
             pills.push(self.pill_with_menu(
                 Dropdown::Palette,
                 "palette",
@@ -3309,7 +3381,7 @@ impl Viewer {
                 )
             })
             .when(loaded && idle, |d| {
-                d.child(self.views(cx))
+                d.when(!theme::plots(), |d| d.child(self.plots_button(cx)))
                     .children(self.controls(cx))
                     .children(self.hover_card(window))
                     // Most plots are there before this is seen.
@@ -3355,7 +3427,16 @@ impl Render for Viewer {
         let vertical = theme::vertical();
         let panel = self.panel(focused, vertical, cx).into_any_element();
         let divider = self.divider(vertical, cx).into_any_element();
-        let stage = self.stage(window, cx).into_any_element();
+        let list = self.info.clone().filter(|_| theme::plots());
+        let list = list.map(|info| self.plots(&info, cx).into_any_element());
+        let stage = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(self.stage(window, cx))
+            .children(list)
+            .into_any_element();
         let parts = if vertical {
             // The name of the app over the view, as a page's masthead is over its
             // picture.
@@ -3422,6 +3503,7 @@ impl Viewer {
             markers: self.markers.is_some(),
             menu: self.open.is_some(),
             listing: self.listing,
+            drawn: self.drawn.iter().cloned().collect(),
             saved: self.saved.clone(),
         }
     }
@@ -3451,5 +3533,6 @@ pub struct Seen {
     pub markers: bool,
     pub menu: bool,
     pub listing: bool,
+    pub drawn: std::collections::BTreeSet<String>,
     pub saved: Option<PathBuf>,
 }

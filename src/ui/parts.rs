@@ -29,6 +29,54 @@ pub fn pill(
         .child(label.into())
 }
 
+/// How a plot of the list stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// On the stage now.
+    Shown,
+    /// Drawn before: bold.
+    Drawn,
+    /// Can be drawn, and was not yet: pale.
+    New,
+    /// Cannot be drawn of the data as they are: paler, and not to be pressed.
+    Out,
+}
+
+/// A plot of the list beside the view.
+pub fn plot_row(
+    id: impl Into<gpui::ElementId>,
+    name: impl Into<SharedString>,
+    standing: Standing,
+) -> Stateful<gpui::Div> {
+    use gpui::FontWeight;
+    div()
+        .id(id)
+        .flex_none()
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(5.))
+        .text_size(px(11.5))
+        .whitespace_nowrap()
+        .map(|d| match standing {
+            Standing::Shown => d
+                .cursor_pointer()
+                .bg(theme::ink())
+                .text_color(theme::on_ink())
+                .font_weight(FontWeight::SEMIBOLD),
+            Standing::Drawn => d
+                .cursor_pointer()
+                .text_color(theme::ink())
+                .font_weight(FontWeight::SEMIBOLD)
+                .hover(|s| s.bg(theme::sunken())),
+            Standing::New => d
+                .cursor_pointer()
+                .text_color(theme::faint())
+                .hover(|s| s.bg(theme::sunken()).text_color(theme::text())),
+            Standing::Out => d.text_color(theme::faint()).opacity(0.5),
+        })
+        .child(name.into())
+}
+
 /// A row of pills on a card of its own.
 pub fn group(children: Vec<gpui::AnyElement>) -> gpui::Div {
     div()

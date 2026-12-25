@@ -25,6 +25,8 @@ pub struct Info {
     pub params: Params,
     /// Names given to groups, by the column they are the groups of.
     pub names: BTreeMap<String, BTreeMap<String, String>>,
+    /// The plots drawn of this file, now or when it was open before, by `drawn_key`.
+    pub drawn: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -315,101 +317,194 @@ pub struct Suggested {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum View {
     Embedding,
+    Density,
+    Genes,
+    Blend,
+    Elbow,
     Violin,
+    Box,
+    Ridge,
+    Histogram,
+    Stacked,
+    Sizes,
     Dots,
     Heatmap,
     Matrix,
-    Stacked,
+    Tracks,
     Volcano,
     Markers,
     Quality,
-    Elbow,
+    Scatter,
+    Highest,
 }
 
+/// The plots by what they are for, as the list beside the view has them. The first kind
+/// is headed by the embeddings themselves, which differ from file to file.
+pub const KINDS: [(&str, &[View]); 5] = [
+    (
+        "Dimensional reduction",
+        &[View::Density, View::Genes, View::Blend, View::Elbow],
+    ),
+    (
+        "Distribution",
+        &[
+            View::Violin,
+            View::Box,
+            View::Ridge,
+            View::Histogram,
+            View::Stacked,
+            View::Sizes,
+        ],
+    ),
+    (
+        "Expression by group",
+        &[View::Dots, View::Heatmap, View::Matrix, View::Tracks],
+    ),
+    ("Differential expression", &[View::Volcano, View::Markers]),
+    (
+        "Quality control",
+        &[View::Quality, View::Scatter, View::Highest],
+    ),
+];
+
 impl View {
-    pub const PLOTS: [View; 7] = [
-        View::Violin,
-        View::Dots,
-        View::Heatmap,
-        View::Matrix,
-        View::Stacked,
-        View::Volcano,
-        View::Markers,
-    ];
-    pub const ALL: [View; 10] = [
-        View::Embedding,
-        View::Violin,
-        View::Dots,
-        View::Heatmap,
-        View::Matrix,
-        View::Stacked,
-        View::Volcano,
-        View::Markers,
-        View::Quality,
-        View::Elbow,
-    ];
+    pub fn all() -> impl Iterator<Item = View> {
+        std::iter::once(View::Embedding).chain(KINDS.iter().flat_map(|(_, views)| *views).copied())
+    }
 
     /// The name the engine knows it by, and the session file keeps.
     pub fn key(self) -> &'static str {
         match self {
             View::Embedding => "embedding",
+            View::Density => "density",
+            View::Genes => "genes",
+            View::Blend => "blend",
+            View::Elbow => "elbow",
             View::Violin => "violin",
+            View::Box => "box",
+            View::Ridge => "ridge",
+            View::Histogram => "histogram",
+            View::Stacked => "stacked",
+            View::Sizes => "sizes",
             View::Dots => "dotplot",
             View::Heatmap => "heatmap",
             View::Matrix => "matrix",
-            View::Stacked => "stacked",
+            View::Tracks => "tracks",
             View::Volcano => "volcano",
             View::Markers => "markers",
             View::Quality => "quality",
-            View::Elbow => "elbow",
+            View::Scatter => "scatter",
+            View::Highest => "highest",
         }
     }
 
     pub fn from_key(key: &str) -> Option<View> {
-        View::ALL.into_iter().find(|v| v.key() == key)
+        View::all().find(|v| v.key() == key)
     }
 
     pub fn label(self) -> &'static str {
         match self {
             View::Embedding => "Embedding",
+            View::Density => "Density",
+            View::Genes => "Genes side by side",
+            View::Blend => "Co-expression",
+            View::Elbow => "PCA elbow",
             View::Violin => "Violin",
-            View::Dots => "Dots",
+            View::Box => "Box",
+            View::Ridge => "Ridge",
+            View::Histogram => "Histogram",
+            View::Stacked => "Stacked violins",
+            View::Sizes => "Group sizes",
+            View::Dots => "Dot plot",
             View::Heatmap => "Heatmap",
             View::Matrix => "Matrix",
-            View::Stacked => "Stacked",
+            View::Tracks => "Tracks",
             View::Volcano => "Volcano",
-            View::Markers => "Markers",
-            View::Quality => "Quality",
-            View::Elbow => "Elbow",
+            View::Markers => "Marker genes",
+            View::Quality => "Cell quality",
+            View::Scatter => "Counts and genes",
+            View::Highest => "Highest expressed",
         }
     }
 
     pub fn tip(self) -> &'static str {
         match self {
             View::Embedding => "Every cell, near those like it",
+            View::Density => "Where on the map the cells are many",
+            View::Genes => "The chosen genes, each on a map of its own",
+            View::Blend => "Two genes on one map, and where they meet",
+            View::Elbow => "Variance each principal component explains",
             View::Violin => "How a gene is spread within each group",
+            View::Box => "Median, quartiles and outliers in each group",
+            View::Ridge => "The spread in each group, one above another",
+            View::Histogram => "How many cells have each value",
+            View::Stacked => "Small violins of many genes",
+            View::Sizes => "How many cells each group has",
             View::Dots => "Mean expression, and how many cells express",
             View::Heatmap => "Genes in every cell, the cells in groups",
             View::Matrix => "Mean expression of genes in each group",
-            View::Stacked => "Small violins of many genes",
+            View::Tracks => "Genes in every cell, as the height of a line",
             View::Volcano => "One group against the rest",
             View::Markers => "The genes that set each group apart",
             View::Quality => "Genes, counts and mitochondrial share of each cell",
-            View::Elbow => "Variance each principal component explains",
+            View::Scatter => "Cells by their counts and genes",
+            View::Highest => "The genes that take most of a cell's counts",
         }
     }
 
     /// Whether it draws the genes that were chosen.
     pub fn takes_genes(self) -> bool {
-        matches!(
-            self,
-            View::Violin | View::Dots | View::Heatmap | View::Matrix | View::Stacked
-        )
+        self.is_spread()
+            || matches!(
+                self,
+                View::Dots
+                    | View::Heatmap
+                    | View::Matrix
+                    | View::Stacked
+                    | View::Tracks
+                    | View::Genes
+                    | View::Blend
+            )
     }
 
     /// Whether it splits the cells by a column.
     pub fn takes_group(self) -> bool {
-        !matches!(self, View::Embedding | View::Quality | View::Elbow)
+        !self.on_cells()
+            && !matches!(
+                self,
+                View::Quality | View::Scatter | View::Highest | View::Elbow
+            )
+    }
+
+    /// Whether it shows how one value is spread within the groups: a gene's, or that of
+    /// the column the cells are coloured by.
+    pub fn is_spread(self) -> bool {
+        matches!(
+            self,
+            View::Violin | View::Box | View::Ridge | View::Histogram
+        )
+    }
+
+    /// Whether it is drawn on an embedding.
+    pub fn on_cells(self) -> bool {
+        matches!(
+            self,
+            View::Embedding | View::Density | View::Genes | View::Blend
+        )
+    }
+
+    /// Whether it fills the groups with their colours.
+    pub fn fills_groups(self) -> bool {
+        self.is_spread() || self == View::Sizes
+    }
+}
+
+/// The name under which the engine notes that a plot was drawn. Each embedding is a plot
+/// of its own.
+pub fn drawn_key(view: View, embedding: Option<&str>) -> String {
+    match (view, embedding) {
+        (View::Embedding, Some(name)) => format!("embedding:{name}"),
+        _ => view.key().to_string(),
     }
 }
 
@@ -452,28 +547,37 @@ impl Look {
         });
         let mut put = |k: &str, v: Value| spec[k] = v;
         match self.view {
-            View::Embedding => {
+            view if view.on_cells() => {
                 put("embedding", json!(self.embedding));
-                put("by", json!(self.by));
-                put("labels", json!(self.labels));
                 put("arrows", json!(self.arrows));
-                put("palette", json!(self.palette));
+                if view == View::Embedding {
+                    put("by", json!(self.by));
+                    put("labels", json!(self.labels));
+                }
+                if view.takes_genes() {
+                    put("genes", json!(self.genes));
+                }
+                if matches!(view, View::Embedding | View::Genes) {
+                    put("palette", json!(self.palette));
+                }
             }
-            View::Quality => {
+            View::Quality | View::Scatter => {
                 let (min_genes, max_genes, max_mito) = self.cutoffs;
                 put(
                     "cutoffs",
                     json!({"min_genes": min_genes, "max_genes": max_genes, "max_mito": max_mito}),
                 );
             }
-            View::Elbow => {}
+            View::Elbow | View::Highest => {}
             _ => {
                 put("group", json!(self.group));
                 if self.view.takes_genes() {
                     put("genes", json!(self.genes));
                 }
-                if self.view == View::Violin {
+                if self.view.is_spread() {
                     put("by", json!(self.by));
+                }
+                if self.view.fills_groups() {
                     put("palette", json!(self.palette));
                 }
                 if self.view == View::Volcano {
@@ -705,5 +809,18 @@ mod tests {
         assert_eq!(spec["genes"], json!(["LYZ"]));
         look.view = View::Embedding;
         assert_eq!(look.spec(10, 10, 1.)["by"], json!("LYZ"));
+        look.view = View::Blend;
+        let spec = look.spec(10, 10, 1.);
+        assert_eq!(spec["embedding"], json!("X_umap"));
+        assert_eq!(spec["genes"], json!(["LYZ"]));
+        assert!(spec.get("group").is_none() && spec.get("by").is_none());
+    }
+
+    #[test]
+    fn every_view_is_in_the_list_once() {
+        let all: Vec<View> = View::all().collect();
+        let keys: std::collections::HashSet<&str> = all.iter().map(|v| v.key()).collect();
+        assert_eq!((all.len(), keys.len()), (20, 20));
+        assert!(all.iter().all(|v| View::from_key(v.key()) == Some(*v)));
     }
 }
