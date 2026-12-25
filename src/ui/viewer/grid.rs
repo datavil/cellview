@@ -18,7 +18,10 @@ pub(super) fn look_name(look: &Look) -> String {
         View::Embedding => look.by.clone(),
         view if view.takes_genes() && !look.genes.is_empty() => Some(look.genes.join(", ")),
         view if view.is_spread() => look.by.clone(),
-        View::Volcano => look.chosen.clone(),
+        View::Volcano => match (&look.chosen, &look.against) {
+            (Some(one), Some(other)) => Some(format!("{one} against {other}")),
+            _ => look.chosen.clone(),
+        },
         _ => None,
     };
     match of {
@@ -118,6 +121,7 @@ impl Viewer {
             self.group_by(group, cx);
         }
         self.chosen = look.chosen;
+        self.against = look.against;
         settings::change(cx, |s| (s.labels, s.arrows) = (look.labels, look.arrows));
         cx.notify();
     }

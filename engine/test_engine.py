@@ -124,6 +124,60 @@ class TestEngine(unittest.TestCase):
         for gene in ("LYZ", "NKG7", "CD79A", "PF4"):
             self.assertTrue(any(gene in top for top in tops), gene)
 
+    def test_two_groups_are_compared_with_each_other(self):
+        import anndata
+        import numpy as np
+        import polars as pl
+        from scipy import stats
+
+        folder = Path(self.folder.name) / "compared"
+        folder.mkdir()
+        one, other = "0", "2"
+        two = spec("volcano", chosen=one, against=other)
+
+        def table(**what):
+            to = folder / "c.csv"
+            self.engine.ask("save_comparison", spec=spec("volcano", **what), path=str(to))
+            return pl.read_csv(to, schema_overrides={"group": pl.String, "against": pl.String})
+
+        found = table(chosen=one, against=other)
+        self.assertEqual(found.select("group", "against").unique().rows(), [(one, other)])
+        # As SciPy has it, of the values that are saved.
+        self.engine.ask("save_data", path=str(folder / "d.h5ad"))
+        data = anndata.read_h5ad(folder / "d.h5ad")
+        self.assertEqual(len(found), data.n_vars)
+        groups = data.obs["leiden"].astype(str)
+        values = data[:, found["gene_id"].to_list()].X.toarray().astype(np.float64)
+        test = stats.ttest_ind(values[groups == one], values[groups == other], equal_var=False)
+        # A gene that neither group has is not different.
+        np.testing.assert_allclose(found["statistic"], np.nan_to_num(test.statistic), rtol=1e-3, atol=1e-3)
+        np.testing.assert_allclose(found["p_value"], np.nan_to_num(test.pvalue, nan=1), rtol=1e-2, atol=1e-9)
+        # The other way round is the same, turned.
+        turned = found.join(table(chosen=other, against=one), on="gene_id")
+        np.testing.assert_allclose(
+            turned["log_fold_change"], -turned["log_fold_change_right"], atol=1e-4)
+        # The rest is something else, and is what it was.
+        self.assertEqual(table(chosen=one)["against"].unique().to_list(), ["the rest"])
+        pictures = {self.engine.ask("plot", spec=s)["png"]
+                    for s in (two, spec("volcano", chosen=one), spec("volcano", chosen=other))}
+        self.assertEqual(len(pictures), 3)
+
+        # The script compares the same two, and gets the same numbers.
+        self.engine.ask("save_script", spec=two, path=str(folder / "s.py"))
+        text = (folder / "s.py").read_text()
+        self.assertIn("'reference': '2'", text)
+        (folder / "s.py").write_text(text + """
+top = atlas.rank_genes_groups("leiden", groups=["0"], reference="2").collect()
+print(top["gene_id"][:20].to_list())
+""")
+        run = subprocess.run([sys.executable, "s.py"], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines()[-1], str(found["gene_id"][:20].to_list()))
+
+        for wrong, why in ((one, "two different groups"), ("none", "fewer than two cells")):
+            self.assertIn(why, self.engine.wait(self.engine.post(
+                "plot", spec=spec("volcano", chosen=one, against=wrong)))["error"])
+
     def test_every_view_draws_light_and_dark(self):
         for view in VIEWS:
             for genes in ([], ["CST3", "NKG7"]):

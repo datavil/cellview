@@ -87,6 +87,7 @@ enum Dropdown {
     By,
     GroupBy,
     Chosen,
+    Against,
     Palette,
     AddPlot,
     /// The choices of an option, by its section and its place there.
@@ -150,6 +151,8 @@ pub struct Viewer {
     grouping: Option<String>,
     genes: Vec<String>,
     chosen: Option<String>,
+    /// The group it is compared with. None is all the other cells.
+    against: Option<String>,
     /// The group that stands out among the cells.
     lit: Option<String>,
     /// The palette `groups` have their colours of.
@@ -283,6 +286,7 @@ impl Viewer {
             grouping: None,
             genes: Vec::new(),
             chosen: None,
+            against: None,
             lit: None,
             painted_in: String::new(),
             tunes: HashMap::new(),
@@ -334,6 +338,7 @@ impl Viewer {
         self.grouping = other.grouping.clone();
         self.genes = other.genes.clone();
         self.chosen = other.chosen.clone();
+        self.against = other.against.clone();
         self.parts = other.parts.clone();
         if !self.can_show(self.view) {
             self.show(other.view, cx);
@@ -423,6 +428,8 @@ impl Viewer {
             "embedding": self.embedding,
             "by": self.by,
             "group": self.grouping,
+            "chosen": self.chosen,
+            "against": self.against,
             "genes": self.genes,
             "tunes": self.tunes.iter().map(|(v, t)| (v.key().to_string(), json!(t)))
                 .collect::<Map<_, _>>(),
@@ -438,6 +445,8 @@ impl Viewer {
         self.embedding = text("embedding");
         self.by = text("by");
         self.grouping = text("group");
+        self.chosen = text("chosen");
+        self.against = text("against");
         self.genes = from["genes"]
             .as_array()
             .into_iter()
@@ -640,8 +649,23 @@ impl Viewer {
             if !groups.iter().any(|g| Some(&g.name) == this.chosen.as_ref()) {
                 this.chosen = groups.first().map(|g| g.name.clone());
             }
+            if !groups
+                .iter()
+                .any(|g| Some(&g.name) == this.against.as_ref())
+                || this.against == this.chosen
+            {
+                this.against = None;
+            }
             this.groups = Arc::new(groups);
         });
+    }
+
+    /// Puts a group in the volcano plot. The one it was compared with changes places with it.
+    fn compare(&mut self, name: String) {
+        if self.against.as_ref() == Some(&name) {
+            self.against = self.chosen.take();
+        }
+        self.chosen = Some(name);
     }
 
     pub fn prompt_open(&mut self, folders: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -855,6 +879,7 @@ impl Viewer {
             self.markers = None;
             self.markers_error = None;
             self.chosen = None;
+            self.against = None;
             self.regroup(cx);
         }
         cx.notify();
@@ -1119,6 +1144,7 @@ impl Viewer {
             group: self.grouping.clone(),
             genes: self.genes.clone(),
             chosen: self.chosen.clone(),
+            against: self.against.clone(),
             labels: settings.labels,
             arrows: settings.arrows,
             palette: groups.then(|| settings.palette.clone()),
@@ -1468,6 +1494,16 @@ impl Viewer {
         });
     }
 
+    fn save_comparison(&mut self, cx: &mut Context<Self>) {
+        let spec = self.look(cx).spec(1, 1, 1.);
+        self.save_as("comparison.csv", cx, move |this, path, cx| {
+            let with = json!({ "spec": spec, "path": path.to_string_lossy() });
+            this.ask_soon("save_comparison", with, cx, |this, r, _| {
+                this.saved(path, r)
+            });
+        });
+    }
+
     fn save_markers(&mut self, cx: &mut Context<Self>) {
         let Some(column) = self.grouping.clone() else {
             return;
@@ -1504,6 +1540,7 @@ impl Viewer {
                     "save" => Some(Dropdown::Save),
                     "by" => Some(Dropdown::By),
                     "palette" => Some(Dropdown::Palette),
+                    "against" => Some(Dropdown::Against),
                     "add" => Some(Dropdown::AddPlot),
                     "adjust" => {
                         theme::set_sidebar(true);
@@ -1988,6 +2025,15 @@ impl Viewer {
                         .on_click(cx.listener(|this, _, _, cx| this.save_markers(cx))),
                 )
             })
+            .when(
+                self.view == View::Volcano && self.can_show(self.view),
+                |d| {
+                    d.child(
+                        item("save-comparison", "This comparison (CSV)…", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_comparison(cx))),
+                    )
+                },
+            )
             .child(divide())
             .child(
                 item("save-script", "All of it as Python…", false)
@@ -2567,7 +2613,7 @@ impl Viewer {
                             this.lit = None;
                             return this.edit(Editing::Group(to_edit.clone()), window, cx);
                         }
-                        this.chosen = Some(name.clone());
+                        this.compare(name.clone());
                         // The cells in their groups again, after a gene.
                         if on_map && this.by != this.grouping {
                             this.by = this.grouping.clone();
@@ -3702,7 +3748,7 @@ impl Viewer {
             pills.push(self.pill_with_menu(
                 Dropdown::Chosen,
                 "chosen",
-                format!("{} against the rest ▾", clip(&now, 20)),
+                format!("Compare: {} ▾", clip(&now, 20)),
                 cx,
                 |this, cx| {
                     this.groups
@@ -3716,11 +3762,41 @@ impl Viewer {
                                 this.chosen.as_ref() == Some(&g.name),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.chosen = Some(name.clone());
+                                this.compare(name.clone());
                                 this.open = None;
                                 cx.notify();
                             }))
                             .into_any_element()
+                        })
+                        .collect()
+                },
+            ));
+        }
+        if self.view == View::Volcano && self.groups.len() > 1 {
+            let now = self.against.as_deref().unwrap_or("the rest");
+            pills.push(self.pill_with_menu(
+                Dropdown::Against,
+                "against",
+                format!("Against: {} ▾", clip(now, 20)),
+                cx,
+                |this, cx| {
+                    let others = this
+                        .groups
+                        .iter()
+                        .map(|g| Some(g.name.clone()))
+                        .filter(|g| *g != this.chosen);
+                    std::iter::once(None)
+                        .chain(others)
+                        .enumerate()
+                        .map(|(i, name)| {
+                            let shown = name.as_deref().unwrap_or("The rest");
+                            item(("against", i), clip(shown, 28), this.against == name)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.against = name.clone();
+                                    this.open = None;
+                                    cx.notify();
+                                }))
+                                .into_any_element()
                         })
                         .collect()
                 },
@@ -4005,7 +4081,11 @@ impl Viewer {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(if loaded { theme::page() } else { theme::paper() })
+            .bg(if loaded {
+                theme::page()
+            } else {
+                theme::paper()
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_stage_down))
             .on_mouse_move(cx.listener(Self::on_stage_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
@@ -4054,18 +4134,15 @@ impl Viewer {
                 }))
             })
             .when(idle && self.drawing.is_none(), |d| {
-                d.children(
-                    self.refused
-                        .clone()
-                        .filter(|_| self.picture.is_none())
-                        .map(|(_, why)| {
-                            div()
-                                .debug_selector(|| "refused".into())
-                                .absolute()
-                                .inset_0()
-                                .child(Self::message(vec![why]))
-                        }),
-                )
+                d.children(self.refused.clone().filter(|_| self.picture.is_none()).map(
+                    |(_, why)| {
+                        div()
+                            .debug_selector(|| "refused".into())
+                            .absolute()
+                            .inset_0()
+                            .child(Self::message(vec![why]))
+                    },
+                ))
             })
             .when(loaded && idle, |d| {
                 d.children(self.controls(cx))
@@ -4097,9 +4174,16 @@ impl Viewer {
                             .justify_center()
                             .text_size(px(9.5))
                             .text_color(theme::faint())
-                            .child(
-                                "point at a mark to read it · scroll to zoom · drag to move · double-click to reset",
-                            ),
+                            .child(match (self.view, &self.chosen) {
+                                (View::Volcano, Some(chosen)) => format!(
+                                    "right: higher in {} · left: higher in {} · p-values count every cell as a sample",
+                                    clip(chosen, 20),
+                                    clip(self.against.as_deref().unwrap_or("the rest"), 20),
+                                ),
+                                _ => "point at a mark to read it · scroll to zoom · drag to move \
+                                      · double-click to reset"
+                                    .into(),
+                            }),
                     )
             })
             .children(self.busy.as_ref().map(|b| self.working(b, cx)))
@@ -4203,6 +4287,7 @@ impl Viewer {
             drawn: self.drawn.iter().cloned().collect(),
             hues: self.groups.iter().map(|g| g.color.clone()).collect(),
             lit: self.lit.clone(),
+            compared: (self.chosen.clone(), self.against.clone()),
             tune: json!(self.tunes.get(&self.view)),
             saved: self.saved.clone(),
             sharp: self.detail.as_ref().map(|d| d.scale),
@@ -4241,6 +4326,7 @@ pub struct Seen {
     pub drawn: std::collections::BTreeSet<String>,
     pub hues: Vec<String>,
     pub lit: Option<String>,
+    pub compared: (Option<String>, Option<String>),
     pub tune: Value,
     pub saved: Option<PathBuf>,
     /// The scale of the part in sight, where it is drawn by itself.

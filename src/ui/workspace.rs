@@ -1656,6 +1656,20 @@ mod tests {
         click(cx, "shelf-3");
         let first = until(&view, cx, "a plot of the kind", |s| s.view == View::Volcano);
         assert_eq!(first.error, None);
+        // Two groups are compared, and change places when the other is chosen.
+        assert_eq!(first.compared, (Some("1".into()), None));
+        click(cx, "against");
+        click(cx, "against-1");
+        let two = until(&view, cx, "two groups", |s| s.picture != first.picture);
+        assert_eq!(two.compared, (Some("1".into()), Some("0".into())));
+        assert_eq!(two.error, None);
+        click(cx, "group-0");
+        let turned = until(&view, cx, "the other way", |s| s.picture != two.picture);
+        assert_eq!(turned.compared, (Some("0".into()), Some("1".into())));
+        click(cx, "against");
+        click(cx, "against-0");
+        let rest = until(&view, cx, "the rest", |s| s.picture != turned.picture);
+        assert_eq!(rest.compared, (Some("0".into()), None));
         click(cx, "view-markers");
         until(&view, cx, "another", |s| s.view == View::Markers);
         click(cx, "shelf-1");

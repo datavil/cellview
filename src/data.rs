@@ -724,6 +724,9 @@ pub struct Look {
     pub group: Option<String>,
     pub genes: Vec<String>,
     pub chosen: Option<String>,
+    /// The group it is compared with. None is all the other cells.
+    #[serde(default)]
+    pub against: Option<String>,
     pub labels: bool,
     pub arrows: bool,
     /// The colours of groups and of numbers, where the view has any to choose.
@@ -789,6 +792,7 @@ impl Look {
                 }
                 if self.view == View::Volcano {
                     put("chosen", json!(self.chosen));
+                    put("against", json!(self.against));
                 }
             }
         }
@@ -1028,6 +1032,7 @@ mod tests {
             group: Some("leiden".into()),
             genes: vec!["LYZ".into()],
             chosen: None,
+            against: None,
             labels: true,
             arrows: false,
             palette: None,

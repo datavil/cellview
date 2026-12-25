@@ -1277,8 +1277,8 @@ class Dataset:
                 + colors + theme(legend_position="none") + labs(y="Cells")
             )
         if view == "volcano":
-            chosen = spec.get("chosen") or self.groups(group)[0]["name"]
-            return cl.volcano(atlas, chosen, group_by=group, **more)
+            chosen, against = self.compared(spec)
+            return cl.volcano(atlas, chosen, group_by=group, **against, **more)
         if view == "markers":
             return cl.markers(atlas, group_by=group, **{"n_genes": 10, **more})
 
@@ -1422,6 +1422,35 @@ class Dataset:
         table = self.shown.rank_genes_groups(column, method="wilcoxon", layer=self.layer).collect()
         table = table.join(names, on="gene_id", how="left", maintain_order="left")
         table.select("group", "gene", pl.exclude("group", "gene")).write_csv(path)
+        return {"path": path}
+
+    def compared(self, spec: dict) -> tuple[str, dict]:
+        """The group a volcano plot is about, and what it is compared with, if not the rest."""
+        groups = {g["name"]: g["cells"] for g in self.groups(spec["group"])}
+        chosen, against = spec.get("chosen") or next(iter(groups)), spec.get("against")
+        if against is None:
+            return chosen, {}
+        for name in (chosen, against):
+            if groups.get(name, 0) < 2:
+                raise Problem(f"{name} has fewer than two cells, too few to compare.")
+        if chosen == against:
+            raise Problem("Choose two different groups to compare.")
+        return chosen, {"rank_genes_kwargs": {"groups": [chosen], "reference": against}}
+
+    def save_comparison(self, spec: dict, path: str) -> dict:
+        """Every gene of a volcano plot, as it was compared for it."""
+        import polars as pl
+
+        chosen, against = self.compared(spec)
+        options = against.get("rank_genes_kwargs", {"groups": [chosen]})
+        names = pl.DataFrame({
+            "gene_id": list(self.gene_names),
+            "gene": list(self.gene_names.values()),
+        })
+        table = self.shown.rank_genes_groups(spec["group"], layer=self.layer, **options).collect()
+        table = table.join(names, on="gene_id", how="left", maintain_order="left")
+        table = table.with_columns(against=pl.lit(options.get("reference", "the rest")))
+        table.select("group", "against", "gene", pl.exclude("group", "against", "gene")).write_csv(path)
         return {"path": path}
 
     def save_script(self, spec: dict, path: str) -> dict:
@@ -1621,8 +1650,9 @@ class Dataset:
             return [f"plot = cl.bar(atlas, ggrust.aes(x={group!r}, fill={group!r}){more()}){fills}"
                     ' + ggrust.labs(y="Cells")']
         if view == "volcano":
-            chosen = spec.get("chosen") or self.groups(group)[0]["name"]
-            return [f"plot = cl.volcano(atlas, {chosen!r}, group_by={group!r}{more()})"]
+            chosen, against = self.compared(spec)
+            told_against = "".join(f", {k}={v!r}" for k, v in against.items())
+            return [f"plot = cl.volcano(atlas, {chosen!r}, group_by={group!r}{told_against}{more()})"]
         if view == "markers":
             return [f"plot = cl.markers(atlas, group_by={group!r}{more(n_genes=10)})"]
         draw = {"dotplot": "dotplot", "heatmap": "heatmap", "matrix": "matrixplot",
@@ -1940,6 +1970,8 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.save_data(request["path"], report)
     if op == "save_markers":
         return data.save_markers(request["column"], request["path"])
+    if op == "save_comparison":
+        return data.save_comparison(request["spec"], request["path"])
     if op == "save_script":
         return data.save_script(request["spec"], request["path"])
     raise Problem(f"The engine does not know {op!r}.")

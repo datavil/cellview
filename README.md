@@ -25,7 +25,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Plots**, in tabs over the view by what they are for: dimensional reduction (UMAP, PCA,
   density, genes side by side, co-expression, elbow), distribution (violin, box, ridge,
   histogram, stacked violins, group sizes), expression by group (dot plot, heatmap,
-  matrix, tracks), differential expression (volcano, marker genes) and quality control.
+  matrix, tracks), differential expression (volcano, of a group
+  against the rest or against another; marker genes) and quality control.
   Those already drawn of a file are bold, the rest pale. Point at a mark to read it,
   scroll to zoom: in to 12×, where the part in sight stays sharp, and out to half its size.
 - **Grids** of any of these together, up to sixteen: press “Add to grid” under a plot, or
