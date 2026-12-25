@@ -55,12 +55,28 @@ class Engine:
 
 
 # What draws only once a gene is chosen.
+VIEWS = ("embedding", "violin", "dotplot", "heatmap", "matrix", "stacked", "volcano", "markers",
+         "quality", "elbow", "density", "genes", "blend", "box", "ridge", "histogram", "sizes",
+         "tracks", "scatter", "highest")
+SPREADS = ("violin", "box", "ridge", "histogram")
 NEED_GENES = ("violin", "box", "ridge", "histogram", "genes", "blend")
 
 
 def spec(view, **rest):
     return {"view": view, "width": 700, "height": 500, "scale": 1, "embedding": "X_umap",
             "by": "leiden", "group": "leiden", "genes": [], **rest}
+
+
+# Something for each plot, and each way a script has of writing it.
+TUNE = {"title": "It's \"quoted\"", "caption": "Below", "theme": "light", "text_size": 9,
+        "legend": "bottom", "size": 1.2, "alpha": 0.5, "points": False, "box": True, "mean": True,
+        "contours": True, "y_trans": "sqrt", "y_from": 0.5, "c_reverse": True, "c_from": 0.5,
+        "values": "normalized", "ncol": 1, "counts": True, "trend": "lm", "line_y": 1}
+
+
+def listed(plot):
+    """How many options there are for a plot."""
+    return sum(len(s["options"]) for s in plot["options"])
 
 
 TUTORIAL = {"min_genes": 200, "max_genes": 2499, "max_mito": 5, "min_cells": 3}
@@ -105,9 +121,7 @@ class TestEngine(unittest.TestCase):
             self.assertTrue(any(gene in top for top in tops), gene)
 
     def test_every_view_draws_light_and_dark(self):
-        for view in ("embedding", "violin", "dotplot", "heatmap", "matrix", "stacked",
-                     "volcano", "markers", "quality", "elbow", "density", "genes", "blend",
-                     "box", "ridge", "histogram", "sizes", "tracks", "scatter", "highest"):
+        for view in VIEWS:
             for genes in ([], ["CST3", "NKG7"]):
                 for dark in (False, True):
                     if view in NEED_GENES and not genes:
@@ -116,6 +130,57 @@ class TestEngine(unittest.TestCase):
                         out = self.engine.ask("plot", spec=spec(view, genes=genes, dark=dark))
                         png = base64.b64decode(out["png"])
                         self.assertEqual(int.from_bytes(png[16:20], "big"), 700)
+
+    def changes(self, view, **rest):
+        """The plot as it is, and each change that can be made to it."""
+        first = self.engine.ask("plot", spec=spec(view, **rest))
+        for option in (o for s in first["options"] for o in s["options"]):
+            usual = option["default"]
+            if option["kind"] == "switch":
+                to = not usual
+            elif option["kind"] == "text":
+                to = "Something"
+            elif option["kind"] == "choice":
+                to = [c["value"] for c in option["choices"] if c["value"] != usual][-1]
+            elif "step" in option:
+                to = option["low"] if option["low"] != usual else option["high"]
+            else:
+                # An end of an axis, where most of them have something on either side.
+                to = {"x_from": 1, "x_to": 2, "y_from": 0.01, "y_to": 4000}.get(option["key"], 1.5)
+            yield first, option["key"], to
+
+    def test_whatever_can_be_changed_of_a_plot_changes_it(self):
+        self.change_everything(VIEWS[::2], {"size", "values", "c_from", "title", "theme"})
+
+    def test_whatever_can_be_changed_of_the_others_changes_them(self):
+        self.change_everything(VIEWS[1::2], {"split", "values", "y_trans", "legend", "flip"})
+
+    def change_everything(self, views, some):
+        seen = set()
+        for view in views:
+            for more in ([{"by": "CST3"}, {"embedding": "X_pca"}] if view == "embedding" else
+                         [{}, {"genes": []}] if view in ("dotplot", "heatmap") else [{}]):
+                more = {"genes": ["CST3"] if view in SPREADS else ["CST3", "NKG7"], **more}
+                for first, key, to in self.changes(view, **more):
+                    with self.subTest(view=view, key=key, to=to, **more):
+                        seen.add(key)
+                        out = self.engine.ask("plot", spec=spec(view, tune={key: to}, **more))
+                        self.assertNotEqual(out["png"], first["png"])
+                        # What the change leaves without effect is no longer listed.
+                        idle = {"points": 2 if view in ("violin", "quality") else 0, "top_n": 1,
+                                "legend": to == "none" and "legend_title" in json.dumps(first["options"])}
+                        self.assertEqual(listed(first) - listed(out), idle.get(key, 0), key)
+        self.assertLessEqual(some, seen)
+
+    def test_changes_that_make_no_sense_are_left_out(self):
+        plain = self.engine.ask("plot", spec=spec("violin", genes=["CST3"]))["png"]
+        for tune in ({"point_size": "large"}, {"theme": "nonesuch"}, {"bins": 4}, {"points": 3},
+                     {"title": "  "}, {"split": "nothing"}, {"y_trans": None}):
+            out = self.engine.ask("plot", spec=spec("violin", genes=["CST3"], tune=tune))
+            self.assertEqual(out["png"], plain, tune)
+        message = self.engine.wait(self.engine.post(
+            "plot", spec=spec("violin", genes=["CST3"], tune={"y_from": 900})))
+        self.assertIn("ends of the axis", message["error"])
 
     def test_a_gene_and_a_number_colour_the_cells(self):
         for by in ("CST3", "total_counts", None):
@@ -243,7 +308,7 @@ class TestEngine(unittest.TestCase):
                 to = folder / f"{view}{len(genes)}.py"
                 # Once in the usual colours and once in others.
                 other = {} if len(genes) == 1 else {
-                    "palette": "brewer:Set2", "ramp": "viridis:magma", "lit": "1"}
+                    "palette": "brewer:Set2", "ramp": "viridis:magma", "lit": "1", "tune": TUNE}
                 self.engine.ask("save_script", spec=spec(view, genes=genes, **other), path=str(to))
                 text = to.read_text()
                 # The analysis is the same in each, and is made once.

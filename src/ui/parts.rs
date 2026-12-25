@@ -234,6 +234,21 @@ pub fn divide() -> impl IntoElement {
     div().flex_none().my(px(3.)).h(px(1.)).bg(theme::border())
 }
 
+/// A switch, on or off.
+pub fn toggle(on: bool) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(px(26.))
+        .h(px(15.))
+        .p(px(2.))
+        .rounded_full()
+        .bg(if on { theme::ink() } else { theme::border() })
+        .when(on, |d| d.justify_end())
+        .child(div().size(px(11.)).rounded_full().bg(theme::surface()))
+}
+
 /// A few colours in a row, to show a palette by.
 pub fn swatch(colors: &[String]) -> impl IntoElement {
     div()

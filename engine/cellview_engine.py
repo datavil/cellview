@@ -36,6 +36,10 @@ import warnings
 from collections import OrderedDict
 from pathlib import Path
 
+# Started with `-I`, it is not told to look beside itself.
+sys.path.append(str(Path(__file__).resolve().parent))
+import cellview_options as tuning  # noqa: E402
+
 # The pipe belongs to the messages. Whatever a library prints goes to stderr.
 _OUT = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
 os.dup2(2, 1)
@@ -87,6 +91,8 @@ class Cancelled(Exception):
 
 def explain(error: BaseException) -> str:
     """The part of an error worth showing: what went wrong and the hint, not the links."""
+    if "give both limits" in str(error):
+        return "Nothing lies between the ends of the axis. Change one, or give both."
     lines = [line.strip() for line in str(error).splitlines() if line.strip()]
     lines = [line for line in lines if not line.startswith("docs:")]
     return "\n".join(lines[:3]) or type(error).__name__
@@ -174,6 +180,7 @@ class Dataset:
         (self.home / "used").touch()
         self.notes: list[str] = []
         self.plots: OrderedDict[str, object] = OrderedDict()
+        self.themes: dict[str, dict] = {}
         self.ranked: dict[tuple, object] = {}
         self.metrics = None
         self.params: dict | None = None
@@ -380,6 +387,7 @@ class Dataset:
         self._apply_names()
         self._read_genes()
         self.plots.clear()
+        self.themes.clear()
         self.ranked.clear()
         self.columns_seen.clear()
 
@@ -709,6 +717,7 @@ class Dataset:
 
         width, height = int(spec["width"]), int(spec["height"])
         plot = self.figure(spec) + ggsize(width, height)
+        theme = self.themes[self.key_of(spec)]
         drawn = to_png_with_tooltips(plot, scale=float(spec["scale"]))
         layers = []
         for layer in drawn.tooltips.get("layers", []):
@@ -723,27 +732,109 @@ class Dataset:
             "width": width,
             "height": height,
             "tooltips": layers,
+            "options": self.options(spec, theme=theme),
         }
 
-    def figure(self, spec: dict):
+    def options(self, spec: dict, **more) -> list[dict]:
+        """What can be changed of this plot."""
+        view, by = spec["view"], spec.get("by")
+        genes = [g for g in spec.get("genes") or [] if g in self.gene_set]
+        panels = {"genes": len(genes[:12]), "blend": 4, "markers": 2, "quality": 3}.get(view, 1)
+        if view in SPREADS:
+            panels = len(self._spread_of(genes, by))
+        kind = None
+        if by is not None:
+            kind = "groups" if self._groups_things(by) else "numbers"
+        schema = self.shown.schema()
+        return tuning.options(view, {
+            "by": kind,
+            "gene": by in self.gene_set,
+            "genes": len(genes),
+            "panels": panels,
+            "ncol": columns_for(panels),
+            "width": next(
+                (e["width"] or 2 for e in schema["embeddings"] if e["name"] == spec.get("embedding")),
+                2,
+            ),
+            "columns": [c["name"] for c in self.columns() if c["kind"] == "groups"],
+            "layers": [layer["name"] for layer in schema["layers"]],
+            "layer": self.layer,
+            "tune": spec.get("tune"),
+            **more,
+        })
+
+    def tuned(self, spec: dict) -> dict:
+        """What was changed of this plot, as far as it can be."""
+        return tuning.cleaned(self.options(spec), spec.get("tune")) if spec.get("tune") else {}
+
+    def ramp_of(self, spec: dict, plot) -> tuple[list[str], str | None]:
+        """The colours of a plot's scale of numbers, and what that scale is called."""
+        aesthetic = tuning.RAMPS[spec["view"]]
+        scale = next(
+            s for s in reversed(plot.as_dict()["scales"])
+            if s["aesthetic"] == aesthetic and str(s.get("scale_mapper_kind")).startswith("color_")
+        )
+        key = spec.get("ramp")
+        if not known(key, "numbers") and spec["view"] == "scatter":
+            key = SCATTER_RAMP
+        if known(key, "numbers"):
+            colors = colors_of(key, 9, numbers=True)
+        else:
+            colors = scale.get("colors") or [scale[k] for k in ("low", "mid", "high") if scale.get(k)]
+        return list(colors), scale.get("name")
+
+    def finished(self, spec: dict, plot):
+        """The plot with the changes that are added to it."""
+        from ggrust.plot.subplots import SupPlotsSpec
+
+        view, tune = spec["view"], self.tuned(spec)
+        if not tune:
+            return plot
+
+        def finish(one):
+            for call in tuning.additions(view, tune, one, lambda p: self.ramp_of(spec, p)):
+                one = one + call.on(one)
+            return one
+
+        if isinstance(plot, SupPlotsSpec):
+            for index, figure in enumerate(plot.figures):
+                if figure is not None:
+                    plot[index] = finish(figure)
+        else:
+            plot = finish(plot)
+        for call in tuning.titles(tune):
+            plot = plot + call.on(plot)
+        return plot
+
+    @staticmethod
+    def key_of(spec: dict) -> str:
         keep = {k: v for k, v in spec.items() if k not in ("width", "height", "scale", "path")}
-        key = json.dumps(keep, sort_keys=True)
+        return json.dumps(keep, sort_keys=True)
+
+    def figure(self, spec: dict):
+        key = self.key_of(spec)
         if key in self.plots:
             self.plots.move_to_end(key)
             return self.plots[key]
         plot = self.build(spec)
+        first = plot.figures[0] if hasattr(plot, "figures") else plot
+        # What it looks like of itself, before it is changed.
+        self.themes[key] = dict(first.as_dict().get("theme", {}))
+        plot = self.finished(spec, plot)
         if spec.get("dark"):
             plot = darken(plot)
         self.plots[key] = plot
         while len(self.plots) > 12:
-            self.plots.popitem(last=False)
+            self.themes.pop(self.plots.popitem(last=False)[0], None)
         return plot
 
     def build(self, spec: dict):
         import cellestial as cl
         from ggrust import aes, labs, scale_color_manual, scale_fill_manual, theme
 
-        atlas, view = self.shown, spec["view"]
+        view, tune = spec["view"], self.tuned(spec)
+        more = tuning.arguments(view, tune)
+        atlas = self.read_from(tune)
         by, group = spec.get("by"), spec.get("group")
         genes = [g for g in spec.get("genes") or [] if g in self.gene_set]
 
@@ -754,27 +845,28 @@ class Dataset:
         if view == "highest":
             if self.counts is None:
                 raise Problem("This plot needs raw counts, and this file has none.")
-            return cl.highest_expressed_genes(self.raw.with_default_layer(self.counts))
+            return cl.highest_expressed_genes(self.raw.with_default_layer(self.counts), **more)
         if view == "embedding":
             return self.cells_figure(spec, by)
         if view == "density":
             name = spec["embedding"]
             return ramped(cl.embedding_density(
-                atlas, dimensions=name, embedding_key=name, **self._axes(spec)
+                atlas, dimensions=name, embedding_key=name, **self._axes(spec), **more
             ), spec, "color", name="density")
         if view == "genes":
             if not genes:
                 raise Problem("Search for genes to see each of them on the cells.")
-            return in_grid([self.cells_figure(spec, gene) for gene in genes[:12]])
+            return in_grid([self.cells_figure(spec, gene) for gene in genes[:12]], tune.get("ncol"))
         if view == "blend":
             if len(genes) < 2:
                 raise Problem("Search for two genes to see where they are expressed together.")
             name = spec["embedding"]
             return cl.blend(
-                atlas, tuple(genes[-2:]), dimensions=name, embedding_key=name, **self._axes(spec)
+                atlas, tuple(genes[-2:]), dimensions=name, embedding_key=name,
+                **self._axes(spec), **more,
             )
         if view == "elbow":
-            return cl.elbow(atlas)
+            return cl.elbow(atlas, **more)
 
         if group is None:
             raise Problem("Choose a column to group the cells by.")
@@ -785,26 +877,26 @@ class Dataset:
             keys = self._spread_of(genes, by)
             if not keys:
                 raise Problem(f"Search for a gene, or choose a number, to see its {SPREADS[view]}.")
-            draw = {
-                "violin": lambda key: cl.violin(atlas, key, group_by=group, fill=group),
+            draw = {"box": "boxplot"}.get(view, view)
+            draw = functools.partial(getattr(cl, draw), group_by=group, fill=group)
+            if view == "box":
                 # The points besides would show its outliers twice.
-                "box": lambda key: cl.boxplot(atlas, key, group_by=group, fill=group, points=False),
-                "ridge": lambda key: cl.ridge(atlas, key, group, fill=group),
-                "histogram": lambda key: cl.histogram(atlas, key, group_by=group, fill=group),
-            }[view]
+                more = {"points": False, **more}
             # Only a histogram does not write the groups on an axis.
             plain = theme() if view == "histogram" else theme(legend_position="none")
-            return in_grid([draw(key) + colors + plain for key in keys])
+            return in_grid(
+                [draw(atlas, key, **more) + colors + plain for key in keys], tune.get("ncol")
+            )
         if view == "sizes":
             return (
-                cl.bar(atlas, aes(x=group, fill=group))
+                cl.bar(atlas, aes(x=group, fill=group), **more)
                 + colors + theme(legend_position="none") + labs(y="Cells")
             )
         if view == "volcano":
             chosen = spec.get("chosen") or self.groups(group)[0]["name"]
-            return cl.volcano(atlas, chosen, group_by=group)
+            return cl.volcano(atlas, chosen, group_by=group, **more)
         if view == "markers":
-            return cl.markers(atlas, group_by=group, n_genes=10)
+            return cl.markers(atlas, group_by=group, **{"n_genes": 10, **more})
 
         draw = {
             "dotplot": cl.dotplot,
@@ -814,16 +906,21 @@ class Dataset:
             "tracks": cl.tracksplot,
         }[view]
         if genes:
-            plot = draw(atlas, genes, group)
+            plot = draw(atlas, genes, group, **more)
         else:
             with warnings.catch_warnings():
                 # A gene that marks two groups is drawn once, which is as it should be.
                 warnings.simplefilter("ignore")
-                plot = draw(atlas, markers=True, group_by=group, n_genes=3)
+                plot = draw(atlas, markers=True, group_by=group, **{"n_genes": 3, **more})
         if view in ("heatmap", "tracks"):
             # The bars that tell the groups apart.
             plot += scale_color_manual(hues)
         return plot if view == "tracks" else ramped(plot, spec, "fill")
+
+    def read_from(self, tune: dict):
+        """The data, with the layer the values are to be read from."""
+        layer = tune.get("values")
+        return self.shown.with_default_layer(layer) if layer else self.shown
 
     @staticmethod
     def _axes(spec: dict) -> dict:
@@ -838,15 +935,18 @@ class Dataset:
 
         grouped = by is not None and self._groups_things(by)
         name, options = spec["embedding"], self._axes(spec)
+        tune = self.tuned(spec)
+        atlas = self.read_from(tune)
+        options |= tuning.arguments(spec["view"], tune)
         if grouped:
             options["legend_ondata"] = bool(spec.get("labels"))
             if spec.get("dark"):
                 options |= {"ondata_color": "#ffffff", "halo_color": PAGE}
         short = {"X_umap": cl.umap, "X_pca": cl.pca, "X_tsne": cl.tsne}.get(name)
         if short is not None:
-            plot = short(self.shown, by, **options)
+            plot = short(atlas, by, **options)
         else:
-            plot = cl.dimensional(self.shown, by, dimensions=name, embedding_key=name, **options)
+            plot = cl.dimensional(atlas, by, dimensions=name, embedding_key=name, **options)
         if not grouped:
             return plot if by is None else ramped(plot, spec, "color")
         groups = self.groups(by, spec.get("palette"))
@@ -864,13 +964,14 @@ class Dataset:
         self.quality()
         cutoffs = spec.get("cutoffs") or {}
         genes, counts, mito = METRICS
-        plot = cl.xyplot(self.with_metrics(), counts, genes, mapping=aes(color=mito))
+        plot = cl.xyplot(self.with_metrics(), counts, genes, mapping=aes(color=mito),
+                         **tuning.arguments("scatter", self.tuned(spec)))
         for value in (cutoffs.get("min_genes"), cutoffs.get("max_genes")):
             if value is not None:
                 plot += geom_hline(
                     yintercept=float(value), color="#e4572e", linetype="dashed", size=0.7
                 )
-        plot = ramped(plot, spec, "color", default="viridis:viridis")
+        plot = ramped(plot, spec, "color", default=SCATTER_RAMP)
         return plot + labs(x="Counts in a cell", y="Genes in a cell", color="Mitochondrial, %")
 
     def quality_figure(self, spec: dict):
@@ -889,7 +990,8 @@ class Dataset:
         said = dict(zip(METRICS, ("Genes in a cell", "Counts in a cell", "Mitochondrial, %")))
         plots = []
         for key in METRICS:
-            plot = cl.violin(atlas, key, geom_fill="#2b4a6f" if spec.get("dark") else "#dbe9fb")
+            plot = cl.violin(atlas, key, geom_fill="#2b4a6f" if spec.get("dark") else "#dbe9fb",
+                             **tuning.arguments("quality", self.tuned(spec)))
             for value in lines[key]:
                 if value is not None:
                     plot = plot + geom_hline(
@@ -1022,7 +1124,8 @@ class Dataset:
             for e in self.schema["embeddings"]:
                 if e["axis"] == "cells":
                     out.append(f"# The stored embedding {e['name']} is attached with with_embedding().")
-        out += ["", *self.script_plot(spec), 'cl.save(plot, "plot.png")', ""]
+        out += ["", *self.script_plot(spec), *self.script_changes(spec),
+                'cl.save(plot, "plot.png")', ""]
         return "\n".join(out)
 
     def _groups_things(self, name: str | None) -> bool:
@@ -1039,8 +1142,36 @@ class Dataset:
             c["name"] == name and c["kind"] == "numbers" for c in self.columns()
         )
 
+    def script_changes(self, spec: dict) -> list[str]:
+        """What `finished` does, written down."""
+        from ggrust.plot.subplots import SupPlotsSpec
+
+        view, tune = spec["view"], self.tuned(spec)
+        if not tune:
+            return []
+        plot = self.build(spec)
+        grid = isinstance(plot, SupPlotsSpec)
+        name, first = ("one", plot.figures[0]) if grid else ("plot", plot)
+        out = []
+        for call in tuning.additions(view, tune, first, lambda p: self.ramp_of(spec, p)):
+            out += f"{name} += {call.write(name)}".split("\n")
+        if grid and out:
+            out = ["for i, one in enumerate(plot.figures):", "    if one is None:",
+                   "        continue", *("    " + line for line in out), "    plot[i] = one"]
+        return out + [f"plot += {call.write('plot')}" for call in tuning.titles(tune)]
+
     def script_plot(self, spec: dict) -> list[str]:
         quoted = json.dumps
+        tune = self.tuned(spec)
+        told = tuning.arguments(spec["view"], tune)
+
+        def more(**usual) -> str:
+            return "".join(f", {k}={v!r}" for k, v in {**usual, **told}.items())
+
+        if tune.get("values"):
+            layer = tune.pop("values")
+            left = {**spec, "tune": tune}
+            return [f"atlas = atlas.with_default_layer({layer!r})", *self.script_plot(left)]
         view, by, group = spec["view"], spec.get("by"), spec.get("group")
         genes = [g for g in spec.get("genes") or [] if g in self.gene_set]
         palette = written(spec.get("palette"), "groups", "color")
@@ -1053,6 +1184,7 @@ class Dataset:
             short = {"X_umap": "umap", "X_pca": "pca", "X_tsne": "tsne"}.get(name)
             options = ", legend_ondata=True" if spec.get("labels") else ""
             options += ', axis_type="arrow"' if spec.get("arrows") else ""
+            options += more()
             if short:
                 out = [f"plot = cl.{short}(atlas, {by!r}{options})"]
             else:
@@ -1066,70 +1198,79 @@ class Dataset:
         place = f"dimensions={spec.get('embedding')!r}, embedding_key={spec.get('embedding')!r}"
         place += ', axis_type="arrow"' if spec.get("arrows") else ""
         if view == "density":
-            return [f"plot = cl.embedding_density(atlas, {place}){ramp('color')}"]
+            return [f"plot = cl.embedding_density(atlas, {place}{more()}){ramp('color')}"]
         if view == "genes":
             if not genes:
                 raise Problem("Choose genes first: there is no plot to write down yet.")
+            if len(genes) == 1:
+                return [f"plot = cl.dimensional(atlas, {genes[0]!r}, {place}{more()}){ramp('color')}"]
             return ["plot = ggrust.gggrid([",
-                    f"    cl.dimensional(atlas, key, {place}){ramp('color')}",
+                    f"    cl.dimensional(atlas, key, {place}{more()}){ramp('color')}",
                     f"    for key in {genes[:12]!r}",
-                    f"], ncol={math.ceil(len(genes[:12]) ** 0.5)})"]
+                    f"], ncol={tune.get('ncol') or columns_for(len(genes[:12]))})"]
         if view == "blend":
             if len(genes) < 2:
                 raise Problem("Choose two genes first: there is no plot to write down yet.")
-            return [f"plot = cl.blend(atlas, {tuple(genes[-2:])!r}, {place})"]
+            return [f"plot = cl.blend(atlas, {tuple(genes[-2:])!r}, {place}{more()})"]
         if view == "elbow":
-            return ["plot = cl.elbow(atlas)"]
+            return [f"plot = cl.elbow(atlas{more()})"]
         if view == "highest":
             if self.params is None:
-                return [f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}))"]
+                return [f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}){more()})"]
             return ["# Of the cells after filtering; the window shows them before it.",
-                    f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}))"]
+                    f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}){more()})"]
         if view == "scatter":
             genes_in, counts, mito = METRICS
             return ["# The cells after filtering; the window shows them before it.",
                     f"plot = cl.xyplot(atlas, {counts!r}, {genes_in!r}, "
-                    f"mapping=ggrust.aes(color={mito!r})){ramp('color')}"]
+                    f"mapping=ggrust.aes(color={mito!r}){more()}){ramp('color')}"]
         if view == "quality":
             return ["# The cells after filtering; the window shows them before it.",
-                    f"plot = cl.violins(atlas, {list(METRICS)!r})"]
+                    f"plot = cl.violins(atlas, {list(METRICS)!r}{more()})"]
         fills = written(spec.get("palette"), "groups", "fill")
         if not fills and group:
             fills = [g["color"] for g in self.groups(group)]
             fills = f" + ggrust.scale_fill_manual({fills!r})"
+        if view in SPREADS and view != "histogram" or view == "sizes":
+            fills += ' + ggrust.theme(legend_position="none")'
         if view in SPREADS:
             keys = self._spread_of(genes, by)
             if not keys:
                 raise Problem("Choose a gene first: there is no plot to write down yet.")
             draw = {"box": "boxplot"}.get(view, view)
-            more = ", points=False" if view == "box" else ""
+            said = more(points=False) if view == "box" else more()
             if len(keys) == 1:
                 return [f"plot = cl.{draw}(atlas, {keys[0]!r}, group_by={group!r}, "
-                        f"fill={group!r}{more}){fills}"]
+                        f"fill={group!r}{said}){fills}"]
             return ["plot = ggrust.gggrid([",
-                    f"    cl.{draw}(atlas, key, group_by={group!r}, fill={group!r}{more}){fills}",
+                    f"    cl.{draw}(atlas, key, group_by={group!r}, fill={group!r}{said}){fills}",
                     f"    for key in {keys!r}",
-                    f"], ncol={math.ceil(len(keys) ** 0.5)})"]
+                    f"], ncol={tune.get('ncol') or columns_for(len(keys))})"]
         if view == "sizes":
-            return [f"plot = cl.bar(atlas, ggrust.aes(x={group!r}, fill={group!r})){fills}"]
+            return [f"plot = cl.bar(atlas, ggrust.aes(x={group!r}, fill={group!r}){more()}){fills}"
+                    ' + ggrust.labs(y="Cells")']
         if view == "volcano":
             chosen = spec.get("chosen") or self.groups(group)[0]["name"]
-            return [f"plot = cl.volcano(atlas, {chosen!r}, group_by={group!r})"]
+            return [f"plot = cl.volcano(atlas, {chosen!r}, group_by={group!r}{more()})"]
         if view == "markers":
-            return [f"plot = cl.markers(atlas, group_by={group!r}, n_genes=10)"]
+            return [f"plot = cl.markers(atlas, group_by={group!r}{more(n_genes=10)})"]
         draw = {"dotplot": "dotplot", "heatmap": "heatmap", "matrix": "matrixplot",
                 "stacked": "stacked_violin", "tracks": "tracksplot"}[view]
         scales = palette if view in ("heatmap", "tracks") else ""
         scales += "" if view == "tracks" else ramp("fill")
         if genes:
-            return [f"plot = cl.{draw}(atlas, {genes!r}, {group!r}){scales}"]
-        return [f"plot = cl.{draw}(atlas, markers=True, group_by={group!r}, n_genes=3){scales}"]
+            return [f"plot = cl.{draw}(atlas, {genes!r}, {group!r}{more()}){scales}"]
+        return [f"plot = cl.{draw}(atlas, markers=True, group_by={group!r}{more(n_genes=3)}){scales}"]
 
 
-def in_grid(plots: list):
+def columns_for(panels: int) -> int:
+    return math.ceil(panels ** 0.5)
+
+
+def in_grid(plots: list, ncol: int | None = None):
     from ggrust import gggrid
 
-    return plots[0] if len(plots) == 1 else gggrid(plots, ncol=math.ceil(len(plots) ** 0.5))
+    return plots[0] if len(plots) == 1 else gggrid(plots, ncol=ncol or columns_for(len(plots)))
 
 
 def finite(value) -> float | None:
@@ -1148,6 +1289,8 @@ def finite(value) -> float | None:
 
 
 MANY = 30
+# What the scatter of counts is coloured in when nothing else is chosen.
+SCATTER_RAMP = "viridis:viridis"
 
 
 def scale_of(key: str, aesthetic: str, **options):

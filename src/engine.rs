@@ -18,7 +18,17 @@ use sha2::{Digest, Sha256};
 
 use crate::settings;
 
-const SCRIPT: &str = include_str!("../engine/cellview_engine.py");
+/// The one that runs is the first.
+const SCRIPTS: [(&str, &str); 2] = [
+    (
+        "cellview_engine.py",
+        include_str!("../engine/cellview_engine.py"),
+    ),
+    (
+        "cellview_options.py",
+        include_str!("../engine/cellview_options.py"),
+    ),
+];
 const REQUIREMENTS: &str = include_str!("../engine/requirements.txt");
 const PYTHON: &str = "3.12";
 
@@ -194,13 +204,17 @@ impl Engine {
         let home = settings::home();
         let python = python(&home, &|line| self.progress(line))?;
         self.progress("Starting the engine");
-        let script = home.join("engine").join(format!(
-            "cellview_engine-{}.py",
-            &digest(&[SCRIPT.as_bytes()])[..12]
+        let folder = home.join("engine").join(format!(
+            "engine-{}",
+            &digest(&SCRIPTS.map(|(_, text)| text.as_bytes()))[..12]
         ));
-        if std::fs::read_to_string(&script).ok().as_deref() != Some(SCRIPT) {
-            settings::write_whole(&script, SCRIPT.as_bytes()).context("writing the engine")?;
+        for (name, text) in SCRIPTS {
+            let path = folder.join(name);
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+                settings::write_whole(&path, text.as_bytes()).context("writing the engine")?;
+            }
         }
+        let script = folder.join(SCRIPTS[0].0);
         let mut child = quiet(&python)
             // Nothing from the user's own Python: not its packages, not its settings.
             .args(["-I", "-X", "utf8"])

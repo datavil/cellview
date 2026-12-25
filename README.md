@@ -24,6 +24,9 @@ is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
 - **Colours** are ggrust's palettes, all of them: for groups the journals' (ggsci),
   ColorBrewer's and its own; for numbers ColorBrewer's and the viridis family. The menu
   under a plot has those that plot can take. Press a group to light it up on the map.
+- **Adjust** any plot in the panel at the right: its layers (points, boxes, contours, trend,
+  tests, reference lines), the values it reads, its scales and limits, labels and theme.
+  Only what works for the plot shown is listed, and the exported script has it too.
 - **Marker genes** of each group; press one to see it on the cells. Double-click a
   cluster to name it.
 - **Saves** the plot (PNG, SVG, PDF), the data (h5ad, cpx), the markers (CSV), and the
@@ -59,5 +62,6 @@ On Linux, `sudo bash scripts/linux-deps.sh` installs what the build needs.
 | `⌘0` `⌘=` `⌘-` | reset the view, zoom in, zoom out |
 | `⇧⌘D` `⇧⌘L` | dark or light, panel under or beside |
 | `⇧⌘P` | show or hide the list of plots |
+| `⇧⌘A` | adjust the plot |
 
 MIT licensed.

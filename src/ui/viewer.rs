@@ -1,7 +1,7 @@
 //! A tab: one dataset, the panel that describes it, and the plot in front.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,11 +14,11 @@ use gpui::{
     MouseUpEvent, PathPromptOptions, Pixels, Point, RenderImage, ScrollWheelEvent, SharedString,
     Subscription, Task, Window,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::data::{
     drawn_key, embedding_label, palette_key, search, thousands, Column, Group, Hit, Info, Kind,
-    Knob, Look, MarkerSet, Params, Suggested, Tips, View, KINDS, NAMED,
+    Knob, Look, MarkerSet, Opt, OptKind, Params, Section, Suggested, Tips, View, KINDS, NAMED,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -26,7 +26,7 @@ use crate::theme;
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
     card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, plot_row,
-    primary, secondary, spaced, swallow, swatch, tab, tile, tip, Standing,
+    primary, secondary, spaced, swallow, swatch, tab, tile, tip, toggle, Standing,
 };
 
 pub const TOOLBAR: f32 = 36.;
@@ -36,8 +36,8 @@ const COLUMN: f32 = 320.;
 const ABOVE: f32 = 24.;
 /// The same where the button that brings back the list of plots is over it.
 const ABOVE_BUTTON: f32 = 58.;
-/// How wide the list of plots is.
-const PLOTS: f32 = 176.;
+/// How wide the list of plots is, and the panel to adjust one, which takes its place.
+const PLOTS: f32 = 224.;
 const BELOW: f32 = 66.;
 const ASIDE: f32 = 22.;
 /// The longest side of a plot's picture, in pixels.
@@ -84,6 +84,8 @@ enum Dropdown {
     GroupBy,
     Chosen,
     Palette,
+    /// The choices of an option, by its section and its place there.
+    Option(usize, usize),
 }
 
 /// The parts of the panel under the card, each a row that opens.
@@ -100,6 +102,7 @@ enum Part {
 enum Editing {
     Knob(Knob),
     Group(String),
+    Option(Box<Opt>),
 }
 
 struct Drag {
@@ -136,6 +139,13 @@ pub struct Viewer {
     lit: Option<String>,
     /// The palette `groups` have their colours of.
     painted_in: String,
+
+    /// What was changed of each plot, by the keys of its options.
+    tunes: HashMap<View, Map<String, Value>>,
+    /// What can be changed of the plot last drawn, and which that is.
+    options: Option<(View, Arc<Vec<Section>>)>,
+    /// Whether the panel at the right has these and not the list of plots.
+    adjusting: bool,
 
     groups: Arc<Vec<Group>>,
     markers: Option<(String, Arc<Vec<MarkerSet>>)>,
@@ -238,6 +248,9 @@ impl Viewer {
             chosen: None,
             lit: None,
             painted_in: String::new(),
+            tunes: HashMap::new(),
+            options: None,
+            adjusting: false,
             groups: Arc::default(),
             markers: None,
             finding: false,
@@ -304,6 +317,9 @@ impl Viewer {
             "by": self.by,
             "group": self.grouping,
             "genes": self.genes,
+            "tunes": self.tunes.iter().map(|(v, t)| (v.key().to_string(), json!(t)))
+                .collect::<Map<_, _>>(),
+            "adjusting": self.adjusting,
         })
     }
 
@@ -321,6 +337,13 @@ impl Viewer {
             .flatten()
             .filter_map(|g| g.as_str().map(str::to_string))
             .collect();
+        self.tunes = from["tunes"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(view, tune)| Some((View::from_key(view)?, tune.as_object()?.clone())))
+            .collect();
+        self.adjusting = from["adjusting"] == true;
         if let Some(origin) = text("open") {
             self.reopen(&origin, true, cx);
         }
@@ -533,7 +556,9 @@ impl Viewer {
             self.grouping = None;
             self.genes.clear();
             self.chosen = None;
+            self.tunes.clear();
         }
+        self.options = None;
         self.input.update(cx, |i, cx| i.set_text("", cx));
         let title = format!("Opening {}", origin_name(&origin));
         self.work(
@@ -1014,6 +1039,10 @@ impl Viewer {
                 None => String::new(),
             },
             Editing::Group(name) => name.clone(),
+            Editing::Option(o) => match self.tuned(o) {
+                Value::Null => String::new(),
+                value => o.show(value),
+            },
         };
         let field = cx.new(|cx| {
             let mut field = TextInput::new("", cx);
@@ -1033,7 +1062,22 @@ impl Viewer {
             }
             _ => {}
         });
-        window.focus(&field.read(cx).focus_handle(cx));
+        let focus = field.read(cx).focus_handle(cx);
+        window.focus(&focus);
+        if matches!(what, Editing::Option(_)) {
+            // A title is done with a press anywhere else, as with Enter.
+            let this = cx.entity().downgrade();
+            let id = field.entity_id();
+            window
+                .on_focus_out(&focus, cx, move |_, _, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.editing.as_ref().is_some_and(|e| e.1.entity_id() == id) {
+                            this.finish_editing(cx);
+                        }
+                    });
+                })
+                .detach();
+        }
         self.editing = Some((what, field, watch));
         cx.notify();
     }
@@ -1054,6 +1098,53 @@ impl Viewer {
                 }
             }
             Editing::Group(name) => self.rename(&name, &text, cx),
+            Editing::Option(o) => {
+                if let Some(value) = o.read(&text) {
+                    self.tune(&o, value, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    // -- what is changed of the plot -------------------------------------------------
+
+    /// What an option of the plot shown is set to.
+    fn tuned<'a>(&'a self, o: &'a Opt) -> &'a Value {
+        let tune = self.tunes.get(&self.view);
+        tune.and_then(|t| t.get(&o.key)).unwrap_or(&o.default)
+    }
+
+    fn tune(&mut self, o: &Opt, value: Value, cx: &mut Context<Self>) {
+        let tune = self.tunes.entry(self.view).or_default();
+        // Only what is not as usual is kept, so there is something to tell them by.
+        if value == o.default {
+            tune.remove(&o.key);
+        } else {
+            tune.insert(o.key.clone(), value);
+        }
+        if tune.is_empty() {
+            self.tunes.remove(&self.view);
+        }
+        cx.notify();
+    }
+
+    fn untune(&mut self, cx: &mut Context<Self>) {
+        self.editing = None;
+        self.open = None;
+        self.tunes.remove(&self.view);
+        cx.notify();
+    }
+
+    /// Opens the panel that adjusts the plot, or puts the list of plots back.
+    pub fn adjust(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.finish_editing(cx);
+        self.open = None;
+        self.adjusting = on;
+        if on && !theme::plots() {
+            theme::set_plots(true);
+            settings::change(cx, |_| {});
+            cx.set_menus(crate::ui::workspace::menus());
         }
         cx.notify();
     }
@@ -1081,6 +1172,7 @@ impl Viewer {
                 self.params.max_mito,
             ),
             dark: theme::dark(),
+            tune: self.tunes.get(&self.view).cloned().unwrap_or_default(),
         }
     }
 
@@ -1144,7 +1236,8 @@ impl Viewer {
             return;
         }
         let data = self.data;
-        let drawn = drawn_key(self.view, self.embedding.as_deref());
+        let view = self.view;
+        let drawn = drawn_key(view, self.embedding.as_deref());
         let (_, mut answers) = engine::shared().ask(data, "plot", json!({ "spec": spec }));
         self.drawing = Some(cx.spawn(async move |this, cx| {
             let result = loop {
@@ -1168,7 +1261,8 @@ impl Viewer {
                 }
                 this.drawing = None;
                 match result {
-                    Ok((image, width, height, tips)) => {
+                    Ok((image, width, height, tips, options)) => {
+                        this.options = Some((view, Arc::new(options)));
                         this.drop_picture();
                         this.refused = None;
                         this.drawn.insert(drawn);
@@ -1454,6 +1548,10 @@ impl Viewer {
                     "save" => Some(Dropdown::Save),
                     "by" => Some(Dropdown::By),
                     "palette" => Some(Dropdown::Palette),
+                    "adjust" => {
+                        this.adjusting = true;
+                        None
+                    }
                     _ => None,
                 };
                 if what == "hover" {
@@ -1488,7 +1586,7 @@ impl Viewer {
     }
 }
 
-type Unpacked = (Arc<RenderImage>, f32, f32, Tips);
+type Unpacked = (Arc<RenderImage>, f32, f32, Tips, Vec<Section>);
 
 /// Turns the engine's answer into something to paint.
 fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
@@ -1506,6 +1604,7 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
         value["width"].as_f64().unwrap_or(1.) as f32,
         value["height"].as_f64().unwrap_or(1.) as f32,
         Tips::read(value["tooltips"].take()),
+        serde_json::from_value(value["options"].take())?,
     ))
 }
 
@@ -1773,6 +1872,12 @@ impl Viewer {
                     .into_any_element(),
             );
         }
+        first.push(
+            item("menu-adjust", "Adjust the plot…", false)
+                .child(keys("⇧⌘A"))
+                .on_click(cx.listener(|this, _, _, cx| this.adjust(true, cx)))
+                .into_any_element(),
+        );
         parts.push(first);
         parts.push(self.palette_items(cx));
         if self.zoom > 1.001 {
@@ -1786,14 +1891,6 @@ impl Viewer {
                 .into_any_element()]);
         }
         parts.retain(|p| !p.is_empty());
-        if parts.is_empty() {
-            let none = label("This plot has nothing to change");
-            parts.push(vec![div()
-                .px(px(8.))
-                .py(px(4.))
-                .child(none)
-                .into_any_element()]);
-        }
         let mut lines: Vec<gpui::AnyElement> = Vec::new();
         for part in parts {
             if !lines.is_empty() {
@@ -3012,19 +3109,359 @@ impl Viewer {
         div()
             .id("plots")
             .debug_selector(|| "plots".into())
+            .flex_1()
+            .min_h_0()
+            .px(px(10.))
+            .pb(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .overflow_y_scroll()
+            .children(kinds)
+    }
+
+    /// The panel at the right: the list of plots, or what can be changed of the one shown.
+    fn sidebar(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
+        let half = |id: &'static str, name: &'static str, on: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex_1()
+                .flex()
+                .justify_center()
+                .py(px(3.))
+                .rounded(px(5.))
+                .text_size(px(11.))
+                .cursor_pointer()
+                .when(on, |d| {
+                    d.bg(theme::surface()).text_color(theme::ink()).shadow_sm()
+                })
+                .when(!on, |d| {
+                    d.text_color(theme::muted())
+                        .hover(|s| s.text_color(theme::ink()))
+                })
+                .child(name)
+        };
+        let on = self.adjusting;
+        let within = if on {
+            self.adjustments(cx).into_any_element()
+        } else {
+            self.plots(info, cx).into_any_element()
+        };
+        div()
             .flex_none()
             .w(px(PLOTS))
             .h_full()
-            .px(px(10.))
-            .py(px(10.))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .overflow_y_scroll()
             .bg(theme::surface())
             .border_l_1()
             .border_color(theme::border())
-            .children(kinds)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .m(px(10.))
+                    .p(px(2.))
+                    .rounded(px(7.))
+                    .bg(theme::sunken())
+                    .child(
+                        half("side-plots", "Plots", !on)
+                            .on_click(cx.listener(|this, _, _, cx| this.adjust(false, cx))),
+                    )
+                    .child(
+                        half("side-adjust", "Adjust", on)
+                            .on_click(cx.listener(|this, _, _, cx| this.adjust(true, cx))),
+                    ),
+            )
+            .child(within)
+    }
+
+    /// Everything that can be changed of the plot shown: its layers, scales, labels and
+    /// theme, as the engine lists them for it.
+    fn adjustments(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = match (self.view, &self.embedding) {
+            (View::Embedding, Some(name)) => embedding_label(name),
+            (view, _) => view.label().to_string(),
+        };
+        let sections = self
+            .options
+            .as_ref()
+            .filter(|(view, _)| *view == self.view)
+            .map(|(_, sections)| sections.clone());
+        let mut parts: Vec<gpui::AnyElement> = Vec::new();
+        if sections.is_none() {
+            parts.push(
+                label("What can be changed is listed once the plot is drawn").into_any_element(),
+            );
+        }
+        for (i, section) in sections.iter().flat_map(|s| s.iter()).enumerate() {
+            parts.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .pb(px(2.))
+                            .text_size(px(10.))
+                            .text_color(theme::muted())
+                            .child(section.title.clone()),
+                    )
+                    .children(
+                        section
+                            .options
+                            .iter()
+                            .enumerate()
+                            .map(|(j, o)| self.option_row(o, (i, j), cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let changed = self.tunes.contains_key(&self.view);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(16.))
+                    .pb(px(8.))
+                    .h(px(26.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme::ink())
+                            .child(clip(&name, 22)),
+                    )
+                    .when(changed, |d| {
+                        d.child(
+                            div()
+                                .id("untune")
+                                .debug_selector(|| "untune".into())
+                                .px(px(5.))
+                                .rounded(px(4.))
+                                .text_size(px(10.5))
+                                .text_color(theme::muted())
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                                .child("Reset all")
+                                .on_click(cx.listener(|this, _, _, cx| this.untune(cx))),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("adjustments")
+                    .debug_selector(|| "adjustments".into())
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(16.))
+                    .pb(px(14.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .overflow_y_scroll()
+                    .children(parts),
+            )
+    }
+
+    /// An option: its name, which puts it back where it was changed, and what sets it.
+    fn option_row(
+        &self,
+        o: &Opt,
+        place: (usize, usize),
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let value = self.tuned(o).clone();
+        let changed = value != o.default;
+        let id = |what: &str| SharedString::from(format!("{what}-{}", o.key));
+        let named = |d: gpui::Div, what: &str| {
+            let id = id(what);
+            let selector = id.to_string();
+            d.id(id).debug_selector(move || selector)
+        };
+        let back = o.clone();
+        let name = named(div(), "option-name")
+            .flex_1()
+            .min_w_0()
+            .text_size(px(11.))
+            .text_color(theme::text())
+            .when(changed, |d| {
+                d.text_color(theme::ink())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .tooltip(tip("Changed. Click to put it back"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.editing = None;
+                        this.tune(&back, back.default.clone(), cx)
+                    }))
+            })
+            .child(o.label.clone());
+        let editing = match &self.editing {
+            Some((Editing::Option(e), field, _)) if e.key == o.key => Some(field.clone()),
+            _ => None,
+        };
+        let control = match o.kind {
+            OptKind::Switch => {
+                let (on, option) = (value == true, o.clone());
+                named(div(), "option")
+                    .cursor_pointer()
+                    .child(toggle(on))
+                    .on_click(cx.listener(move |this, _, _, cx| this.tune(&option, json!(!on), cx)))
+                    .into_any_element()
+            }
+            OptKind::Choice => self.option_choices(o, &value, place, cx),
+            OptKind::Number | OptKind::Text => {
+                let wide = match (o.kind, o.step) {
+                    (OptKind::Text, _) => 112.,
+                    (_, Some(_)) => 44.,
+                    _ => 80.,
+                };
+                let said = o.show(&value);
+                let option = o.clone();
+                let field = match editing {
+                    Some(field) => div()
+                        .w(px(wide))
+                        .px(px(4.))
+                        .rounded(px(4.))
+                        .bg(theme::surface())
+                        .border_1()
+                        .border_color(theme::border_focus())
+                        .overflow_hidden()
+                        .text_size(px(10.5))
+                        .child(field)
+                        .into_any_element(),
+                    None => named(div(), "option")
+                        .w(px(wide))
+                        .h(px(18.))
+                        .px(px(4.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .cursor_text()
+                        .text_size(px(10.5))
+                        .when(o.kind == OptKind::Number, |d| {
+                            d.justify_center().font_family(theme::MONO)
+                        })
+                        // What is only typed looks like somewhere to type.
+                        .when(o.step.is_none(), |d| {
+                            d.border_1().border_color(theme::border())
+                        })
+                        .hover(|s| s.bg(theme::sunken()))
+                        .text_color(if value.is_null() {
+                            theme::faint()
+                        } else {
+                            theme::ink()
+                        })
+                        .child(clip(&said, 18))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.finish_editing(cx);
+                            this.edit(Editing::Option(Box::new(option.clone())), window, cx)
+                        }))
+                        .into_any_element(),
+                };
+                let button = |up: bool| {
+                    let (option, value) = (o.clone(), value.clone());
+                    named(div(), if up { "more" } else { "less" })
+                        .size(px(18.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .text_size(px(12.))
+                        .text_color(theme::muted())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                        .child(if up { "+" } else { "−" })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.editing = None;
+                            this.tune(&option, option.stepped(&value, up), cx)
+                        }))
+                };
+                let steps = o.step.is_some();
+                div()
+                    .flex()
+                    .items_center()
+                    .when(steps, |d| d.child(button(false)))
+                    .child(field)
+                    .when(steps, |d| d.child(button(true)))
+                    .into_any_element()
+            }
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .h(px(24.))
+            .child(name)
+            .child(div().flex_none().child(control))
+            .into_any_element()
+    }
+
+    fn option_choices(
+        &self,
+        o: &Opt,
+        value: &Value,
+        place: (usize, usize),
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let which = Dropdown::Option(place.0, place.1);
+        let open = self.open == Some(which);
+        let list = open.then(|| {
+            let items = o.choices.iter().enumerate().map(|(i, c)| {
+                let (option, to) = (o.clone(), c.value.clone());
+                let id = SharedString::from(format!("choice-{}-{i}", o.key));
+                item(id, clip(&c.name, 24), c.value == *value).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.open = None;
+                        this.tune(&option, to.clone(), cx)
+                    },
+                ))
+            });
+            let card = menu(170.).relative().top_0().left_0().child(
+                div()
+                    .id("option-choices")
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .children(items),
+            );
+            self.closing(card, cx)
+        });
+        let selector = format!("option-{}", o.key);
+        div()
+            .relative()
+            .child(
+                div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .px(px(6.))
+                    .py(px(1.5))
+                    .rounded(px(4.))
+                    .text_size(px(10.5))
+                    .text_color(theme::ink())
+                    .bg(theme::sunken())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::border()))
+                    .on_mouse_down(MouseButton::Left, swallow)
+                    .child(format!("{} ▾", clip(&o.show(value), 15)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.finish_editing(cx);
+                        this.toggle(which, cx)
+                    })),
+            )
+            .children(list.map(|list| hang(list, false)))
+            .into_any_element()
     }
 
     /// The plot shown, over it, where the list is put away: it brings the list back.
@@ -3231,6 +3668,18 @@ impl Viewer {
                 }),
             );
         }
+        let adjusting = self.adjusting && theme::plots();
+        let changed = self.tunes.contains_key(&self.view);
+        pills.push(
+            pill(
+                "adjust",
+                if changed { "Adjusted" } else { "Adjust" },
+                adjusting,
+            )
+            .debug_selector(|| "adjust".into())
+            .on_click(cx.listener(move |this, _, _, cx| this.adjust(!adjusting, cx)))
+            .into_any_element(),
+        );
         if self.zoom > 1.001 {
             pills.push(
                 pill("reset-zoom", format!("{:.1}× · Reset", self.zoom), false)
@@ -3241,9 +3690,6 @@ impl Viewer {
                     }))
                     .into_any_element(),
             );
-        }
-        if pills.is_empty() {
-            return None;
         }
         Some(
             div()
@@ -3556,7 +4002,7 @@ impl Render for Viewer {
         let panel = self.panel(focused, vertical, cx).into_any_element();
         let divider = self.divider(vertical, cx).into_any_element();
         let list = self.info.clone().filter(|_| theme::plots());
-        let list = list.map(|info| self.plots(&info, cx).into_any_element());
+        let list = list.map(|info| self.sidebar(&info, cx).into_any_element());
         let stage = div()
             .flex()
             .flex_1()
@@ -3634,6 +4080,7 @@ impl Viewer {
             drawn: self.drawn.iter().cloned().collect(),
             hues: self.groups.iter().map(|g| g.color.clone()).collect(),
             lit: self.lit.clone(),
+            tune: json!(self.tunes.get(&self.view)),
             saved: self.saved.clone(),
         }
     }
@@ -3646,7 +4093,7 @@ impl Viewer {
 }
 
 #[cfg(test)]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Seen {
     pub cells: Option<usize>,
     pub view: View,
@@ -3666,5 +4113,6 @@ pub struct Seen {
     pub drawn: std::collections::BTreeSet<String>,
     pub hues: Vec<String>,
     pub lit: Option<String>,
+    pub tune: Value,
     pub saved: Option<PathBuf>,
 }

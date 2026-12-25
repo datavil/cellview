@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 /// A dataset as it is shown: the file, or the analysis made of it.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -559,6 +559,109 @@ pub fn embedding_label(name: &str) -> String {
     }
 }
 
+/// Things to change of a plot that belong together, as the engine lists them for the plot
+/// it drew.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Section {
+    pub title: String,
+    pub options: Vec<Opt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Opt {
+    pub key: String,
+    pub label: String,
+    pub kind: OptKind,
+    /// What it is unless it is changed. Null where the plot works it out.
+    pub default: Value,
+    #[serde(default)]
+    pub choices: Vec<Choice>,
+    pub low: Option<f64>,
+    pub high: Option<f64>,
+    /// How far a press goes. A figure without one is only typed.
+    pub step: Option<f64>,
+    /// Where the first press starts from.
+    pub start: Option<f64>,
+    /// What a figure is called while there is none.
+    pub unset: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OptKind {
+    Switch,
+    Number,
+    Choice,
+    Text,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Choice {
+    pub value: Value,
+    pub name: String,
+}
+
+/// A number without the `.0` of a whole one.
+pub fn figure(v: f64) -> Value {
+    if v.fract() == 0. && v.abs() < 1e15 {
+        json!(v as i64)
+    } else {
+        json!(v)
+    }
+}
+
+impl Opt {
+    /// The value one press further.
+    pub fn stepped(&self, now: &Value, up: bool) -> Value {
+        let step = self.step.unwrap_or(1.);
+        let from = now.as_f64().or(self.start).unwrap_or(0.);
+        let to = if up { from + step } else { from - step };
+        // 0.1 and 0.2 make 0.30000000000000004.
+        self.within((to * 1e4).round() / 1e4)
+    }
+
+    pub fn within(&self, v: f64) -> Value {
+        figure(
+            v.max(self.low.unwrap_or(f64::MIN))
+                .min(self.high.unwrap_or(f64::MAX)),
+        )
+    }
+
+    /// What was typed, or nothing if it cannot be read. Emptied, it is as usual again.
+    pub fn read(&self, text: &str) -> Option<Value> {
+        let text = text.trim();
+        if text.is_empty() || text == self.show(&Value::Null) {
+            return Some(self.default.clone());
+        }
+        match self.kind {
+            OptKind::Text => Some(json!(text)),
+            _ => {
+                let v: f64 = text.replace(',', "").parse().ok()?;
+                v.is_finite().then(|| self.within(v))
+            }
+        }
+    }
+
+    /// A value as the panel writes it.
+    pub fn show(&self, value: &Value) -> String {
+        if self.kind == OptKind::Choice {
+            let named = self.choices.iter().find(|c| c.value == *value);
+            return named.map_or(String::new(), |c| c.name.clone());
+        }
+        match value {
+            Value::Null if self.kind == OptKind::Number => {
+                self.unset.clone().unwrap_or("auto".into())
+            }
+            Value::Null => String::new(),
+            Value::String(s) => s.clone(),
+            v => match v.as_f64() {
+                Some(v) => figure(v).to_string(),
+                None => v.to_string(),
+            },
+        }
+    }
+}
+
 /// Everything a plot depends on, except its size.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -577,6 +680,8 @@ pub struct Look {
     pub lit: Option<String>,
     pub cutoffs: (Option<f64>, Option<f64>, Option<f64>),
     pub dark: bool,
+    /// What was changed of the plot itself, by the keys of its options.
+    pub tune: Map<String, Value>,
 }
 
 impl Look {
@@ -596,6 +701,9 @@ impl Look {
         }
         if let Some(ramp) = &self.ramp {
             put("ramp", json!(ramp));
+        }
+        if !self.tune.is_empty() {
+            put("tune", json!(self.tune));
         }
         match self.view {
             view if view.on_cells() => {
@@ -851,7 +959,9 @@ mod tests {
             lit: None,
             cutoffs: (None, None, None),
             dark: false,
+            tune: Map::new(),
         };
+        assert!(look.spec(10, 10, 1.).get("tune").is_none());
         let spec = look.spec(10, 10, 1.);
         assert!(spec.get("by").is_none());
         assert_eq!(spec["genes"], json!(["LYZ"]));
@@ -864,6 +974,31 @@ mod tests {
         assert_eq!(spec["embedding"], json!("X_umap"));
         assert_eq!(spec["genes"], json!(["LYZ"]));
         assert!(spec.get("group").is_none() && spec.get("by").is_none());
+    }
+
+    #[test]
+    fn options_are_stepped_and_typed() {
+        let read = |text: &str| serde_json::from_str::<Opt>(text).unwrap();
+        let size = read(
+            r#"{"key": "size", "label": "", "kind": "number", "default": null,
+                "low": 0.1, "high": 1, "step": 0.2, "start": 0.5}"#,
+        );
+        assert_eq!(size.stepped(&Value::Null, true), json!(0.7));
+        assert_eq!(size.stepped(&json!(0.1), true), json!(0.3));
+        assert_eq!(size.stepped(&json!(0.9), true), json!(1));
+        assert_eq!(size.stepped(&json!(0.2), false), json!(0.1));
+        assert_eq!(size.read("0,.4"), Some(json!(0.4)));
+        assert_eq!(size.read("40"), Some(json!(1)));
+        assert_eq!(size.read(""), Some(Value::Null));
+        assert_eq!((size.read("wide"), size.read("inf")), (None, None));
+        assert_eq!(size.show(&Value::Null), "auto");
+        assert_eq!(size.show(&json!(1.0)), "1");
+        // The end of an axis is any number.
+        let end = read(r#"{"key": "x_to", "label": "", "kind": "number", "default": null}"#);
+        assert_eq!(end.read("-12.5"), Some(json!(-12.5)));
+        let title = read(r#"{"key": "title", "label": "", "kind": "text", "default": null}"#);
+        assert_eq!(title.read(" T cells "), Some(json!("T cells")));
+        assert_eq!(title.show(&Value::Null), "");
     }
 
     #[test]

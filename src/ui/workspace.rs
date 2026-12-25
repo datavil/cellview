@@ -50,6 +50,7 @@ actions!(
         ToggleDark,
         ToggleLayout,
         TogglePlots,
+        AdjustPlot,
         ToggleFullScreen,
         Minimize,
         Zoom,
@@ -98,6 +99,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-d", ToggleDark, None),
         KeyBinding::new("secondary-shift-l", ToggleLayout, None),
         KeyBinding::new("secondary-shift-p", TogglePlots, None),
+        KeyBinding::new("secondary-shift-a", AdjustPlot, None),
         // The plain digits are the tabs, so the views take Alt with them.
         KeyBinding::new("alt-secondary-1", ShowPlot(View::Embedding), None),
         KeyBinding::new("alt-secondary-2", ShowPlot(View::Violin), None),
@@ -212,6 +214,7 @@ pub fn menus() -> Vec<Menu> {
                     },
                     TogglePlots,
                 ),
+                MenuItem::action("Adjust the Plot", AdjustPlot),
                 MenuItem::separator(),
                 MenuItem::action("Enter Full Screen", ToggleFullScreen),
             ],
@@ -941,6 +944,9 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
                     this.active().update(cx, |tab, cx| tab.magnify(0.8, cx))
                 }))
+                .on_action(cx.listener(|this, _: &AdjustPlot, _, cx| {
+                    this.active().update(cx, |tab, cx| tab.adjust(true, cx))
+                }))
                 .on_action(cx.listener(|this, a: &ShowPlot, _, cx| this.show(a.0, cx)))
             })
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
@@ -1213,6 +1219,102 @@ mod tests {
         let dark = until(&view, cx, "a dark plot", |s| s.picture != now.picture);
         assert_eq!(dark.error, None);
         cx.simulate_keystrokes("secondary-shift-d");
+    }
+
+    /// Presses whatever an option of the panel is set by.
+    fn set(cx: &mut VisualTestContext, what: &str) {
+        click(cx, Box::leak(what.to_string().into_boxed_str()));
+    }
+
+    #[gpui::test]
+    fn a_plot_is_adjusted_in_the_panel(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("adjusted");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        // Tall enough for every option of a plot to be in view.
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        view.update_in(cx, |w, window, cx| {
+            w.open_paths(vec![data.clone()], window, cx)
+        });
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "view-scatter");
+        let plain = until(&view, cx, "the plot", |s| s.view == View::Scatter);
+        cx.simulate_keystrokes("secondary-shift-a");
+        assert!(cx.debug_bounds("adjustments").is_some());
+
+        // Each kind of option draws the plot again, and put back it is as it was.
+        let mut last = plain.clone();
+        let mut changed = |cx: &mut VisualTestContext, what: &str| {
+            last = until(&view, cx, what, |s| s.picture != last.picture);
+            assert_eq!(last.error, None, "{what}");
+            last.clone()
+        };
+        for what in [
+            "option-correlation",
+            "more-size",
+            "less-size",
+            "more-alpha",
+            "less-alpha",
+        ] {
+            // The opacity is at its most already.
+            if what != "more-alpha" {
+                set(cx, what);
+                changed(cx, what);
+            }
+        }
+        set(cx, "option-x_trans");
+        assert!(seen(&view, cx).menu);
+        set(cx, "choice-x_trans-3");
+        assert_eq!(changed(cx, "a scale").tune["x_trans"], "log10");
+        set(cx, "option-title");
+        cx.simulate_input("Every cell");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(changed(cx, "a title").tune["title"], "Every cell");
+        // Left without Enter, what was typed counts too.
+        set(cx, "option-y_to");
+        cx.simulate_input("3000");
+        click(cx, "stage");
+        assert_eq!(changed(cx, "an end").tune["y_to"], 3000);
+        // What cannot be read changes nothing.
+        set(cx, "option-y_to");
+        cx.simulate_input("high");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(seen(&view, cx).tune["y_to"], 3000);
+        // An axis with nothing on it says so, and the panel is there to put it right.
+        set(cx, "option-y_from");
+        cx.simulate_input("90000");
+        cx.simulate_keystrokes("enter");
+        set(cx, "option-name-y_to");
+        let none = until(&view, cx, "a refusal", |s| s.error.is_some());
+        assert!(none.error.unwrap().contains("ends of the axis"));
+        set(cx, "option-name-y_from");
+        let now = changed(cx, "an end put back");
+        assert!(now.tune.get("y_from").is_none());
+
+        // It belongs to this plot, and is there on coming back to it.
+        click(cx, "side-plots");
+        click(cx, "view-quality");
+        let other = until(&view, cx, "another", |s| s.view == View::Quality);
+        assert!(other.tune.is_null());
+        click(cx, "view-scatter");
+        let again = until(&view, cx, "the first", |s| s.view == View::Scatter);
+        assert_eq!(again.picture, now.picture);
+        let session = view.read_with(cx, |w, cx| w.active().read(cx).session());
+        assert_eq!(session["tunes"]["scatter"], now.tune);
+
+        // With the list put away, the button under the plot brings the panel.
+        cx.simulate_keystrokes("secondary-shift-p");
+        click(cx, "adjust");
+        until(&view, cx, "the panel", |_| true);
+        click(cx, "untune");
+        let reset = until(&view, cx, "the reset", |s| s.tune.is_null());
+        assert_eq!(reset.picture, plain.picture);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// The actions of the menu bar that nothing would answer now.
