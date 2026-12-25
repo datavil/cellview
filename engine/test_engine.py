@@ -372,6 +372,29 @@ class TestEngine(unittest.TestCase):
             self.assertIn("X_umap", back["embeddings"])
             self.assertEqual(back["layer_kind"], "log")
 
+    def test_the_code_of_an_analysis_is_told(self):
+        copy = Path(self.folder.name) / "code.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        params = self.engine.ask("open", data="code", path=str(copy))["params"]
+        shown = self.engine.ask("passing", data="code", params=params)["code"]
+        self.engine.ask("analyse", data="code", params=params)
+        ran = [m["code"] for m in self.engine.progress if "code" in m]
+        self.assertEqual(ran, [shown])
+        for part in ("n_genes_by_counts\") >= 200", "n_top_genes=2000", "resolution=1.0"):
+            self.assertIn(part, shown)
+        # The saved script has the very same lines.
+        to = Path(self.folder.name) / "code.py"
+        self.engine.ask("save_script", data="code", spec=spec("embedding"), path=str(to))
+        self.assertIn(shown, to.read_text("utf-8"))
+        # Only the clusters are found again where only their resolution changed.
+        finer = {**params, "resolution": 1.5}
+        shown = self.engine.ask("passing", data="code", params=finer)["code"]
+        self.assertEqual(shown, 'plan = atlas.leiden(into="leiden", resolution=1.5, seed=0)')
+        self.engine.ask("cluster", data="code", resolution=1.5)
+        self.assertEqual([m["code"] for m in self.engine.progress if "code" in m], [shown])
+        other = self.engine.ask("passing", data="code", params={**finer, "n_neighbors": 20})
+        self.assertIn("n_neighbors=20", other["code"])
+
     def test_the_saved_script_gives_the_same_clusters(self):
         folder = Path(self.folder.name) / "script"
         folder.mkdir()

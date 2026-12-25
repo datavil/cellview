@@ -52,6 +52,8 @@ Update `CHANGELOG.md` and `README.md` when what a user sees changes.
 
 - A window has one `Dataset`. Whatever changes the data goes through it; a `Viewer` only copies
   what is known, in `follow`, and must never set those fields itself.
+- The analysis is run from its code: `steps` in the engine writes it, `_planned` executes it,
+  and the window and the saved script show the same text. Change a step there and nowhere else.
 - An engine answer can be late: `ask` drops those about a file no longer open. Compare
   again when an answer depends on anything else that can change meanwhile.
 - `keep_up` runs every frame and asks for the plot as it should be now, one at a time. To
@@ -131,7 +133,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `by`, `hover`, `find:cd3`, `genes`, `add`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `run`, `find:cd3`, `genes`, `add`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

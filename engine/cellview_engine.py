@@ -8,7 +8,8 @@ It reads one JSON request per line from stdin and writes one JSON message per li
 stdout:
 
     -> {"id": 7, "op": "plot", "data": "1", ...}
-    <- {"id": 7, "progress": 0.4, "text": "..."}     any number of these
+    <- {"id": 7, "progress": 0.4, "text": "..."}     any number of these, with "code" once
+                                                     the code of an analysis is known
     <- {"id": 7, "ok": {...}}  or  {"id": 7, "error": "..."}
 
 Each dataset has a thread of its own, so an analysis in one tab does not hold up
@@ -605,42 +606,96 @@ class Dataset:
     # -- the analysis --------------------------------------------------------------------
 
     def plan(self, params: dict):
-        """The steps from the file as opened to clusters, as one Cytoplex plan."""
-        from cytoplex import cell_col, qc
-
+        """The steps from the file as opened to clusters, as one Cytoplex plan, and its code."""
         p = {**DEFAULTS, **params}
-        plan = self.raw
         if self.counts is not None:
             kept = self.passing(p)
             if kept < 10:
                 raise Problem(f"Only {kept} cells pass these cutoffs. Loosen them and try again.")
-            plan = self.with_metrics()
+        elif self._start_layer() is None:
+            raise Problem(
+                "The analysis starts from raw counts or log-normalised values, "
+                "and this file has neither."
+            )
+        code = self.steps(p)
+        return self._planned(code, self.raw), p, code
+
+    def _start_layer(self) -> str | None:
+        return self._first("log", ("log1p", "lognorm", "X"))
+
+    @staticmethod
+    def _planned(code: list[str], atlas):
+        """The plan some code makes. It is this code that runs, so what is shown of an
+        analysis cannot differ from what was done."""
+        from cytoplex import cell_col, gene_col, qc
+
+        names = {"atlas": atlas, "cell_col": cell_col, "gene_col": gene_col, "qc": qc}
+        exec("\n".join(code), names)  # noqa: S102 (written by `steps`, from numbers and quoted names)
+        return names["plan"]
+
+    def steps(self, p: dict) -> list[str]:
+        """The analysis as Python, which makes `plan` of the `atlas` that was opened."""
+        # Not as \u pairs, which Python reads as two characters.
+        quoted = functools.partial(json.dumps, ensure_ascii=False)
+        out, plan = [], []
+        if self.counts is not None:
+            kept = self.passing(p)
+            symbol = "symbol" if "symbol" in self.raw.genes.names() else "gene_id"
+            name = f'gene_col("{symbol}").str.starts_with'
+            out += ["mito = (", f'    {name}("MT-")', f'    | {name}("mt-")',
+                    f'    | {name}("Mt-")', ")"]
+            plan += [
+                f".with_default_layer({quoted(self.counts)})",
+                ".with_cells(",
+                "    n_genes_by_counts=qc.genes_detected(),",
+                "    total_counts=qc.total_counts(),",
+                "    pct_counts_mt=qc.percent_counts_in(mito),",
+                ")",
+            ]
             if p["min_genes"] is not None:
-                plan = plan.filter(cell_col("n_genes_by_counts") >= int(p["min_genes"]))
+                plan.append(f'.filter(cell_col("n_genes_by_counts") >= {int(p["min_genes"])})')
             if p["max_genes"] is not None:
-                plan = plan.filter(cell_col("n_genes_by_counts") <= int(p["max_genes"]))
+                plan.append(f'.filter(cell_col("n_genes_by_counts") <= {int(p["max_genes"])})')
             if p["max_mito"] is not None:
-                plan = plan.filter(cell_col("pct_counts_mt") <= float(p["max_mito"]))
+                plan.append(f'.filter(cell_col("pct_counts_mt") <= {float(p["max_mito"])})')
             if p["min_cells"]:
-                plan = plan.filter(qc.cells_detected() >= int(p["min_cells"]))
-            plan = plan.normalize_total(1e4, layer=self.counts, into="normalized")
-            plan = plan.log1p(layer="normalized", into="log1p")
+                plan.append(f".filter(qc.cells_detected() >= {int(p['min_cells'])})")
+            plan += [
+                f'.normalize_total(1e4, layer={quoted(self.counts)}, into="normalized")',
+                '.log1p(layer="normalized", into="log1p")',
+            ]
             layer = "log1p"
         else:
             kept = self.raw.count_cells()
-            layer = self._first("log", ("log1p", "lognorm", "X"))
-            if layer is None:
-                raise Problem(
-                    "The analysis starts from raw counts or log-normalised values, "
-                    "and this file has neither."
-                )
-        width = min(int(p["n_components"]), kept - 1, int(p["n_top_genes"]) - 1)
-        near = min(int(p["n_neighbors"]), kept - 1)
-        plan = plan.hvg(layer=layer, n_top_genes=min(int(p["n_top_genes"]), len(self.raw_genes())))
-        plan = plan.pca(layer=layer, into="X_pca", n_components=max(width, 2), seed=0)
-        plan = plan.neighbors("X_pca", n_neighbors=max(near, 2))
-        plan = plan.umap(into="X_umap", min_dist=float(p["min_dist"]), seed=0)
-        return plan.leiden(into="leiden", resolution=float(p["resolution"]), seed=0), p
+            layer = self._start_layer()
+        # No more than the data have.
+        genes = min(int(p["n_top_genes"]), len(self.raw_genes()))
+        width = max(min(int(p["n_components"]), kept - 1, int(p["n_top_genes"]) - 1), 2)
+        near = max(min(int(p["n_neighbors"]), kept - 1), 2)
+        plan += [
+            f".hvg(layer={quoted(layer)}, n_top_genes={genes})",
+            f'.pca(layer={quoted(layer)}, into="X_pca", n_components={width}, seed=0)',
+            f'.neighbors("X_pca", n_neighbors={near})',
+            f'.umap(into="X_umap", min_dist={float(p["min_dist"])}, seed=0)',
+            self.leiden(p["resolution"]),
+        ]
+        return [*out, "plan = (", "    atlas", *("    " + line for line in plan), ")"]
+
+    @staticmethod
+    def leiden(resolution: float) -> str:
+        return f'.leiden(into="leiden", resolution={float(resolution)}, seed=0)'
+
+    def code(self, params: dict) -> str | None:
+        """The code the analysis would run with these settings: all of it, or only the
+        clusters where nothing else changed since the last."""
+        p = {**DEFAULTS, **params}
+        if self.params is not None:
+            before = {**DEFAULTS, **self.params}
+            if p != before and {**p, "resolution": 0} == {**before, "resolution": 0}:
+                return "plan = atlas" + self.leiden(p["resolution"])
+        if self.counts is None and self._start_layer() is None:
+            return None
+        return "\n".join(self.steps(p))
 
     def raw_genes(self):
         return self.raw.gene_ids()
@@ -668,8 +723,10 @@ class Dataset:
 
     def analyse(self, params: dict, report) -> dict:
         report("Checking the cells")
-        plan, p = self.plan(params)
-        store = self._run(plan, report, "Filtering, normalising, PCA, neighbours, UMAP and clusters")
+        plan, p, code = self.plan(params)
+        text = "Filtering, normalising, PCA, neighbours, UMAP and clusters"
+        report(text, code="\n".join(code))
+        store = self._run(plan, report, text)
         self.params = p
         # The clusters are new ones, so names given to the old ones no longer fit.
         self.names.pop("leiden", None)
@@ -678,7 +735,9 @@ class Dataset:
         return self.info()
 
     def cluster(self, resolution: float, report) -> dict:
-        plan = self.atlas.leiden(into="leiden", resolution=float(resolution), seed=0)
+        code = "plan = atlas" + self.leiden(resolution)
+        report("Finding clusters", code=code)
+        plan = self._planned([code], self.atlas)
         store = self._run(plan, report, "Finding clusters")
         self.params = {**DEFAULTS, **(self.params or {}), "resolution": float(resolution)}
         self.names.pop("leiden", None)
@@ -1231,49 +1290,8 @@ class Dataset:
             options = "".join(f", {k}={quoted(v)}" for k, v in self.scan_arguments.items())
             out.append(f"atlas = cp.scan({source}{options})")
         if self.params is not None:
-            p = self.params
-            plan = []
-            layer = self.layer
-            if self.counts is not None:
-                symbol = "symbol" if "symbol" in self.raw.genes.names() else "gene_id"
-                name = f'gene_col("{symbol}").str'
-                out.append(
-                    f'mito = {name}.starts_with("MT-") | {name}.starts_with("mt-") '
-                    f'| {name}.starts_with("Mt-")'
-                )
-                plan += [
-                    f".with_default_layer({quoted(self.counts)})",
-                    ".with_cells(",
-                    "    n_genes_by_counts=qc.genes_detected(),",
-                    "    total_counts=qc.total_counts(),",
-                    "    pct_counts_mt=qc.percent_counts_in(mito),",
-                    ")",
-                ]
-                if p["min_genes"] is not None:
-                    plan.append(f'.filter(cell_col("n_genes_by_counts") >= {int(p["min_genes"])})')
-                if p["max_genes"] is not None:
-                    plan.append(f'.filter(cell_col("n_genes_by_counts") <= {int(p["max_genes"])})')
-                if p["max_mito"] is not None:
-                    plan.append(f'.filter(cell_col("pct_counts_mt") <= {float(p["max_mito"])})')
-                if p["min_cells"]:
-                    plan.append(f".filter(qc.cells_detected() >= {int(p['min_cells'])})")
-                plan += [
-                    f'.normalize_total(1e4, layer={quoted(self.counts)}, into="normalized")',
-                    '.log1p(layer="normalized", into="log1p")',
-                ]
-                layer = "log1p"
-            width = next(
-                e["width"] for e in self.schema["embeddings"] if e["name"] == "X_pca"
-            )
-            plan += [
-                f".hvg(layer={quoted(layer)}, n_top_genes={int(p['n_top_genes'])})",
-                f'.pca(layer={quoted(layer)}, into="X_pca", n_components={width}, seed=0)',
-                f'.neighbors("X_pca", n_neighbors={int(p["n_neighbors"])})',
-                f'.umap(into="X_umap", min_dist={float(p["min_dist"])}, seed=0)',
-                f'.leiden(into="leiden", resolution={float(p["resolution"])}, seed=0)',
-            ]
             store = quoted(self.path.stem + "-analysis.cpx")
-            out += ["", "plan = (", "    atlas", *("    " + line for line in plan), ")"]
+            out += ["", *self.steps({**DEFAULTS, **self.params})]
             out += [f"plan.sink_zarr({store}, overwrite=True)", f"atlas = cp.scan({store})"]
         if self.layer:
             out.append(f"atlas = atlas.with_default_layer({quoted(self.layer)})")
@@ -1672,12 +1690,14 @@ class Worker(threading.Thread):
 def answer(request: dict, worker: Worker) -> None:
     number = request["id"]
 
-    def report(text: str, fraction: float | None = None) -> None:
+    def report(text: str, fraction: float | None = None, code: str | None = None) -> None:
         if number in worker.cancelled:
             raise Cancelled
         message = {"id": number, "text": text}
         if fraction is not None:
             message["progress"] = min(max(fraction, 0.0), 1.0)
+        if code is not None:
+            message["code"] = code
         send(message)
 
     try:
@@ -1717,7 +1737,9 @@ def perform(request: dict, worker: Worker, report) -> dict:
     if op == "suggest":
         return data.suggest()
     if op == "passing":
-        return {"cells": data.passing(request["params"])}
+        params = request["params"]
+        cells = data.passing(params) if data.counts is not None else None
+        return {"cells": cells, "code": data.code(params)}
     if op == "analyse":
         return data.analyse(request["params"], report)
     if op == "cluster":

@@ -1135,7 +1135,32 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert_eq!(seen(&view, cx).params.n_neighbors, 20.);
 
+        // The code follows the settings, and is there to be read while it runs.
+        let told = until(&view, cx, "the code", |s| {
+            let code = s.code.as_deref().unwrap_or("");
+            code.contains("n_neighbors=20") && code.contains(">= 200)")
+        });
+        assert!(cx.debug_bounds("code").is_none());
+        click(cx, "show-code");
+        assert!(cx.debug_bounds("code").is_some());
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        click(cx, "copy-code");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text());
+        assert_eq!(copied, told.code);
+        click(cx, "show-code");
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+
         click(cx, "analyse");
+        let start = std::time::Instant::now();
+        while cx.debug_bounds("running-code").is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(25),
+                "no code is shown"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        assert_eq!(seen(&view, cx).code, told.code);
         let now = until(&view, cx, "the analysis", |s| s.groups.len() > 1);
         assert_eq!(now.view, View::Embedding);
         assert_eq!(now.by.as_deref(), Some("leiden"));

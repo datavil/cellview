@@ -10,9 +10,9 @@ use std::time::Duration;
 use futures::StreamExt;
 use gpui::{
     canvas, deferred, div, point, prelude::*, px, relative, size, Animation, AnimationExt, App,
-    Bounds, Context, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, Pixels, Point, RenderImage, ScrollWheelEvent, SharedString,
-    Subscription, Task, Window,
+    Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, RenderImage, ScrollWheelEvent,
+    SharedString, Subscription, Task, Window,
 };
 use serde_json::{json, Map, Value};
 
@@ -27,8 +27,8 @@ use crate::theme;
 use crate::ui::dataset::{self, origin_name, Busy, Dataset, Failure, Known, Lost, SAMPLE};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
-    card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, plot_row,
-    primary, secondary, spaced, swallow, swatch, tab, tile, tip, toggle, Standing,
+    card, chip, clip, code_block, divide, group, hang, heading, item, keys, label, menu, pill,
+    plot_row, primary, secondary, spaced, swallow, swatch, tab, tile, tip, toggle, Standing,
 };
 
 mod closer;
@@ -134,6 +134,9 @@ pub struct Viewer {
     suggested: Option<Suggested>,
     passing: Option<usize>,
     ranked: bool,
+    code: Option<String>,
+    /// Whether the code of the analysis is shown under its settings.
+    show_code: bool,
     /// Whether these data were not looked at yet.
     fresh: bool,
 
@@ -260,6 +263,8 @@ impl Viewer {
             suggested: None,
             passing: None,
             ranked: false,
+            code: None,
+            show_code: false,
             fresh: true,
             error: None,
             saved: None,
@@ -353,6 +358,7 @@ impl Viewer {
             suggested: self.suggested,
             passing: self.passing,
             ranked: self.ranked,
+            code: self.code,
         } = known;
         if other {
             self.drawing = None;
@@ -1494,6 +1500,13 @@ impl Viewer {
                     }
                     _ => None,
                 };
+                if what == "code" {
+                    this.show_code = true;
+                    this.parts = HashSet::from([Part::Steps]);
+                }
+                if what == "run" {
+                    this.analyse(cx);
+                }
                 if what == "hover" {
                     let at = this.some_mark();
                     this.hover = at.and_then(|at| Some((this.tip_at(at)?, at)));
@@ -2870,6 +2883,7 @@ impl Viewer {
                         div()
                             .pt(px(10.))
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(8.))
                             .child(if only_clusters && changed {
@@ -2891,11 +2905,46 @@ impl Viewer {
                                     secondary("forget", "Back to the file")
                                         .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
                                 )
+                            })
+                            .when(this.code.is_some(), |d| {
+                                let text = if this.show_code { "Hide code" } else { "Code" };
+                                d.child(secondary("show-code", text).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.show_code = !this.show_code;
+                                        cx.notify();
+                                    },
+                                )))
                             }),
+                    )
+                    .children(
+                        this.code
+                            .as_ref()
+                            .filter(|_| this.show_code)
+                            .map(|code| this.code_part(code)),
                     )
                     .into_any_element()
             },
         )
+    }
+
+    /// The code the button over it runs.
+    fn code_part(&self, code: &str) -> impl IntoElement {
+        let copied = code.to_string();
+        div()
+            .pt(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(code_block("code", code))
+            .child(
+                div()
+                    .flex()
+                    .child(
+                        secondary("copy-code", "Copy the code").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
+                        }),
+                    ),
+            )
     }
 
     fn panel(&self, focused: bool, vertical: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3691,7 +3740,8 @@ impl Viewer {
             .child(
                 div()
                     .debug_selector(|| "working".into())
-                    .w(px(430.))
+                    .w(px(if busy.code.is_some() { 540. } else { 430. }))
+                    .max_w(relative(0.92))
                     .flex()
                     .flex_col()
                     .gap(px(11.))
@@ -3753,7 +3803,8 @@ impl Viewer {
                             .text_size(px(10.))
                             .text_color(theme::faint())
                             .children(log.into_iter().map(|line| div().child(clip(&line, 68)))),
-                    ),
+                    )
+                    .children(busy.code.as_ref().map(|c| code_block("running-code", c))),
             )
     }
 
@@ -4043,6 +4094,7 @@ impl Viewer {
                 .map(|e| e.to_string()),
             picture: self.picture.as_ref().map(|p| p.key.clone()),
             hover: self.hover.as_ref().map(|h| h.0.clone()),
+            code: self.busy.as_ref().map_or(&self.code, |b| &b.code).clone(),
             params: self.params.clone(),
             markers: self.markers.is_some(),
             menu: self.open.is_some(),
@@ -4080,6 +4132,7 @@ pub struct Seen {
     pub error: Option<String>,
     pub picture: Option<String>,
     pub hover: Option<Vec<(String, String)>>,
+    pub code: Option<String>,
     pub params: Params,
     pub markers: bool,
     pub menu: bool,

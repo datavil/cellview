@@ -18,6 +18,7 @@ is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
   pass, and cutoffs suggested from the data.
 - **Analysis** in one press: normalisation, variable genes, PCA, neighbours, UMAP and
   Leiden clusters. The clusters can be found again at another resolution without the rest.
+  The Cytoplex code is shown while it runs, and “Code” under the settings has it before.
 - **Plots**, in tabs over the view by what they are for: dimensional reduction (UMAP, PCA,
   density, genes side by side, co-expression, elbow), distribution (violin, box, ridge,
   histogram, stacked violins, group sizes), expression by group (dot plot, heatmap,

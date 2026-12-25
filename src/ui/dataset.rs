@@ -34,6 +34,8 @@ pub struct Busy {
     pub text: String,
     pub fraction: Option<f32>,
     pub log: Vec<String>,
+    /// The Python being run, where it is an analysis.
+    pub code: Option<String>,
     /// The engine's number for it, to stop it by.
     pub request: u64,
 }
@@ -55,6 +57,8 @@ pub struct Known {
     pub drawn: HashSet<String>,
     pub suggested: Option<Suggested>,
     pub passing: Option<usize>,
+    /// The Python the analysis would run with the settings as they are.
+    pub code: Option<String>,
     /// Whether the genes were put in order for these data.
     pub ranked: bool,
 }
@@ -162,12 +166,17 @@ impl Dataset {
             text: String::new(),
             fraction: None,
             log: Vec::new(),
+            code: None,
             request,
         });
         self.task = Some(cx.spawn(async move |this, cx| {
             while let Some(answer) = answers.next().await {
                 let result = match answer {
-                    Answer::Progress { text, fraction } => {
+                    Answer::Progress {
+                        text,
+                        fraction,
+                        code,
+                    } => {
                         let _ = this.update(cx, |this, cx| {
                             let ours = |b: &&mut Busy| b.request == request;
                             if let Some(busy) = this.known.busy.as_mut().filter(ours) {
@@ -176,6 +185,7 @@ impl Dataset {
                                 }
                                 busy.text = text;
                                 busy.fraction = fraction;
+                                busy.code = code.or(busy.code.take());
                                 cx.notify();
                             }
                         });
@@ -289,8 +299,8 @@ impl Dataset {
                 this.ask("suggest", json!({}), cx, |this, value| {
                     this.known.suggested = value.ok().and_then(|v| serde_json::from_value(v).ok());
                 });
-                this.count_passing(cx);
             }
+            this.look_ahead(cx);
             Ok(())
         };
         self.work(title, "open", with, cx, then, after);
@@ -327,7 +337,7 @@ impl Dataset {
         let with = json!({ "params": self.known.params });
         let then = |this: &mut Self, value, cx: &mut Context<Self>| {
             this.take(value)?;
-            this.count_passing(cx);
+            this.look_ahead(cx);
             Ok(())
         };
         self.work("Analysing the cells", "analyse", with, cx, then, after);
@@ -351,7 +361,7 @@ impl Dataset {
                 resolution: this.known.params.resolution,
                 ..kept
             };
-            this.count_passing(cx);
+            this.look_ahead(cx);
             Ok(())
         };
         self.work("Finding clusters", "cluster", with, cx, then, after);
@@ -368,7 +378,7 @@ impl Dataset {
         }
         let then = |this: &mut Self, value, cx: &mut Context<Self>| {
             this.take(value)?;
-            this.count_passing(cx);
+            this.look_ahead(cx);
             Ok(())
         };
         self.work(
@@ -405,28 +415,23 @@ impl Dataset {
     }
 
     pub fn set_params(&mut self, params: Params, cx: &mut Context<Self>) {
-        let cutoffs = |p: &Params| (p.min_genes, p.max_genes, p.max_mito, p.min_cells);
-        let count = cutoffs(&params) != cutoffs(&self.known.params);
-        self.known.params = params;
-        if count {
-            self.count_passing(cx);
+        if self.known.params != params {
+            self.known.params = params;
+            self.look_ahead(cx);
         }
         cx.notify();
     }
 
-    fn count_passing(&mut self, cx: &mut Context<Self>) {
-        if !self.known.info.as_ref().is_some_and(|i| i.has_counts) {
-            return;
-        }
+    /// Asks what the settings would do: how many cells pass, and the code to be run.
+    fn look_ahead(&mut self, cx: &mut Context<Self>) {
         let params = self.known.params.clone();
         let with = json!({ "params": params });
         self.ask("passing", with, cx, move |this, value| {
-            // Only the answer about the cutoffs as they are now.
+            // Only the answer about the settings as they are now.
             if this.known.params == params {
-                this.known.passing = value
-                    .ok()
-                    .and_then(|v| v["cells"].as_u64())
-                    .map(|n| n as usize);
+                let value = value.unwrap_or_default();
+                this.known.passing = value["cells"].as_u64().map(|n| n as usize);
+                this.known.code = value["code"].as_str().map(String::from);
             }
         });
     }

@@ -46,6 +46,8 @@ pub enum Answer {
     Progress {
         text: String,
         fraction: Option<f32>,
+        /// The Python an analysis runs, said once at its start.
+        code: Option<String>,
     },
     Done(Value),
     Failed {
@@ -177,6 +179,7 @@ impl Engine {
             let _ = tx.unbounded_send(Answer::Progress {
                 text: text.to_string(),
                 fraction: None,
+                code: None,
             });
         }
     }
@@ -272,6 +275,7 @@ fn hand_over(waiting: &mut Waiting, id: u64, mut message: Value) {
             let _ = tx.unbounded_send(Answer::Progress {
                 text: message["text"].as_str().unwrap_or("").to_string(),
                 fraction: message["progress"].as_f64().map(|f| f as f32),
+                code: message["code"].as_str().map(String::from),
             });
         }
         return;
