@@ -157,6 +157,15 @@ def is_matrix_folder(path: Path) -> bool:
     return any((path / name).is_file() for name in ("matrix.mtx", "matrix.mtx.gz"))
 
 
+def is_mixed(atlas) -> bool:
+    """Whether surface proteins, peaks or the like are counted beside the genes."""
+    genes = atlas.genes.to_polars()
+    if "feature_type" not in genes.columns:
+        return False
+    kinds = set(genes["feature_type"].cast(str).to_list())
+    return "Gene Expression" in kinds and len(kinds) > 1
+
+
 def layer_kind(atlas, name: str) -> str:
     """What a layer holds, told from its values: counts, log, normalized or scaled.
 
@@ -220,6 +229,7 @@ class Dataset:
         self.names: dict[str, dict[str, str]] = {}
         self.columns_seen: dict[str, object] = {}
         self.scan_arguments: dict = {}
+        self.only_genes = False
 
         report("Reading the file")
         self.raw = self._scan(report)
@@ -272,7 +282,16 @@ class Dataset:
                 report("Converting the matrix")
                 cp.convert(path, store, on_duplicate_ids="suffix")
             self.source = store
-            return cp.scan(store)
+            atlas = cp.scan(store)
+            if is_mixed(atlas):
+                # Their counts would weigh in every total, as if they were genes. Scanpy
+                # leaves them out as well.
+                everything = atlas.count_genes()
+                atlas = atlas.filter(cp.gene_col("feature_type") == "Gene Expression")
+                self.only_genes = True
+                self.notes.append(f"Only the genes are read: {everything - atlas.count_genes():,} "
+                                  "other features, such as surface proteins, are left out.")
+            return atlas
         else:
             raise Problem(
                 f"{path.name} is not a kind of file cellview reads. "
@@ -377,7 +396,12 @@ class Dataset:
         store = state.get("store")
         if store and (self.home / store / "schema.json").is_file():
             try:
-                self.atlas = cp.scan(self.home / store)
+                atlas = cp.scan(self.home / store)
+                if self.only_genes and is_mixed(atlas):
+                    # Made by a cellview that took them for genes.
+                    self.names = {}
+                    return
+                self.atlas = atlas
                 self.params = state.get("params")
             except Exception as error:
                 self.notes.append(f"The last analysis could not be reopened: {explain(error)}")
@@ -1403,6 +1427,8 @@ class Dataset:
             store = quoted(self.path.stem + ".cpx")
             out.append(f'cp.convert({source}, {store}, on_duplicate_ids="suffix")')
             out.append(f"atlas = cp.scan({store})")
+            if self.only_genes:
+                out.append('atlas = atlas.filter(gene_col("feature_type") == "Gene Expression")')
         else:
             if self.source != self.path:
                 copy = quoted(self.path.stem + "-rewritten.h5ad")

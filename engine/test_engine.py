@@ -526,6 +526,30 @@ class TestEngine(unittest.TestCase):
         self.assertIn("not a folder cellview can read", self.engine.wait(
             self.engine.post("open", data="o", path=str(other)))["error"])
 
+    def test_proteins_are_not_counted_as_genes(self):
+        import gzip
+
+        folder = Path(self.folder.name) / "cite"
+        folder.mkdir()
+        cells, genes = 30, 20
+        lines = [f"{g + 1} {c + 1} {(g * c) % 5 + 1}" for c in range(cells) for g in range(genes)]
+        lines += [f"{genes + 1} {c + 1} 1000" for c in range(cells)]
+        for name, rows in {
+            "matrix.mtx.gz": ["%%MatrixMarket matrix coordinate integer general",
+                              f"{genes + 1} {cells} {len(lines)}", *lines],
+            "barcodes.tsv.gz": [f"cell{c}-1" for c in range(cells)],
+            "features.tsv.gz": [*(f"ENSG{g:011d}\tGENE{g}\tGene Expression" for g in range(genes)),
+                                "CD3\tCD3_TotalSeqB\tAntibody Capture"],
+        }.items():
+            with gzip.open(folder / name, "wt", encoding="utf-8") as file:
+                file.write("\n".join(rows) + "\n")
+        info = self.engine.ask("open", data="c", path=str(folder))
+        self.assertEqual(sorted(info["genes"]), sorted(f"GENE{g}" for g in range(genes)))
+        self.assertIn("1 other features", info["notes"][0])
+        script = Path(self.folder.name) / "cite.py"
+        self.engine.ask("save_script", data="c", spec=spec("highest"), path=str(script))
+        self.assertIn('gene_col("feature_type") == "Gene Expression"', script.read_text("utf-8"))
+
     def test_an_analysis_of_log_values_comes_back(self):
         import anndata
         import numpy as np
