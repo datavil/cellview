@@ -1275,6 +1275,20 @@ mod tests {
         // Markers are found, and one is pressed.
         click(cx, "find-markers");
         until(&view, cx, "markers", |s| s.markers);
+        // By another test they are found again, and the plots of them are drawn again.
+        click(cx, "view-markers");
+        let before = until(&view, cx, "the markers", |_| true).picture;
+        click(cx, "test");
+        click(cx, "test-1");
+        assert_eq!(
+            cx.update(|_, cx| cx.global::<Settings>().test.clone()),
+            "t-test"
+        );
+        let now = until(&view, cx, "the other markers", |s| s.picture != before);
+        assert_eq!(now.error, None);
+        click(cx, "test");
+        click(cx, "test-0");
+        until(&view, cx, "the first markers", |s| s.picture == before);
         click(cx, "marker-0-0");
         let now = until(&view, cx, "a marker", |s| s.genes.len() == 2);
         assert_eq!(now.by.as_ref(), now.genes.last());

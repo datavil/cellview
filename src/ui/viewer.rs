@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use crate::data::{
     drawn_key, embedding_label, palette_key, search, suggest, thousands, Column, Group, Hit, Info,
     Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Section, Suggested, Tips, View, KINDS,
-    NAMED,
+    NAMED, TESTS,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -93,9 +93,13 @@ enum Dropdown {
     /// The samples doublets are looked for within, and those corrected for.
     DoubletBatch,
     Batch,
+    Test,
     /// The choices of an option, by its section and its place there.
     Option(usize, usize),
 }
+
+/// The column whose groups were compared, and the test that did it.
+type Ranked = (String, String);
 
 /// The parts of the panel under the card, each a row that opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -178,7 +182,7 @@ pub struct Viewer {
     taken: Option<usize>,
 
     groups: Arc<Vec<Group>>,
-    markers: Option<(String, Arc<Vec<MarkerSet>>)>,
+    markers: Option<(Ranked, Arc<Vec<MarkerSet>>)>,
     finding: bool,
     markers_error: Option<SharedString>,
 
@@ -754,21 +758,26 @@ impl Viewer {
         let Some(column) = self.grouping.clone() else {
             return;
         };
-        if self.finding || self.markers.as_ref().is_some_and(|(c, _)| *c == column) {
+        let ranked = (column, cx.global::<Settings>().test.clone());
+        if self.finding || self.markers.as_ref().is_some_and(|(r, _)| *r == ranked) {
             return;
         }
         self.finding = true;
         self.markers_error = None;
-        let with = json!({ "column": column });
-        self.ask_soon("markers", with, cx, move |this, value, _| {
+        let with = json!({ "column": ranked.0, "test": ranked.1 });
+        self.ask_soon("markers", with, cx, move |this, value, cx| {
             this.finding = false;
-            if this.grouping.as_ref() != Some(&column) {
+            if this.grouping.as_ref() != Some(&ranked.0) {
                 return;
+            }
+            if cx.global::<Settings>().test != ranked.1 {
+                // Another test was chosen meanwhile.
+                return this.find_markers(cx);
             }
             match value {
                 Ok(mut v) => {
                     let sets = serde_json::from_value(v["markers"].take()).unwrap_or_default();
-                    this.markers = Some((column, Arc::new(sets)));
+                    this.markers = Some((ranked, Arc::new(sets)));
                 }
                 Err(f) => this.markers_error = Some(f.error.into()),
             }
@@ -1152,6 +1161,7 @@ impl Viewer {
             arrows: settings.arrows,
             palette: groups.then(|| settings.palette.clone()),
             ramp: numbers.then(|| settings.ramp.clone()),
+            test: Some(settings.test.clone()),
             lit: self.lit.clone(),
             cutoffs: (
                 self.params.min_genes,
@@ -1512,7 +1522,8 @@ impl Viewer {
             return;
         };
         self.save_as("markers.csv", cx, move |this, path, cx| {
-            let with = json!({ "column": column, "path": path.to_string_lossy() });
+            let test = &cx.global::<Settings>().test;
+            let with = json!({ "column": column, "path": path.to_string_lossy(), "test": test });
             this.ask_soon("save_markers", with, cx, |this, r, _| this.saved(path, r));
         });
     }
@@ -1565,6 +1576,11 @@ impl Viewer {
                 if what == "batch" {
                     this.parts = HashSet::from([Part::Steps]);
                     this.open = Some(Dropdown::Batch);
+                }
+                if what == "test" {
+                    this.find_markers(cx);
+                    this.parts = HashSet::from([Part::Groups]);
+                    this.open = Some(Dropdown::Test);
                 }
                 if what == "run" {
                     this.analyse(cx);
@@ -2510,7 +2526,11 @@ impl Viewer {
             Some(clip(&column, 26)),
             cx,
             |this, cx| {
-                let markers = this.markers.as_ref().filter(|(c, _)| *c == column);
+                let test = &cx.global::<Settings>().test;
+                let markers = this
+                    .markers
+                    .as_ref()
+                    .filter(|((c, t), _)| *c == column && t == test);
                 let rows = this.groups.iter().enumerate().map(|(i, g)| {
                     let genes = markers
                         .and_then(|(_, sets)| sets.iter().find(|s| s.group == g.name))
@@ -2523,6 +2543,16 @@ impl Viewer {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
+                    .when(can_rank, |d| {
+                        d.child(div().pb(px(4.)).child(
+                            setting_row(
+                                "Markers by",
+                                "test-name",
+                                "How groups are compared: in this list, the volcano plot, the plots of markers and the tables saved",
+                            )
+                            .child(this.test_choices(cx)),
+                        ))
+                    })
                     .children(rows)
                     .when(can_rank && markers.is_none(), |d| {
                         d.child(div().pt(px(8.)).flex().child(if this.finding {
@@ -3022,24 +3052,75 @@ impl Viewer {
     ) -> impl IntoElement {
         let chosen = setting(&mut self.params.clone()).clone();
         let name = |c: &Option<String>| c.as_ref().map_or(none.into(), |c| clip(c, 18));
+        let columns = info.batches.iter().cloned().map(Some);
+        let choices = std::iter::once(None).chain(columns).collect::<Vec<_>>();
+        let names = choices.iter().map(name).collect();
+        let now = choices.iter().position(|c| *c == chosen);
+        self.small_menu(
+            which,
+            selector,
+            name(&chosen),
+            names,
+            now,
+            cx,
+            move |this, i, cx| {
+                let mut params = this.params.clone();
+                *setting(&mut params) = choices[i].clone();
+                this.set_params(params, cx)
+            },
+        )
+    }
+
+    /// The tests groups can be compared by.
+    fn test_choices(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let test = &cx.global::<Settings>().test;
+        let now = TESTS.iter().position(|(key, _)| key == test);
+        let name = now.map_or(test.clone(), |i| TESTS[i].1.into());
+        let names = TESTS.map(|(_, name)| name.into()).to_vec();
+        self.small_menu(
+            Dropdown::Test,
+            "test",
+            name,
+            names,
+            now,
+            cx,
+            |this, i, cx| {
+                let listed = this.markers.is_some();
+                this.change_settings(cx, |s| s.test = TESTS[i].0.into());
+                if listed {
+                    this.find_markers(cx);
+                }
+            },
+        )
+    }
+
+    /// A small button that says what is chosen, with a menu of what else can be.
+    #[allow(clippy::too_many_arguments)]
+    fn small_menu(
+        &self,
+        which: Dropdown,
+        selector: &'static str,
+        shown: String,
+        names: Vec<String>,
+        now: Option<usize>,
+        cx: &mut Context<Self>,
+        choose: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        let choose = std::rc::Rc::new(choose);
         let list = (self.open == Some(which)).then(|| {
-            let columns = info.batches.iter().cloned().map(Some);
-            let items = std::iter::once(None).chain(columns).enumerate();
-            let items = items.map(|(i, column)| {
+            let items = names.into_iter().enumerate().map(|(i, name)| {
                 let id = format!("{selector}-{i}");
-                let place = id.clone();
-                item(SharedString::from(id), name(&column), column == chosen)
+                let (place, choose) = (id.clone(), choose.clone());
+                item(SharedString::from(id), name, now == Some(i))
                     .debug_selector(move || place)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open = None;
-                        let mut params = this.params.clone();
-                        *setting(&mut params) = column.clone();
-                        this.set_params(params, cx)
+                        choose(this, i, cx)
                     }))
             });
             let card = menu(170.).relative().top_0().left_0().child(
                 div()
-                    .id("batches")
+                    .id("small-menu")
                     .flex()
                     .flex_col()
                     .gap(px(1.))
@@ -3064,7 +3145,7 @@ impl Viewer {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::border()))
                     .on_mouse_down(MouseButton::Left, swallow)
-                    .child(format!("{} ▾", name(&chosen)))
+                    .child(format!("{shown} ▾"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.finish_editing(cx);
                         this.toggle(which, cx)

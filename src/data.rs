@@ -756,6 +756,9 @@ pub struct Look {
     /// The colours of groups and of numbers, where the view has any to choose.
     pub palette: Option<String>,
     pub ramp: Option<String>,
+    /// What groups are compared by. None is the engine's usual one.
+    #[serde(default)]
+    pub test: Option<String>,
     /// The group that stands out among the cells.
     pub lit: Option<String>,
     pub cutoffs: (Option<f64>, Option<f64>, Option<f64>),
@@ -763,6 +766,9 @@ pub struct Look {
     /// What was changed of the plot itself, by the keys of its options.
     pub tune: Map<String, Value>,
 }
+
+/// The tests that rank the genes of a group, as Cytoplex and the user call them.
+pub const TESTS: [(&str, &str); 2] = [("wilcoxon", "Wilcoxon"), ("t-test", "t-test")];
 
 impl Look {
     /// The request, with only what this view reads: a change to anything else then
@@ -813,6 +819,17 @@ impl Look {
                 }
                 if self.view.is_spread() {
                     put("by", json!(self.by));
+                }
+                let ranks = match self.view {
+                    View::Volcano | View::Markers => true,
+                    // They draw the markers where no genes are chosen.
+                    View::Dots | View::Heatmap | View::Matrix | View::Stacked | View::Tracks => {
+                        self.genes.is_empty()
+                    }
+                    _ => false,
+                };
+                if ranks {
+                    put("test", json!(self.test));
                 }
                 if self.view == View::Volcano {
                     put("chosen", json!(self.chosen));
@@ -1070,6 +1087,7 @@ mod tests {
             genes: vec!["LYZ".into()],
             chosen: None,
             against: None,
+            test: None,
             labels: true,
             arrows: false,
             palette: None,

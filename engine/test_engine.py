@@ -124,6 +124,41 @@ class TestEngine(unittest.TestCase):
         for gene in ("LYZ", "NKG7", "CD79A", "PF4"):
             self.assertTrue(any(gene in top for top in tops), gene)
 
+    def test_one_test_is_behind_the_list_the_plots_and_the_tables(self):
+        import polars as pl
+
+        folder = Path(self.folder.name) / "tests"
+        folder.mkdir()
+        tops, pictures = {}, {}
+        for test in ("wilcoxon", "t-test"):
+            listed = self.engine.ask("markers", column="leiden", test=test)["markers"]
+            tops[test] = {m["group"]: [g["gene"] for g in m["genes"][:5]] for m in listed}
+            to = folder / "m.csv"
+            self.engine.ask("save_markers", column="leiden", test=test, path=str(to))
+            saved = pl.read_csv(to, schema_overrides={"group": pl.String})
+            of = spec("volcano", chosen="1", test=test)
+            self.engine.ask("save_comparison", spec=of, path=str(folder / "c.csv"))
+            compared = pl.read_csv(folder / "c.csv")
+            for group, top in tops[test].items():
+                self.assertEqual(saved.filter(pl.col("group") == group)["gene"][:5].to_list(), top)
+            self.assertEqual(compared["gene"][:5].to_list(), tops[test]["1"])
+            for view in ("markers", "volcano", "dotplot"):
+                drawn = self.engine.ask("plot", spec=spec(view, test=test))
+                pictures[view, test] = drawn["png"]
+            # The script finds the same genes, by the same test.
+            self.engine.ask("save_script", spec=spec("dotplot", test=test), path=str(folder / "s.py"))
+            text = (folder / "s.py").read_text()
+            (folder / "s.py").write_text(text + "\nprint(best(ranking, n_genes=1))\n")
+            run = subprocess.run([sys.executable, "s.py"], cwd=folder, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            first = {g: t[:1] for g, t in tops[test].items()}
+            self.assertIn(str(first["1"]), run.stdout.splitlines()[-1])
+        self.assertNotEqual(tops["wilcoxon"], tops["t-test"])
+        self.assertEqual(len(set(pictures.values())), 6)
+        # Without a word about it, all go by the first.
+        self.assertEqual(self.engine.ask("plot", spec=spec("markers"))["png"],
+                         pictures["markers", "wilcoxon"])
+
     def test_two_groups_are_compared_with_each_other(self):
         import anndata
         import numpy as np
@@ -133,11 +168,11 @@ class TestEngine(unittest.TestCase):
         folder = Path(self.folder.name) / "compared"
         folder.mkdir()
         one, other = "0", "2"
-        two = spec("volcano", chosen=one, against=other)
+        two = spec("volcano", chosen=one, against=other, test="t-test")
 
         def table(**what):
             to = folder / "c.csv"
-            self.engine.ask("save_comparison", spec=spec("volcano", **what), path=str(to))
+            self.engine.ask("save_comparison", spec=spec("volcano", test="t-test", **what), path=str(to))
             return pl.read_csv(to, schema_overrides={"group": pl.String, "against": pl.String})
 
         found = table(chosen=one, against=other)

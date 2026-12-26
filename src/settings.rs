@@ -24,6 +24,8 @@ pub struct Settings {
     /// The colours of groups, and those of numbers.
     pub palette: String,
     pub ramp: String,
+    /// What groups are compared by, among `data::TESTS`.
+    pub test: String,
 }
 
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             arrows: false,
             palette: "cellestial".into(),
             ramp: "cellestial".into(),
+            test: crate::data::TESTS[0].0.into(),
         }
     }
 }

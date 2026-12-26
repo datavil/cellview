@@ -92,6 +92,10 @@ DEFAULTS = {
     "resolution": 1.0,
 }
 
+# The test groups are compared by, unless the window says another. The list of markers, every
+# plot of them and what is saved go by the same.
+TEST = "wilcoxon"
+
 # Scrublet's components, which each sample has to have more cells than.
 DOUBLET_COMPONENTS = 30
 
@@ -942,19 +946,31 @@ class Dataset:
             if name in sizes
         ]
 
-    def markers(self, column: str, method: str = "wilcoxon", count: int = 25) -> list[dict]:
+    def tested(self, column: str) -> list[str] | None:
+        """The groups with cells enough to be tested, or None where all of them have."""
+        groups = self.groups(column)
+        if len(groups) < 2:
+            raise Problem(f"Markers compare groups, and {column} has only one.")
+        enough = [g["name"] for g in groups if g["cells"] >= 2]
+        return enough if len(enough) < len(groups) else None
+
+    def ranking(self, spec: dict):
+        """The ranking the plots of markers are drawn from. Kept, as a change to the look of
+        a plot leaves it as it is."""
+        tune, group = self.tuned(spec), spec["group"]
+        test = spec.get("test") or TEST
+        key = ("ranking", group, test, tune.get("values"))
+        if key not in self.ranked:
+            self.ranked[key] = rank(self.read_from(tune), group, test, self.tested(group))
+        return self.ranked[key]
+
+    def markers(self, column: str, method: str = TEST, count: int = 25) -> list[dict]:
         key = (column, method, count)
         if key not in self.ranked:
             import polars as pl
 
-            few = [g["name"] for g in self.groups(column) if g["cells"] < 2]
-            if len(self.groups(column)) < 2:
-                raise Problem(f"Markers compare groups, and {column} has only one.")
-            wanted = None
-            if few:
-                wanted = [g["name"] for g in self.groups(column) if g["cells"] >= 2]
             table = self.shown.rank_genes_groups(
-                column, method=method, layer=self.layer, n_genes=count, groups=wanted
+                column, method=method, layer=self.layer, n_genes=count, groups=self.tested(column)
             ).collect()
             out = []
             for group in table["group"].unique(maintain_order=True).to_list():
@@ -1360,7 +1376,7 @@ class Dataset:
             chosen, against = self.compared(spec)
             return cl.volcano(atlas, chosen, group_by=group, **against, **more)
         if view == "markers":
-            return cl.markers(atlas, group_by=group, **{"n_genes": 10, **more})
+            return cl.markers(self.ranking(spec), **{"n_genes": 10, **more})
 
         draw = {
             "dotplot": cl.dotplot,
@@ -1372,10 +1388,8 @@ class Dataset:
         if genes:
             plot = draw(atlas, genes, group, **more)
         else:
-            with warnings.catch_warnings():
-                # A gene that marks two groups is drawn once, which is as it should be.
-                warnings.simplefilter("ignore")
-                plot = draw(atlas, markers=True, group_by=group, **{"n_genes": 3, **more})
+            which = {"n_genes": 3, **{k: more.pop(k) for k in WHICH if k in more}}
+            plot = draw(atlas, best(self.ranking(spec), **which), group, **more)
         if view in ("heatmap", "tracks"):
             # The bars that tell the groups apart.
             plot += scale_color_manual(hues)
@@ -1492,14 +1506,14 @@ class Dataset:
             self.shown.sink_zarr(target, overwrite=True, progress=progress)
         return {"path": str(target)}
 
-    def save_markers(self, column: str, path: str) -> dict:
+    def save_markers(self, column: str, path: str, method: str = TEST) -> dict:
         import polars as pl
 
         names = pl.DataFrame({
             "gene_id": list(self.gene_names),
             "gene": list(self.gene_names.values()),
         })
-        table = self.shown.rank_genes_groups(column, method="wilcoxon", layer=self.layer).collect()
+        table = self.shown.rank_genes_groups(column, method=method, layer=self.layer).collect()
         table = table.join(names, on="gene_id", how="left", maintain_order="left")
         table.select("group", "gene", pl.exclude("group", "gene")).write_csv(path)
         return {"path": path}
@@ -1508,21 +1522,22 @@ class Dataset:
         """The group a volcano plot is about, and what it is compared with, if not the rest."""
         groups = {g["name"]: g["cells"] for g in self.groups(spec["group"])}
         chosen, against = spec.get("chosen") or next(iter(groups)), spec.get("against")
+        test = {"method": spec.get("test") or TEST}
         if against is None:
-            return chosen, {}
+            return chosen, {"rank_genes_kwargs": test}
         for name in (chosen, against):
             if groups.get(name, 0) < 2:
                 raise Problem(f"{name} has fewer than two cells, too few to compare.")
         if chosen == against:
             raise Problem("Choose two different groups to compare.")
-        return chosen, {"rank_genes_kwargs": {"groups": [chosen], "reference": against}}
+        return chosen, {"rank_genes_kwargs": {**test, "groups": [chosen], "reference": against}}
 
     def save_comparison(self, spec: dict, path: str) -> dict:
         """Every gene of a volcano plot, as it was compared for it."""
         import polars as pl
 
         chosen, against = self.compared(spec)
-        options = against.get("rank_genes_kwargs", {"groups": [chosen]})
+        options = {"groups": [chosen], **against["rank_genes_kwargs"]}
         names = pl.DataFrame({
             "gene_id": list(self.gene_names),
             "gene": list(self.gene_names.values()),
@@ -1548,6 +1563,11 @@ class Dataset:
         out += ["import cellestial as cl", "import cytoplex as cp", "import ggrust",
                "import polars as pl"]
         out += ["from cytoplex import cell_col, gene_col, qc", ""]
+        if any(p["view"] == "markers" or (p["view"] in tuning.TABLES and not p.get("genes"))
+               for p in plots):
+            for one in (rank, best):
+                out += ["", *inspect.getsource(one).splitlines(), ""]
+            out.append("")
         source = quoted(str(self.path))
         if self.format == "10x":
             store = quoted(self.path.stem + ".cpx")
@@ -1734,14 +1754,62 @@ class Dataset:
             told_against = "".join(f", {k}={v!r}" for k, v in against.items())
             return [f"plot = cl.volcano(atlas, {chosen!r}, group_by={group!r}{told_against}{more()})"]
         if view == "markers":
-            return [f"plot = cl.markers(atlas, group_by={group!r}{more(n_genes=10)})"]
+            return [self.script_ranking(spec), f"plot = cl.markers(ranking{more(n_genes=10)})"]
         draw = {"dotplot": "dotplot", "heatmap": "heatmap", "matrix": "matrixplot",
                 "stacked": "stacked_violin", "tracks": "tracksplot"}[view]
         scales = palette if view in ("heatmap", "tracks") else ""
         scales += "" if view == "tracks" else ramp("fill")
         if genes:
             return [f"plot = cl.{draw}(atlas, {genes!r}, {group!r}{more()}){scales}"]
-        return [f"plot = cl.{draw}(atlas, markers=True, group_by={group!r}{more(n_genes=3)}){scales}"]
+        which = {"n_genes": 3, **{k: told.pop(k) for k in WHICH if k in told}}
+        which = "".join(f", {k}={v!r}" for k, v in which.items())
+        return [self.script_ranking(spec), f"genes = best(ranking{which})",
+                f"plot = cl.{draw}(atlas, genes, {group!r}{more()}){scales}"]
+
+    def script_ranking(self, spec: dict) -> str:
+        groups = self.tested(spec["group"])
+        groups = f", {groups!r}" if groups else ""
+        return f"ranking = rank(atlas, {spec['group']!r}, {spec.get('test') or TEST!r}{groups})"
+
+
+# What of a plot of markers says which genes those are, not how they are drawn.
+WHICH = ("n_genes", "groups")
+
+
+# The saved script has these two as well, as they are written here.
+def rank(atlas, by: str, test: str, groups: list[str] | None = None):
+    """The genes of each group, the best markers first, as Cellestial reads a ranking."""
+    import anndata
+    import numpy as np
+    import polars as pl
+
+    table = atlas.rank_genes_groups(by, method=test, groups=groups).collect()
+    genes = atlas.genes.to_polars().with_columns(name=pl.col("gene_id").cast(pl.String))
+    if "symbol" in genes.columns:
+        # By its symbol, where that means this gene alone.
+        symbol = pl.col("symbol").cast(pl.String)
+        alone = symbol.is_unique() & (symbol != "") & ~symbol.is_in(genes["name"].implode())
+        genes = genes.with_columns(name=pl.when(alone).then(symbol).otherwise("name"))
+    table = table.with_columns(pl.col("group").cast(pl.String)).join(
+        genes.select("gene_id", "name"), on="gene_id", how="left", maintain_order="left")
+    found = {"params": {"groupby": by, "method": test}}
+    parts = table.partition_by("group", maintain_order=True)
+    for field, column, kind in (("names", "name", object), ("scores", "statistic", float)):
+        found[field] = np.rec.fromarrays(
+            [part[column].to_numpy().astype(kind) for part in parts],
+            dtype=[(part["group"][0], kind) for part in parts])
+    return anndata.AnnData(uns={"rank_genes_groups": found})
+
+
+def best(ranking, **which) -> dict[str, list[str]]:
+    """The best markers of each group. One that marks two is drawn once, with the first."""
+    import cellestial as cl
+
+    out, seen = {}, set()
+    for group, genes in cl.marker_genes_dict(ranking, **which).items():
+        out[group] = [gene for gene in genes if gene not in seen]
+        seen.update(genes)
+    return out
 
 
 def columns_for(panels: int) -> int:
@@ -2029,7 +2097,7 @@ def perform(request: dict, worker: Worker, report) -> dict:
     if op == "groups":
         return {"groups": data.groups(request["column"], request.get("palette"))}
     if op == "markers":
-        return {"markers": data.markers(request["column"])}
+        return {"markers": data.markers(request["column"], request.get("test") or TEST)}
     if op == "suggest":
         return data.suggest()
     if op == "passing":
@@ -2049,7 +2117,7 @@ def perform(request: dict, worker: Worker, report) -> dict:
     if op == "save_data":
         return data.save_data(request["path"], report)
     if op == "save_markers":
-        return data.save_markers(request["column"], request["path"])
+        return data.save_markers(request["column"], request["path"], request.get("test") or TEST)
     if op == "save_comparison":
         return data.save_comparison(request["spec"], request["path"])
     if op == "save_script":
