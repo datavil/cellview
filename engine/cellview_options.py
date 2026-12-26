@@ -658,6 +658,9 @@ def _arguments(view: str, tune: dict) -> dict:
         out["add_keys"] = [tune["split"]]
     if view == "embedding" and ("across" in tune or "up" in tune):
         out["xy"] = (tune.get("across", 1), tune.get("up", 2))
+    if tune.get("outline"):
+        # Cellestial fades outlined cells unless it is told, and the panel would still say 1.
+        out.setdefault("alpha", 1.0)
     if "outline_size" in tune:
         # The rim, and the gap between it and the cells.
         out["outline_width"] = (tune["outline_size"], 0.05)

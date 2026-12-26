@@ -412,6 +412,19 @@ print(top["gene_id"][:20].to_list())
         ]
         return {**spec("grid"), "panels": panels, "tune": {"ncol": 3, **tune}}
 
+    def test_the_opacity_shown_is_the_one_drawn(self):
+        for view in VIEWS:
+            genes = ["LYZ"] if view in SPREADS else ["LYZ", "NKG7"]
+            for tune in ({}, {"outline": True}):
+                plot = self.engine.ask("plot", spec=spec(view, genes=genes, tune=tune))
+                said = {o["key"]: o["default"] for s in plot["options"] for o in s["options"]}
+                if "alpha" not in said or not tune.keys() <= said.keys():
+                    continue
+                # Told outright, it is the same picture.
+                told = {**tune, "kwargs": f"alpha={said['alpha']}"}
+                again = self.engine.ask("plot", spec=spec(view, genes=genes, tune=told))
+                self.assertEqual(again["png"], plot["png"], (view, tune))
+
     def test_marks_are_told_with_their_colours(self):
         colors = {g["name"]: g["color"].lower()
                   for g in self.engine.ask("groups", column="leiden")["groups"]}
