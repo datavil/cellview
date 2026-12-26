@@ -60,7 +60,7 @@ impl Viewer {
         let picture = self.picture.as_ref()?;
         let place = self.place(window);
         let zoom = f32::from(place.size.width) / picture.width;
-        let seen = place.intersect(&Bounds::new(Point::default(), stage_size(window)));
+        let seen = place.intersect(&Bounds::new(Point::default(), self.stage_size(window)));
         if seen.size.width <= px(1.) || seen.size.height <= px(1.) {
             return None;
         }

@@ -1030,6 +1030,7 @@ class Dataset:
         else:
             theme = self.themes[self.key_of(sound)]
             said = {"options": self.options(spec, theme=theme, trouble=trouble)}
+        said["options"] = [tuning.size_options(width, height), *said["options"]]
         drawn = to_png_with_tooltips(plot, scale=scale)
         layers = drawn.tooltips.get("layers", [])
         if (tiled := self.in_tiles(sound)) is not None:
@@ -1094,7 +1095,8 @@ class Dataset:
     def size_of(self, spec: dict) -> tuple[int, int, float]:
         """What a plot is laid out in, and the pixels to a unit of it. A grid is laid out in
         more than the window has, so that its text is smaller and leaves the plots room."""
-        width, height, scale = int(spec["width"]), int(spec["height"]), float(spec["scale"])
+        width, height = tuning.sized(spec.get("tune"), int(spec["width"]), int(spec["height"]))
+        scale = float(spec["scale"])
         if spec["view"] != "grid":
             return width, height, scale
         size = (spec.get("tune") or {}).get("text_size") or self.text_size(spec)
@@ -1688,6 +1690,8 @@ class Dataset:
             plot = self.script_grid(spec)
         else:
             plot = [*self.script_plot(spec), *self.script_changes(spec)]
+        if tuning.SIDES.keys() & (spec.get("tune") or {}).keys():
+            plot.append(f"plot += ggrust.ggsize({int(spec['width'])}, {int(spec['height'])})")
         out += ["", *plot,
                 'cl.save(plot, "plot.png")', ""]
         return "\n".join(out)

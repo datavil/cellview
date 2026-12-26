@@ -7,6 +7,7 @@ mod data;
 mod engine;
 #[cfg(target_os = "linux")]
 mod frame;
+mod icons;
 mod settings;
 mod shapes;
 mod theme;
@@ -81,28 +82,30 @@ fn main() {
         println!("cellview {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    Application::new().run(move |cx: &mut App| {
-        #[cfg(target_os = "macos")]
-        set_dock_icon();
-        theme::add_fonts(cx);
-        ui::input::bind_keys(cx);
-        ui::workspace::bind_keys(cx);
-        // Closing the last window quits.
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+    Application::new()
+        .with_assets(icons::Icons)
+        .run(move |cx: &mut App| {
+            #[cfg(target_os = "macos")]
+            set_dock_icon();
+            theme::add_fonts(cx);
+            ui::input::bind_keys(cx);
+            ui::workspace::bind_keys(cx);
+            // Closing the last window quits.
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
 
-        // `cellview a.h5ad b.h5ad` opens each in a window of its own.
-        let mut paths = args.iter().map(PathBuf::from);
-        open_window(paths.next(), true, cx);
-        for path in paths {
-            open_window(Some(path), false, cx);
-        }
-        cx.activate(true);
-    });
+            // `cellview a.h5ad b.h5ad` opens each in a window of its own.
+            let mut paths = args.iter().map(PathBuf::from);
+            open_window(paths.next(), true, cx);
+            for path in paths {
+                open_window(Some(path), false, cx);
+            }
+            cx.activate(true);
+        });
 }
 
 /// Opens a window, for the data at `path` or for whatever is chosen in it. The first one comes
@@ -115,8 +118,15 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
     // Beside the windows there are, not over them.
     let step = px(28. * (cx.windows().len() % 8) as f32);
     let bounds = Bounds::new(bounds.origin + point(step, step), bounds.size);
+    // The first one goes where it was.
+    let last = first.then(|| ui::workspace::last_frame(cx)).flatten();
+    let (bounds, display) = match last {
+        Some((bounds, display)) => (bounds, Some(display)),
+        None => (WindowBounds::Windowed(bounds), None),
+    };
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(bounds),
+        display_id: display,
         window_min_size: Some(size(px(980.), px(480.))),
         titlebar: Some(TitlebarOptions {
             title: Some("cellview".into()),
@@ -142,8 +152,14 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
             }
             #[cfg(debug_assertions)]
             if let Ok(what) = std::env::var("CELLVIEW_SHOW") {
-                this.active()
-                    .update(cx, |tab, cx| tab.show_off(what, window, cx));
+                // Once the tabs have heard of the file.
+                cx.defer_in(window, |this, window, cx| {
+                    if ["analysis-tab", "code", "doublets", "batch", "more"].contains(&&*what) {
+                        this.analyse_in_front(window, cx);
+                    }
+                    this.active()
+                        .update(cx, |tab, cx| tab.show_off(what, window, cx));
+                });
             }
         });
         view

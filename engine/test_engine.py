@@ -102,6 +102,25 @@ class TestEngine(unittest.TestCase):
         cls.engine.close()
         cls.folder.cleanup()
 
+    def test_a_plot_has_the_size_it_was_given(self):
+        ask = lambda view, **more: self.engine.ask("plot", spec=spec(view, **more))  # noqa: E731
+        plain = ask("sizes")
+        self.assertEqual((plain["width"], plain["height"]), (700, 500))
+        self.assertEqual(plain["options"][0]["title"], "Size")
+        one = ask("sizes", tune={"plot_width": 420})
+        self.assertEqual((one["width"], one["height"]), (420, 500))
+        # What is out of bounds or no number does no harm.
+        odd = ask("sizes", tune={"plot_width": 9, "plot_height": "tall"})
+        self.assertEqual((odd["width"], odd["height"]), (160, 500))
+        # In a grid the plots share the room, and only the whole has a size.
+        panel = {"view": "sizes", "by": "leiden", "group": "leiden", "tune": {"plot_width": 300}}
+        grid = ask("grid", panels=[panel, panel], tune={"plot_width": 900, "text_size": 1})
+        self.assertEqual(grid["width"], 900)
+        self.assertEqual([p[0]["title"] for p in grid["panels"]], ["Place in the grid"] * 2)
+        path = Path(self.folder.name) / "sized.py"
+        self.engine.ask("save_script", path=str(path), spec=spec("sizes", width=420, tune={"plot_width": 420}))
+        self.assertIn("plot += ggrust.ggsize(420, 500)", path.read_text("utf-8"))
+
     def test_an_analysis_is_kept_however_old(self):
         with tempfile.TemporaryDirectory() as folder:
             for name in ("opened", "analysed"):

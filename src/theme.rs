@@ -150,6 +150,12 @@ palette! {
     /// Input wells and inactive chips.
     sunken: hsla(0.1333, 0.1852, 0.9471, 1.00), hsla(0.1111, 0.0600, 0.0700, 1.00);
 
+    /// The bar with the tabs, further back than what is open under it.
+    bar: hsla(0.1200, 0.1500, 0.9100, 1.00), hsla(0.1111, 0.0600, 0.0450, 1.00);
+
+    /// A tab that is not open: never lighter than the one that is.
+    tab_behind: hsla(0.1111, 0.1579, 0.8882, 1.00), hsla(0.1111, 0.0600, 0.0800, 1.00);
+
     /// Hairlines.
     border: hsla(0.1111, 0.1579, 0.8882, 1.00), hsla(0.1111, 0.0500, 0.2050, 1.00);
 

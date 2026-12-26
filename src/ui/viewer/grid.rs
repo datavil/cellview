@@ -8,6 +8,9 @@ const MOST: usize = 16;
 /// The cells of the grid a plot takes are kept with what was changed of it.
 const PLACE: [&str; 2] = ["grid_cols", "grid_rows"];
 
+/// Among what was changed of a plot, the size it was given. In a grid it has none.
+const SIZE: [&str; 2] = ["plot_width", "plot_height"];
+
 /// The name of a plot, with what it is a plot of.
 pub(super) fn look_name(look: &Look) -> String {
     let what = match (look.view, &look.embedding) {
@@ -33,6 +36,15 @@ pub(super) fn look_name(look: &Look) -> String {
 fn letter(i: usize) -> String {
     char::from(b'A' + i as u8).to_string()
 }
+
+/// The plots by which the settings of the analysis are judged.
+pub const JUDGED_BY: [View; 5] = [
+    View::Embedding,
+    View::Quality,
+    View::Scatter,
+    View::Highest,
+    View::Elbow,
+];
 
 impl Viewer {
     /// The plot of the grid that the panel at the right is about.
@@ -70,7 +82,7 @@ impl Viewer {
 
     /// Puts the plot shown into the grid, or back to where it was taken from.
     pub fn put_in_grid(&mut self, cx: &mut Context<Self>) {
-        if self.view == View::Grid || !self.can_show(self.view) {
+        if self.analysing || self.view == View::Grid || !self.can_show(self.view) {
             return;
         }
         self.finish_editing(cx);
@@ -80,6 +92,7 @@ impl Viewer {
             return cx.notify();
         }
         let mut look = self.look(cx);
+        look.tune.retain(|key, _| !SIZE.contains(&key.as_str()));
         match self.taken.take().filter(|i| *i < self.grid.len()) {
             Some(i) => {
                 for key in PLACE {
@@ -191,59 +204,22 @@ impl Viewer {
 
     // -- over the view ---------------------------------------------------------------
 
-    /// The tabs over the view: the kinds of plots, and under them the plots of the kind.
-    /// Those drawn of these data before are bold, and the rest are pale.
+    /// The plots the settings of the analysis are judged by, over the view.
     pub(super) fn shelves(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
-        let kinds = KINDS.iter().map(|(title, _)| title.to_string());
-        let grid = match self.grid.len() {
-            0 => "Grid".to_string(),
-            n => format!("Grid · {n}"),
-        };
-        let tabs = kinds.chain([grid]).enumerate().map(|(i, title)| {
-            let on = i == self.shelf;
-            div()
-                .id(("shelf", i))
-                .debug_selector(move || format!("shelf-{i}"))
-                .flex_none()
-                .h_full()
-                .px(px(9.))
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .text_size(px(11.5))
-                .cursor_pointer()
-                .border_b_2()
-                .when(on, |d| {
-                    d.border_color(theme::ink())
-                        .text_color(theme::ink())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                })
-                .when(!on, |d| {
-                    d.border_color(gpui::transparent_black())
-                        .text_color(theme::muted())
-                        .hover(|s| s.text_color(theme::ink()))
-                })
-                .child(title)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.finish_editing(cx);
-                    this.open_shelf(i, cx);
-                }))
-        });
-        let tabs: Vec<_> = tabs.collect();
-        let plots = if self.shelf == KINDS.len() {
-            vec![self.add_menu(info, cx)]
-        } else {
-            self.shelf_plots(info, cx)
-        };
         div()
+            .id("plots")
+            .debug_selector(|| "plots".into())
             .flex_none()
             .w_full()
             .h(px(SHELVES))
             .flex()
-            .flex_col()
+            .items_center()
+            .gap(px(2.))
+            .px(px(9.))
             .bg(theme::surface())
             .border_b_1()
             .border_color(theme::border())
+            .overflow_x_scroll()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -252,51 +228,7 @@ impl Viewer {
                     cx.notify();
                 }),
             )
-            .child(
-                div()
-                    .id("shelves")
-                    .flex()
-                    .flex_none()
-                    .h(px(30.))
-                    .px(px(8.))
-                    .overflow_x_scroll()
-                    .children(tabs),
-            )
-            .child(
-                div()
-                    .id("plots")
-                    .debug_selector(|| "plots".into())
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .gap(px(2.))
-                    .px(px(9.))
-                    .border_t_1()
-                    .border_color(theme::border())
-                    .overflow_x_scroll()
-                    .children(plots),
-            )
-    }
-
-    /// Opens a kind of plots with one of them shown: the last one of the kind, or else the
-    /// first that can be drawn as things are.
-    fn open_shelf(&mut self, i: usize, cx: &mut Context<Self>) {
-        self.open = None;
-        if i != self.view.shelf() {
-            let views: Vec<View> = match KINDS.get(i) {
-                None => vec![View::Grid],
-                Some((_, views)) if i == 0 => {
-                    [View::Embedding].iter().chain(*views).copied().collect()
-                }
-                Some((_, views)) => views.to_vec(),
-            };
-            let last = self.last.get(&i).copied().filter(|v| self.can_show(*v));
-            let first = || views.iter().copied().find(|v| self.can_add(*v));
-            // Where none can be, trying says why.
-            self.show(last.or_else(first).unwrap_or(views[0]), cx);
-        }
-        self.shelf = i;
-        cx.notify();
+            .children(self.shelf_plots(info, cx))
     }
 
     /// The embeddings there are, and the two an analysis makes, with whether each is there.
@@ -325,130 +257,198 @@ impl Viewer {
                 .debug_selector(move || id)
                 .tooltip(tip(out.unwrap_or(view.tip())))
         };
-        let mut out: Vec<gpui::AnyElement> = Vec::new();
-        if self.shelf == 0 {
-            for (name, there) in Self::maps(info) {
-                let why = (!there).then_some("Run the analysis first");
-                let title = clip(&embedding_label(&name), 22);
-                out.push(
-                    row(
-                        format!("view-{name}"),
+        let mut maps: Vec<gpui::AnyElement> = Vec::new();
+        for (name, there) in Self::maps(info) {
+            let why = (!there).then_some("Run the analysis first");
+            let title = clip(&embedding_label(&name), 22);
+            maps.push(
+                row(
+                    format!("view-{name}"),
+                    title,
+                    View::Embedding,
+                    Some(&name),
+                    why,
+                )
+                .when(there, |d| {
+                    d.on_click(
+                        cx.listener(move |this, _, _, cx| this.show_embedding(name.clone(), cx)),
+                    )
+                })
+                .into_any_element(),
+            );
+        }
+        let views = JUDGED_BY.into_iter().filter(|v| *v != View::Embedding);
+        let plots: Vec<_> = views
+            .map(|view| {
+                let (id, name) = (format!("view-{}", view.key()), view.label().to_string());
+                row(id, name, view, None, self.why_not(view))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        // In the order the steps are taken.
+        plots.into_iter().chain(maps).collect()
+    }
+
+    /// Whether the tab has no plot yet.
+    pub fn is_empty(&self) -> bool {
+        self.view == View::Grid && self.grid.is_empty()
+    }
+
+    /// Whether the tab has a grid with plots in it.
+    pub fn has_several(&self) -> bool {
+        self.view == View::Grid && !self.grid.is_empty()
+    }
+
+    /// Takes a plot from the list: in place of the one shown, or `beside` what is there.
+    fn pick(&mut self, view: View, map: Option<String>, beside: bool, cx: &mut Context<Self>) {
+        self.open = None;
+        // One that cannot be drawn says why when it is tried.
+        if !beside || self.is_empty() || !self.can_show(view) {
+            return match map {
+                Some(name) => self.show_embedding(name, cx),
+                None => self.show(view, cx),
+            };
+        }
+        let mut look = self.look_at(view, cx);
+        look.embedding = map.or(look.embedding);
+        look.tune.retain(|key, _| !SIZE.contains(&key.as_str()));
+        if self.view != View::Grid {
+            let before = self.grid.len();
+            self.put_in_grid(cx);
+            // The one shown cannot be drawn, and it was said why.
+            if self.grid.len() == before {
+                return;
+            }
+            self.show(View::Grid, cx);
+        }
+        self.add(look, cx);
+    }
+
+    /// Every plot there is, by what it is for, in the middle of the view.
+    pub(super) fn gallery(&self, info: &Info, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let beside = self.open == Some(Dropdown::AddPlot);
+        let title = match self.open {
+            Some(Dropdown::ChangePlot) => "Change the plot",
+            _ => "Add a plot",
+        };
+        let entry = |key: &str, icon, name: String, view: View, map: Option<String>, out| {
+            let id = format!("view-{key}");
+            let color = if out { theme::faint() } else { theme::text() };
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(8.))
+                .py(px(5.5))
+                .rounded(px(7.))
+                .text_size(px(13.))
+                .text_color(color)
+                .whitespace_nowrap()
+                .child(crate::icons::icon(icon, 18., color))
+                .child(name)
+                .when(out, |d| d.opacity(0.6))
+                .when(!out, |d| {
+                    d.cursor_pointer().hover(|s| s.bg(theme::sunken()))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !out || map.is_none() {
+                        this.pick(view, map.clone(), beside, cx)
+                    }
+                }))
+        };
+        let kinds: Vec<_> = KINDS
+            .iter()
+            .enumerate()
+            .map(|(kind, (title, views))| {
+                let maps = if kind == 0 {
+                    Self::maps(info)
+                } else {
+                    Vec::new()
+                };
+                let maps = maps.into_iter().map(|(name, there)| {
+                    let icon = if name.contains("pca") {
+                        "pca"
+                    } else {
+                        "embedding"
+                    };
+                    let title = clip(&embedding_label(&name), 18);
+                    entry(
+                        &name.clone(),
+                        icon,
                         title,
                         View::Embedding,
-                        Some(&name),
-                        why,
+                        Some(name),
+                        !there,
                     )
-                    .when(there, |d| {
-                        d.on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.show_embedding(name.clone(), cx)
-                            }),
-                        )
-                    })
-                    .into_any_element(),
-                );
-            }
-        }
-        out.extend(KINDS[self.shelf].1.iter().map(|&view| {
-            let (id, name) = (format!("view-{}", view.key()), view.label().to_string());
-            row(id, name, view, None, self.why_not(view))
-                .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
-                .into_any_element()
-        }));
-        out
-    }
-
-    /// The button that adds a plot to the grid, with every plot there is under it.
-    fn add_menu(&self, info: &Info, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let open = self.open == Some(Dropdown::AddPlot);
-        let list = open.then(|| {
-            let mut items: Vec<gpui::AnyElement> = Vec::new();
-            for (kind, (title, views)) in KINDS.iter().enumerate() {
-                items.push(heading(&title.to_uppercase()).into_any_element());
-                if kind == 0 {
-                    for (name, _) in Self::maps(info).into_iter().filter(|m| m.1) {
-                        let id = SharedString::from(format!("add-{name}"));
-                        items.push(
-                            item(id, clip(&embedding_label(&name), 24), false)
-                                .flex_none()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open = None;
-                                    let mut look = this.look_at(View::Embedding, cx);
-                                    look.embedding = Some(name.clone());
-                                    this.add(look, cx)
-                                }))
-                                .into_any_element(),
-                        );
-                    }
-                }
-                for &view in views.iter().filter(|v| self.can_add(**v)) {
-                    let id = SharedString::from(format!("add-{}", view.key()));
-                    items.push(
-                        item(id, view.label(), false)
-                            .flex_none()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open = None;
-                                let look = this.look_at(view, cx);
-                                this.add(look, cx)
-                            }))
-                            .into_any_element(),
-                    );
-                }
-            }
-            let card = menu(230.).relative().top_0().left_0().child(
+                    .tooltip(tip(if there {
+                        View::Embedding.tip()
+                    } else {
+                        "Run the analysis first"
+                    }))
+                });
+                let plots = views.iter().map(|&view| {
+                    let why = self.why_not(view);
+                    let name = view.label().to_string();
+                    entry(view.key(), view.key(), name, view, None, why.is_some())
+                        .tooltip(tip(why.unwrap_or(view.tip())))
+                });
                 div()
-                    .id("menu-items")
+                    .w(px(188.))
                     .flex()
                     .flex_col()
-                    .gap(px(1.))
-                    .max_h(px(440.))
-                    .overflow_y_scroll()
-                    .children(items),
-            );
-            self.closing(card, cx)
-        });
-        let hint = match self.grid.len() {
-            0 => "or press “Add to grid” under any plot",
-            _ => "choose one in the panel at the right to change it",
-        };
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .pb(px(5.))
+                            .text_size(px(11.5))
+                            .text_color(theme::muted())
+                            .child(*title),
+                    )
+                    .children(maps.chain(plots))
+            })
+            .collect();
+        let card = div()
+            .id("gallery")
+            .debug_selector(|| "gallery".into())
+            .max_w(px(606.))
+            .max_h_full()
+            .overflow_y_scroll()
+            .p(px(20.))
+            .rounded(px(14.))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::border())
+            .when(self.open.is_some(), |d| d.shadow_lg())
+            .occlude()
+            .on_mouse_down(MouseButton::Left, swallow)
+            .child(
+                div()
+                    .px(px(8.))
+                    .pb(px(16.))
+                    .text_size(px(17.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme::ink())
+                    .child(title),
+            )
+            .child(div().flex().flex_wrap().gap_y(px(18.)).children(kinds))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if matches!(this.open, Some(Dropdown::AddPlot | Dropdown::ChangePlot)) {
+                    this.shut = this.open.take();
+                    cx.notify();
+                }
+            }));
         div()
+            .absolute()
+            .inset_0()
+            .p(px(16.))
             .flex()
             .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .relative()
-                    .child(
-                        secondary("add-plot", "+ Add a plot ▾")
-                            .py(px(2.))
-                            .on_mouse_down(MouseButton::Left, swallow)
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.toggle(Dropdown::AddPlot, cx)),
-                            ),
-                    )
-                    .children(list.map(|list| hang(list, false))),
-            )
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(theme::faint())
-                    .whitespace_nowrap()
-                    .child(hint),
-            )
+            .justify_center()
+            .child(card)
             .into_any_element()
-    }
-
-    /// Whether a plot can be drawn of the genes and values chosen now.
-    fn can_add(&self, view: View) -> bool {
-        self.can_show(view)
-            && match view {
-                View::Genes => !self.genes.is_empty(),
-                View::Blend => self.genes.len() > 1,
-                view if view.is_spread() => {
-                    !self.genes.is_empty() || self.by_kind() == Some(Kind::Numbers)
-                }
-                _ => true,
-            }
     }
 
     // -- at the right ----------------------------------------------------------------

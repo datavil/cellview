@@ -4,12 +4,13 @@
 
 First version: opening h5ad, 10x, zarr and cpx, quality control, clustering, marker genes,
 the code of the analysis as it runs,
-twenty kinds of plots in tabs by what they are for, grids of several, a panel that adjusts a
+twenty kinds of plots to add to a tab by what they are for, at the size you give them, grids of several, a panel that adjusts a
 plot's layers and the settings of each, its scales, labels and theme, arguments and layers typed as Python, genes suggested most
-variable first, tabs that are views of one dataset, zooming that stays sharp, ggrust's palettes, and saving plots, data, markers and a Python script, samples to download from the start page, and
+variable first, a tab for the analysis and others for plots, all of one dataset, zooming that stays sharp, ggrust's palettes, and saving plots, data, markers and a Python script, samples to download from the start page, and
 comparing any two groups in the volcano plot, saved as a table, and finding doublets with Scrublet,
 within each sample if there are several, to mark or remove them, correcting for batches with Harmony, and
 marker genes by Wilcoxon's test or the t-test, the same in the list, the plots and what is saved, and
 variable genes found in three ways and neighbours by two distances, and what is
 said of a point, bar, box or tile under the pointer beside its colour, and a search for genes
-and columns that opens over the plot with ⌘F.
+and columns that opens over the plot with ⌘F, and
+every file opening again with the tabs, plots and settings it was left with.

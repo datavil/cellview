@@ -28,19 +28,19 @@ use crate::ui::dataset::{self, origin_name, Busy, Dataset, Failure, Known, Lost,
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
     card, chip, clip, code_block, divide, group, hang, heading, item, keys, label, menu, pill,
-    plot_row, primary, secondary, spaced, swallow, swatch, tab, tile, tip, toggle, Standing,
+    plot_row, primary, secondary, spaced, swallow, swatch, tab, tip, toggle, Standing,
 };
 
 mod closer;
-mod grid;
+pub mod grid;
 
 pub const TOOLBAR: f32 = 36.;
 /// A column of the panel, where there is room for more than one.
 const COLUMN: f32 = 320.;
 /// The room left round a plot for the rows of pills above and below it.
 const ABOVE: f32 = 24.;
-/// The tabs over the view, with the plots to choose from.
-const SHELVES: f32 = 64.;
+/// The row over the analysis, with the plots it is judged by.
+const SHELVES: f32 = 34.;
 /// How wide the panel is that adjusts the plot.
 const SIDEBAR: f32 = 300.;
 const BELOW: f32 = 66.;
@@ -87,6 +87,7 @@ enum Dropdown {
     Against,
     Palette,
     AddPlot,
+    ChangePlot,
     /// The samples doublets are looked for within, and those corrected for.
     DoubletBatch,
     Batch,
@@ -144,8 +145,6 @@ pub struct Viewer {
     passing: Option<usize>,
     ranked: bool,
     code: Option<String>,
-    /// Whether the code of the analysis is shown under its settings.
-    show_code: bool,
     /// Whether these data were not looked at yet.
     fresh: bool,
 
@@ -172,10 +171,10 @@ pub struct Viewer {
     options: Option<(View, Arc<Vec<Section>>)>,
     /// The same of each plot of the grid.
     panel_options: Arc<Vec<Vec<Section>>>,
-    /// The kind of plots that is open over the view: its place in `KINDS`, or the grid's.
-    shelf: usize,
-    /// The plot last shown of each kind, to come back to.
-    last: HashMap<usize, View>,
+    /// Whether this is the window's tab for the analysis, and not one for plots.
+    pub analysing: bool,
+    /// Whether data were opened that the window has not taken note of.
+    pub opened: bool,
     /// The plots of the grid, which of them is being changed, and which was taken out of it
     /// to be shown alone.
     grid: Vec<Look>,
@@ -203,6 +202,10 @@ pub struct Viewer {
     pan: Point<Pixels>,
     drag: Option<Drag>,
     resizing: bool,
+    /// The size a plot is being dragged to.
+    sizing: Option<gpui::Size<f32>>,
+    /// Whether the pointer is at the corner that is dragged for it.
+    at_corner: bool,
     /// What is under the pointer, by name and value, and where the pointer is.
     hover: Option<(Tip, Point<Pixels>)>,
 
@@ -284,7 +287,6 @@ impl Viewer {
             passing: None,
             ranked: false,
             code: None,
-            show_code: false,
             fresh: true,
             error: None,
             saved: None,
@@ -300,8 +302,8 @@ impl Viewer {
             tunes: HashMap::new(),
             options: None,
             panel_options: Arc::default(),
-            shelf: 0,
-            last: HashMap::new(),
+            analysing: false,
+            opened: false,
             grid: Vec::new(),
             panel: None,
             taken: None,
@@ -321,6 +323,8 @@ impl Viewer {
             pan: Point::default(),
             drag: None,
             resizing: false,
+            sizing: None,
+            at_corner: false,
             hover: None,
             open: None,
             shut: None,
@@ -363,7 +367,10 @@ impl Viewer {
         let analysed = |info: &Option<Arc<Info>>| info.as_ref().is_some_and(|i| i.analysed);
         if analysed(&known.info) && !analysed(&self.info) {
             self.parts.extend([Part::Groups, Part::Genes]);
-            self.parts.remove(&Part::Cutoffs);
+            // Only the cells' quality could be shown until now.
+            if self.view == View::Quality {
+                self.view = View::Embedding;
+            }
         }
         if known.busy.is_some() && self.busy.is_none() {
             (self.open, self.hover) = (None, None);
@@ -409,9 +416,38 @@ impl Viewer {
     /// What the tab shows, or what is being opened.
     pub fn title(&self, cx: &App) -> SharedString {
         match (&self.info, &self.origin) {
+            (Some(_), _) if self.analysing => "Analysis".into(),
+            (Some(_), _) if self.is_empty() => "New tab".into(),
+            (Some(_), _) if self.view == View::Grid => {
+                format!("Grid of {}", self.grid.len()).into()
+            }
             (Some(_), _) => grid::look_name(&self.look(cx)).into(),
             (None, Some(origin)) => origin_name(origin).into(),
             _ => "No data".into(),
+        }
+    }
+
+    /// The picture of what the tab shows.
+    pub fn icon(&self) -> &'static str {
+        match &self.embedding {
+            _ if self.is_empty() => "new",
+            Some(name) if self.view == View::Embedding && name.contains("pca") => "pca",
+            _ => self.view.key(),
+        }
+    }
+
+    /// Makes the tab an empty one, where a plot is to be chosen.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.view = View::Grid;
+        self.grid.clear();
+        cx.notify();
+    }
+
+    /// Asks which plot to have beside what is there.
+    pub fn add_a_plot(&mut self, cx: &mut Context<Self>) {
+        if !self.analysing && !self.is_empty() {
+            self.open = Some(Dropdown::AddPlot);
+            cx.notify();
         }
     }
 
@@ -442,6 +478,7 @@ impl Viewer {
             "tunes": self.tunes.iter().map(|(v, t)| (v.key().to_string(), json!(t)))
                 .collect::<Map<_, _>>(),
             "grid": self.grid,
+            "lit": self.lit,
         })
     }
 
@@ -474,10 +511,10 @@ impl Viewer {
             .flatten()
             .filter_map(|look| serde_json::from_value(look.clone()).ok())
             .collect();
-        self.shelf = self.view.shelf();
         if self.info.is_some() {
             self.settle(cx);
         }
+        self.lit = text("lit");
         cx.notify();
     }
 
@@ -599,15 +636,11 @@ impl Viewer {
                 .or_else(|| View::all().find(|v| self.can_show(*v)))
                 .unwrap_or(View::Embedding);
         }
-        self.shelf = self.view.shelf();
         self.markers = None;
         self.markers_error = None;
         if std::mem::take(&mut self.fresh) {
-            self.parts = if info.analysed || !info.has_counts {
-                HashSet::from([Part::Groups, Part::Genes])
-            } else {
-                HashSet::from([Part::Cutoffs, Part::Steps])
-            };
+            self.parts = HashSet::from([Part::Groups, Part::Genes, Part::Cutoffs, Part::Steps]);
+            self.opened = true;
         }
         let hint = "Search genes or columns";
         self.input
@@ -854,8 +887,6 @@ impl Viewer {
             // Looking at the grid again leaves it as it was.
             self.taken = None;
         }
-        self.shelf = view.shelf();
-        self.last.insert(self.shelf, view);
         if self.view != view {
             self.view = view;
             self.editing = None;
@@ -910,7 +941,7 @@ impl Viewer {
             }
             self.genes.push(gene.to_string());
         }
-        if !self.view.takes_genes() && self.view != View::Embedding {
+        if !self.view.takes_genes() && ![View::Embedding, View::Grid].contains(&self.view) {
             let to = [View::Embedding, View::Violin]
                 .into_iter()
                 .find(|v| self.can_show(*v));
@@ -1001,7 +1032,7 @@ impl Viewer {
         match hit {
             Hit::Gene(gene) => self.choose_gene(&gene, cx),
             Hit::Column(column) => {
-                if self.view != View::Embedding && !self.view.is_spread() {
+                if ![View::Embedding, View::Grid].contains(&self.view) && !self.view.is_spread() {
                     self.show(View::Embedding, cx);
                 }
                 self.color_by(column, cx);
@@ -1173,9 +1204,42 @@ impl Viewer {
         }
     }
 
+    /// Only over the analysis is there a row of plots. A tab has its own in the middle.
+    fn shelves_height(&self) -> f32 {
+        if self.analysing {
+            SHELVES
+        } else {
+            0.
+        }
+    }
+
+    /// An empty tab has nothing to adjust.
+    fn has_sidebar(&self) -> bool {
+        theme::sidebar() && self.info.is_some() && !self.is_empty()
+    }
+
+    /// The view beside the panel, or over it, without the tabs over it and the panel at its
+    /// right.
+    fn stage_size(&self, window: &Window) -> gpui::Size<Pixels> {
+        let whole = window.viewport_size();
+        let top = crate::ui::workspace::TAB_BAR + TOOLBAR + self.shelves_height();
+        let list = if self.has_sidebar() { SIDEBAR } else { 0. };
+        if theme::vertical() {
+            size(
+                whole.width - px(list),
+                whole.height - px(top + MASTHEAD + 1.) - px(theme::band_height()),
+            )
+        } else {
+            size(
+                whole.width - px(theme::side_width() + 1. + list),
+                whole.height - px(top),
+            )
+        }
+    }
+
     /// The room for the plot, from the stage's top left corner.
     fn room(&self, window: &Window) -> Bounds<Pixels> {
-        let stage = stage_size(window);
+        let stage = self.stage_size(window);
         Bounds::new(
             point(px(ASIDE), px(ABOVE)),
             size(
@@ -1185,7 +1249,25 @@ impl Viewer {
         )
     }
 
-    /// Where the plot goes: as large as fits the room, magnified and moved.
+    /// The size that was set for the plot shown: across, and down.
+    fn own_size(&self) -> (Option<f32>, Option<f32>) {
+        let tune = self.tunes.get(&self.view);
+        let side = |key| tune.and_then(|t| t.get(key)?.as_f64()).map(|v| v as f32);
+        (side("plot_width"), side("plot_height"))
+    }
+
+    /// The size to draw the plot at: what was set, or else all the room there is.
+    fn asked_size(&self, window: &Window) -> gpui::Size<f32> {
+        let room = self.room(window).size;
+        let (width, height) = self.own_size();
+        size(
+            width.unwrap_or(f32::from(room.width).round()),
+            height.unwrap_or(f32::from(room.height).round()),
+        )
+    }
+
+    /// Where the plot goes: as large as fits the room, magnified and moved. One that was
+    /// given a size is not made larger than that.
     fn place(&self, window: &Window) -> Bounds<Pixels> {
         let room = self.room(window);
         let Some(picture) = &self.picture else {
@@ -1193,6 +1275,12 @@ impl Viewer {
         };
         let fit = (f32::from(room.size.width) / picture.width)
             .min(f32::from(room.size.height) / picture.height);
+        // A grid is laid out in more than it is shown at, so its own size is not the measure.
+        let fit = match self.own_size() {
+            (Some(width), _) => fit.min(width / picture.width),
+            (_, Some(height)) => fit.min(height / picture.height),
+            _ => fit,
+        };
         let size = size(
             px(picture.width * fit * self.zoom),
             px(picture.height * fit * self.zoom),
@@ -1213,11 +1301,7 @@ impl Viewer {
         if !self.can_show(self.view) {
             return;
         }
-        let room = self.room(window).size;
-        let (width, height) = (
-            f32::from(room.width).round(),
-            f32::from(room.height).round(),
-        );
+        let gpui::Size { width, height } = self.asked_size(window);
         let scale = (window.scale_factor() * sharpness(self.zoom)).min(LARGEST / width.max(height));
         let spec = self.spec(width, height, (scale * 100.).round() / 100., cx);
         let key = format!("{}{spec}", self.revision);
@@ -1327,7 +1411,7 @@ impl Viewer {
     }
 
     fn tip_at(&self, at: Point<Pixels>) -> Option<Tip> {
-        let picture = self.picture.as_ref()?;
+        let picture = self.picture.as_ref().filter(|_| !self.is_empty())?;
         let shown = self.painted.get();
         if !shown.contains(&at) {
             return None;
@@ -1373,6 +1457,25 @@ impl Viewer {
             }
             return cx.notify();
         }
+        if self.sizing.is_some() {
+            let (room, asked, shown) = (
+                self.room(window).size,
+                self.asked_size(window),
+                self.painted.get(),
+            );
+            // It stays in the middle, so both of its sides move.
+            let scale = f32::from(shown.size.width) / asked.width;
+            let side = |half: Pixels, room: Pixels, least: f32| {
+                let most = f32::from(room) / scale;
+                (2. * f32::from(half) / scale).min(most).max(least).round()
+            };
+            let to = e.position - shown.center();
+            self.sizing = Some(size(
+                side(to.x, room.width, 160.),
+                side(to.y, room.height, 120.),
+            ));
+            return cx.notify();
+        }
         if let Some(drag) = &mut self.drag {
             let by = e.position - drag.from;
             drag.moved |= f32::from(by.x).abs() + f32::from(by.y).abs() > 4.;
@@ -1386,7 +1489,11 @@ impl Viewer {
     }
 
     fn on_stage_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.as_ref().is_some_and(|d| d.moved) || self.resizing || self.busy.is_some() {
+        if self.drag.as_ref().is_some_and(|d| d.moved)
+            || self.resizing
+            || self.sizing.is_some()
+            || self.busy.is_some()
+        {
             return;
         }
         let hover = self.tip_at(e.position).map(|tip| (tip, e.position));
@@ -1396,7 +1503,15 @@ impl Viewer {
         }
     }
 
-    fn on_mouse_up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(to) = self.sizing.take() {
+            if to != self.asked_size(window) {
+                let tune = self.tunes.entry(self.view).or_default();
+                tune.insert("plot_width".into(), json!(to.width as i64));
+                tune.insert("plot_height".into(), json!(to.height as i64));
+            }
+            cx.notify();
+        }
         if std::mem::take(&mut self.resizing) {
             settings::change(cx, |_| {});
             cx.notify();
@@ -1556,16 +1671,16 @@ impl Viewer {
                     "palette" => Some(Dropdown::Palette),
                     "against" => Some(Dropdown::Against),
                     "add" => Some(Dropdown::AddPlot),
+                    "empty" => {
+                        this.clear(cx);
+                        None
+                    }
                     "adjust" => {
                         theme::set_sidebar(true);
                         None
                     }
                     _ => None,
                 };
-                if what == "code" {
-                    this.show_code = true;
-                    this.parts = HashSet::from([Part::Steps]);
-                }
                 if what == "doublets" {
                     if this.params.doublets.is_none() {
                         this.turn(Knob::Doublets, true, cx);
@@ -1585,6 +1700,9 @@ impl Viewer {
                     this.find_markers(cx);
                     this.parts = HashSet::from([Part::Groups]);
                     this.open = Some(Dropdown::Test);
+                }
+                if what == "full" {
+                    window.toggle_fullscreen();
                 }
                 if what == "run" {
                     this.analyse(cx);
@@ -1674,25 +1792,6 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
         options: serde_json::from_value(value["options"].take())?,
         panels,
     })
-}
-
-/// The view beside the panel, or over it, without the tabs over it and the panel at its
-/// right.
-fn stage_size(window: &Window) -> gpui::Size<Pixels> {
-    let whole = window.viewport_size();
-    let top = crate::ui::workspace::TAB_BAR + TOOLBAR + SHELVES;
-    let list = if theme::sidebar() { SIDEBAR } else { 0. };
-    if theme::vertical() {
-        size(
-            whole.width - px(list),
-            whole.height - px(top + MASTHEAD + 1.) - px(theme::band_height()),
-        )
-    } else {
-        size(
-            whole.width - px(theme::side_width() + 1. + list),
-            whole.height - px(top),
-        )
-    }
 }
 
 /// The strip with the app's name, where the panel is under the view.
@@ -2288,7 +2387,7 @@ impl Viewer {
             );
         div()
             .absolute()
-            .top(px(TOOLBAR + SHELVES))
+            .top(px(TOOLBAR + self.shelves_height()))
             .left_0()
             .right_0()
             .flex()
@@ -2394,22 +2493,19 @@ impl Viewer {
     /// The parts of the panel for what is open.
     fn sections(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut out = vec![self.summary(info).into_any_element()];
+        if self.analysing {
+            if info.has_counts {
+                out.push(self.cutoff_part(info, cx));
+            }
+            out.push(self.step_part(info, cx));
+            return out;
+        }
         if self.grouping.is_some() {
             out.push(self.group_part(info, cx));
         }
         out.push(self.gene_part(cx));
         if !info.columns.is_empty() {
             out.push(self.column_part(info, cx));
-        }
-        if info.has_counts {
-            out.push(self.cutoff_part(info, cx));
-        }
-        out.push(self.step_part(info, cx));
-        if !info.analysed && info.has_counts && self.parts.contains(&Part::Cutoffs) {
-            // What is wanted first of raw counts is the analysis.
-            let steps = out.pop();
-            let cutoffs = out.pop();
-            out.splice(1..1, cutoffs.into_iter().chain(steps));
         }
         out
     }
@@ -2429,57 +2525,81 @@ impl Viewer {
                 Ok(rest) => format!("~/{}", rest.display()),
                 Err(_) => from,
             };
-            let chars = from.chars().count();
-            match chars {
-                0..=40 => from,
-                _ => format!("…{}", from.chars().skip(chars - 39).collect::<String>()),
-            }
+            // The folder alone: the pointer brings up the whole of it.
+            from
         };
-        let kept = if info.cells < info.cells_read {
-            format!(
-                "{} of {} cells kept",
-                thousands(info.cells),
-                thousands(info.cells_read)
-            )
-        } else {
-            match info.layer_kind.as_str() {
-                "counts" => "raw counts".into(),
-                "log" => "log-normalised values".into(),
-                "normalized" => "normalised values".into(),
-                _ => "values of an unknown kind".to_string(),
-            }
+        let folder = Path::new(&source)
+            .file_name()
+            .filter(|_| source.starts_with(['~', '/']) || source.contains(":\\"));
+        let short = match folder {
+            Some(folder) => format!("in {}", clip(&folder.to_string_lossy(), 36)),
+            None => source.clone(),
         };
+        let kind = match info.layer_kind.as_str() {
+            "counts" => "Raw counts",
+            "log" => "Log-normalised values",
+            "normalized" => "Normalised values",
+            _ => "Values of an unknown kind",
+        };
+        let quiet = |text: String| {
+            div()
+                .text_size(px(10.5))
+                .text_color(theme::muted())
+                .child(text)
+        };
+        let figure = |value: String, label: &'static str| {
+            div()
+                .flex_1()
+                .child(
+                    div()
+                        .text_size(px(17.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme::ink())
+                        .child(value),
+                )
+                .child(quiet(label.into()))
+        };
+        let removed = info.cells_read.saturating_sub(info.cells);
+        let kept = info.cells as f32 / info.cells_read.max(1) as f32;
         card()
             .debug_selector(|| "summary".into())
             .mb(px(12.))
-            .gap(px(2.))
             .child(
                 div()
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme::ink())
-                    .child(clip(&info.title, 34)),
-            )
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(theme::muted())
-                    .child(source),
-            )
-            .child(
-                div()
-                    .text_size(px(10.5))
-                    .text_color(theme::muted())
-                    .child(kept),
-            )
-            .child(
-                div()
-                    .mt(px(10.))
                     .flex()
-                    .gap(px(6.))
-                    .child(tile(thousands(info.cells), "cells"))
-                    .child(tile(thousands(info.genes.len()), "genes"))
-                    .child(tile(
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme::ink())
+                            .child(info.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(theme::sunken())
+                            .font_family(theme::MONO)
+                            .text_size(px(9.))
+                            .text_color(theme::muted())
+                            .child(info.format.to_uppercase()),
+                    ),
+            )
+            .child(quiet(short).id("source").mt(px(2.)).tooltip(tip(source)))
+            .child(
+                div()
+                    .mt(px(12.))
+                    .flex()
+                    .child(figure(thousands(info.cells), "cells"))
+                    .child(figure(thousands(info.genes.len()), "genes"))
+                    .child(figure(
                         if self.groups.is_empty() {
                             "–".into()
                         } else {
@@ -2488,6 +2608,31 @@ impl Viewer {
                         "groups",
                     )),
             )
+            .child(div().mt(px(12.)).map(|d| {
+                if removed == 0 {
+                    return d.child(quiet(kind.into()));
+                }
+                // How much of the file is left, as a bar.
+                d.child(
+                    div()
+                        .h(px(3.))
+                        .mb(px(6.))
+                        .rounded(px(2.))
+                        .bg(theme::border())
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(kept))
+                                .rounded(px(2.))
+                                .bg(theme::ink()),
+                        ),
+                )
+                .child(quiet(format!(
+                    "{} of {} cells filtered out",
+                    thousands(removed),
+                    thousands(info.cells_read)
+                )))
+            }))
     }
 
     fn fold(
@@ -3208,7 +3353,7 @@ impl Viewer {
         self.fold(
             Part::Steps,
             "part-steps",
-            "Analysis",
+            "Steps",
             note,
             cx,
             move |this, cx| {
@@ -3261,26 +3406,11 @@ impl Viewer {
                                         .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
                                 )
                             })
-                            .when(this.code.is_some(), |d| {
-                                let text = if this.show_code { "Hide code" } else { "Code" };
-                                d.child(secondary("show-code", text).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.show_code = !this.show_code;
-                                        cx.notify();
-                                    },
-                                )))
-                            })
                             .child(this.more_button(cx)),
                     )
                     .when(this.parts.contains(&Part::More), |d| {
                         d.child(this.more_part(info.has_counts, cx))
                     })
-                    .children(
-                        this.code
-                            .as_ref()
-                            .filter(|_| this.show_code)
-                            .map(|code| this.code_part(code)),
-                    )
                     .into_any_element()
             },
         )
@@ -3368,24 +3498,37 @@ impl Viewer {
         )
     }
 
-    /// The code the button over it runs.
+    /// The code the analysis runs, beside the settings that write it.
     fn code_part(&self, code: &str) -> impl IntoElement {
         let copied = code.to_string();
         div()
-            .pt(px(10.))
+            .id("code-panel")
+            .size_full()
+            .overflow_y_scroll()
+            .px(px(16.))
+            .pb(px(20.))
             .flex()
             .flex_col()
-            .gap(px(5.))
-            .child(code_block("code", code))
+            .gap(px(8.))
             .child(
                 div()
                     .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme::ink())
+                            .child("Code"),
+                    )
                     .child(
                         secondary("copy-code", "Copy the code").on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
                         }),
                     ),
             )
+            .child(code_block("code", code))
     }
 
     fn panel(&self, focused: bool, vertical: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3565,7 +3708,11 @@ impl Viewer {
             .bg(theme::surface())
             .border_l_1()
             .border_color(theme::border())
-            .child(self.adjustments(cx))
+            .map(|d| match (&self.code, self.analysing) {
+                (Some(code), true) => d.child(self.code_part(code)),
+                (None, true) => d,
+                _ => d.child(self.adjustments(cx)),
+            })
     }
 
     /// Everything that can be changed of the plot shown: its layers, scales, labels and
@@ -4213,24 +4360,31 @@ impl Viewer {
                 }),
             );
         }
-        if self.view != View::Grid {
-            let back = self.taken.is_some();
+        if self.taken.is_some() {
             pills.push(
-                pill(
-                    "to-grid",
-                    if back {
-                        "Put back in the grid"
-                    } else {
-                        "Add to grid"
-                    },
-                    back,
-                )
-                .debug_selector(|| "to-grid".into())
-                .on_click(cx.listener(|this, _, _, cx| this.put_in_grid(cx)))
-                .into_any_element(),
+                pill("to-grid", "Put back in the grid", true)
+                    .debug_selector(|| "to-grid".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.put_in_grid(cx)))
+                    .into_any_element(),
             );
         }
-        if !theme::sidebar() {
+        if !self.analysing && !self.is_empty() {
+            let mut list = |id: &'static str, name: &'static str, which: Dropdown| {
+                pills.push(
+                    pill(id, name, self.open == Some(which))
+                        .debug_selector(move || id.into())
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle(which, cx)))
+                        .into_any_element(),
+                )
+            };
+            if self.view != View::Grid {
+                list("change-plot", "Change plot", Dropdown::ChangePlot);
+            }
+            if self.taken.is_none() {
+                list("add-plot", "+ Add a plot", Dropdown::AddPlot);
+            }
+        }
+        if !theme::sidebar() && !self.analysing {
             pills.push(
                 pill("adjust", "Adjust", false)
                     .debug_selector(|| "adjust".into())
@@ -4380,7 +4534,7 @@ impl Viewer {
 
     fn hover_card(&self, window: &Window) -> Option<gpui::AnyElement> {
         let (said, at) = self.hover.as_ref()?;
-        let stage = stage_size(window);
+        let stage = self.stage_size(window);
         let left = if theme::vertical() {
             0.
         } else {
@@ -4388,7 +4542,7 @@ impl Viewer {
         };
         let top = crate::ui::workspace::TAB_BAR
             + TOOLBAR
-            + SHELVES
+            + self.shelves_height()
             + if theme::vertical() { MASTHEAD } else { 0. };
         let at = *at - point(px(left), px(top));
         let mut tip = div().absolute();
@@ -4473,14 +4627,122 @@ impl Viewer {
             }))
     }
 
+    /// The corner a plot is made smaller or larger by, and the size it is being given.
+    fn corner(
+        &self,
+        place: Bounds<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let whole = (self.zoom - 1.).abs() < 0.001 && self.pan == Point::default();
+        if self.picture.is_none() || self.analysing || self.is_empty() || !whole {
+            return None;
+        }
+        let asked = self.asked_size(window);
+        let to = self.sizing.unwrap_or(asked);
+        let scale = f32::from(place.size.width) / asked.width;
+        let frame = Bounds::centered_at(
+            place.center(),
+            size(px(to.width * scale), px(to.height * scale)),
+        );
+        let dragged = self.sizing.is_some();
+        // Nothing is drawn around a plot but while its size is being changed.
+        let shown = dragged || self.at_corner;
+        const GRIP: f32 = 28.;
+        let grip = div()
+            .id("plot-corner")
+            .debug_selector(|| "plot-corner".into())
+            .absolute()
+            .left(frame.right() - px(GRIP / 2.))
+            .top(frame.bottom() - px(GRIP / 2.))
+            .size(px(GRIP))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
+            .tooltip(tip("Drag to change the size of the plot"))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                this.at_corner = *over;
+                cx.notify();
+            }))
+            .when(shown, |d| {
+                d.child(
+                    div()
+                        .size(px(8.))
+                        .rounded(px(2.))
+                        .border_1()
+                        .border_color(theme::muted())
+                        .bg(theme::surface()),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.finish_editing(cx);
+                    this.hover = None;
+                    this.sizing = Some(asked);
+                    cx.notify();
+                }),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .when(shown, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(frame.left())
+                            .top(frame.top())
+                            .w(frame.size.width)
+                            .h(frame.size.height)
+                            .border_1()
+                            .border_color(theme::faint()),
+                    )
+                })
+                .when(dragged, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(frame.left() + px(8.))
+                            .top(frame.top() + px(8.))
+                            .px(px(7.))
+                            .py(px(3.))
+                            .rounded(px(5.))
+                            .bg(theme::ink())
+                            .text_color(theme::on_ink())
+                            .text_size(px(11.))
+                            .child(format!("{} × {}", to.width, to.height)),
+                    )
+                })
+                .child(grip)
+                .into_any_element(),
+        )
+    }
+
     fn stage(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let idle = self.busy.is_none();
         let loaded = self.info.is_some();
         let place = self.place(window);
         let painted = self.painted.clone();
-        let image = self.picture.as_ref().map(|p| (p.image.clone(), p.width));
-        let detail = self.detail.as_ref().map(|d| (d.image.clone(), d.part));
-        let blank = loaded && !self.can_show(self.view);
+        // What the grid showed goes with the last of its plots.
+        let drawn = !self.is_empty();
+        let picture = self.picture.as_ref().filter(|_| drawn);
+        let image = picture.map(|p| (p.image.clone(), p.width));
+        let detail = self
+            .detail
+            .as_ref()
+            .filter(|_| drawn)
+            .map(|d| (d.image.clone(), d.part));
+        let choosing =
+            matches!(self.open, Some(Dropdown::AddPlot | Dropdown::ChangePlot)) || self.is_empty();
+        let gallery = self
+            .info
+            .clone()
+            .filter(|_| choosing && idle && !self.analysing);
+        let gallery = gallery.map(|info| self.gallery(&info, cx));
+        let blank = loaded && !self.can_show(self.view) && !self.is_empty();
         div()
             .id("stage")
             .debug_selector(|| "stage".into())
@@ -4529,17 +4791,10 @@ impl Viewer {
                 ]))
             })
             .when(blank && idle, |d| {
-                d.child(Self::message(if self.view == View::Grid {
-                    vec![
-                        "The grid is empty".into(),
-                        "Add a plot above, or press “Add to grid” under any plot".into(),
-                    ]
-                } else {
-                    vec![
-                        "There is nothing to draw of these cells yet".into(),
-                        "Run the analysis to find clusters and a map of the cells".into(),
-                    ]
-                }))
+                d.child(Self::message(vec![
+                    "There is nothing to draw of these cells yet".into(),
+                    "Run the analysis to find clusters and a map of the cells".into(),
+                ]))
             })
             .when(idle && self.drawing.is_none(), |d| {
                 d.children(self.refused.clone().filter(|_| self.picture.is_none()).map(
@@ -4553,8 +4808,10 @@ impl Viewer {
                 ))
             })
             .when(loaded && idle, |d| {
-                d.children(self.controls(cx))
+                d.children(self.corner(place, window, cx))
+                    .children(self.controls(cx))
                     .children(self.hover_card(window))
+                    .children(gallery)
                     // Most plots are there before this is seen.
                     .when(self.drawing.is_some(), |d| {
                         d.child(
@@ -4588,6 +4845,7 @@ impl Viewer {
                                     clip(chosen, 20),
                                     clip(self.against.as_deref().unwrap_or("the rest"), 20),
                                 ),
+                                _ if self.is_empty() => String::new(),
                                 _ => "point at a mark to read it · scroll to zoom · drag to move \
                                       · double-click to reset"
                                     .into(),
@@ -4614,10 +4872,11 @@ impl Render for Viewer {
         let vertical = theme::vertical();
         let panel = self.panel(focused, vertical, cx).into_any_element();
         let divider = self.divider(vertical, cx).into_any_element();
-        let shelves = self.info.clone();
+        let shelves = self.info.clone().filter(|_| self.analysing);
         let shelves = shelves.map(|info| self.shelves(&info, cx).into_any_element());
-        let sidebar = self.info.is_some() && theme::sidebar();
-        let sidebar = sidebar.then(|| self.sidebar(cx).into_any_element());
+        let sidebar = self
+            .has_sidebar()
+            .then(|| self.sidebar(cx).into_any_element());
         let stage = div()
             .flex()
             .flex_col()

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -90,6 +91,26 @@ pub fn write_whole(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&part);
     }
     done
+}
+
+/// Where the look of the window at some data is kept: a file for each, by its place. The
+/// name is an FNV-1a hash of it, which stays the same from one version to the next.
+fn look_path(origin: &str) -> PathBuf {
+    let hash = origin.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    home().join("looks").join(format!("{hash:016x}.json"))
+}
+
+/// The tabs and settings the window had at these data when they were last open.
+pub fn read_look(origin: &str) -> Option<Value> {
+    let text = std::fs::read_to_string(look_path(origin)).ok()?;
+    let look: Value = serde_json::from_str(&text).ok()?;
+    (look["open"] == origin).then_some(look)
+}
+
+pub fn write_look(origin: &str, look: &Value) {
+    let _ = write_whole(&look_path(origin), look.to_string().as_bytes());
 }
 
 /// How many files are remembered.

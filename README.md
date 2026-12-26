@@ -14,8 +14,9 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   section (`spatial`) is drawn as in its picture, the right way up and to scale. A sample,
   PBMC 3k, is built in. Four more are downloaded when first opened (7 to 37 MB): the pancreas
   with RNA velocities, a brain section, blood with and without interferon, and PBMC 10k.
-- **One window, one dataset.** Tabs are views of it, each with its own plot, genes, settings
-  and grid; the analysis, the cutoffs and the names of groups are the same in all. Opening
+- **One window, one dataset.** The Analysis tab is always there, with the cutoffs, the steps
+  and the plots they are judged by. The tabs after it are for plots, each with its own genes,
+  settings and grid; the one in front has its name, the others an icon. The analysis, the cutoffs and the names of groups are the same in all. Opening
   another file replaces the data for every tab; `⌘N` opens a window for a second one.
 - **Quality control** with cutoffs drawn on the plots, a live count of the cells that
   pass, and cutoffs suggested from the data. Doublets are looked for with Scrublet if you
@@ -26,19 +27,19 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   the map and the clusters, and leaves the values of the genes as they are.
   Under “More”: variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
   by Euclidean or cosine distance, to match an analysis made elsewhere.
-  The Cytoplex code is shown while it runs, and “Code” under the settings has it before.
-- **Plots**, in tabs over the view by what they are for: dimensional reduction (UMAP, PCA,
+  The Cytoplex code is in the panel at the right of the Analysis tab, before it runs and while it does.
+- **Plots**, chosen from “Add a plot” in the middle of a new tab, by what they are for: dimensional reduction (UMAP, PCA,
   density, genes side by side, co-expression, elbow), distribution (violin, box, ridge,
   histogram, stacked violins, group sizes), expression by group (dot plot, heatmap,
   matrix, tracks), differential expression (volcano, of a group
   against the rest or against another; marker genes) and quality control.
-  Those already drawn of a file are bold, the rest pale. Point at a
+  “Change plot” under a plot puts another in its place. Point at a
   mark (a point, bar, box or tile) to read it beside its colour, scroll to zoom: in to 12×,
   where the part in sight stays sharp, and out to half its size.
 - **Marker genes** by Wilcoxon's test or the t-test, chosen over the groups. The list, the
   plots of markers, the volcano plot, the tables and the script all go by the one chosen.
-- **Grids** of any of these together, up to sixteen: press “Add to grid” under a plot, or
-  add them in the Grid tab. Each takes as many columns and rows as you give it and keeps
+- **Grids** of any of these together, up to sixteen: press “Add a plot” under a plot to
+  put another beside it. Each takes as many columns and rows as you give it and keeps
   its own settings; the whole has letters, a title, gaps and shared legends.
 - **Genes** are suggested most variable first: in the panel, when the search is
   opened with `⌘F`, and among the names that match what is typed.
@@ -49,6 +50,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   tests, reference lines), the values it reads, its scales and limits, labels and theme.
   Every layer has settings of its own under it, such as the colour, size and shape of the
   mean, or the width of a box. Only what works for the plot shown is listed, and the exported script has it too.
+- **Size.** A plot fills the view, or has the size you give it: drag its lower right corner, or
+  type a width and a height in the panel. Saved pictures and the script have that size.
 - **Type the rest.** Under “Code” in that panel, write any argument of the plot
   (`size=2, alpha=0.4`) and any layer of ggrust or Cellestial to add to it, such as
   `stream()` for the RNA velocities in a file, or `geom_rug() + theme_bw()`. A slip leaves the
@@ -58,8 +61,10 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Saves** the plot (PNG, SVG, PDF), the data (h5ad, cpx), the markers (CSV), and the
   whole analysis as a Python script that runs without cellview.
 
-The files you open are never changed. Analyses are kept under `~/.cellview/cache` and come
-back when a file is opened again; one not opened for 60 days is dropped.
+The files you open are never changed. Close the window whenever you like: at the next start it
+is where it was, with its tabs, plots and settings, and every file you open again has those it
+was left with. Analyses are kept under `~/.cellview/cache` until you delete them. They go by the
+place and the date of the file, so one that is moved or changed has to be analysed again.
 
 ## Running it
 
@@ -80,15 +85,16 @@ samples to download do.
 | | |
 |---|---|
 | `⌘O` `⌘N` | open a file in this window, new window |
-| `⌘T` `⌘W` | another view of the data, close it |
+| `⌘T` `⌘W` | new tab for plots, close it |
+| `⌘1`, `⌘2` to `⌘8`, `⌘9` | the analysis, the tabs after it, the last tab |
 | `⌘F` | search genes and columns (`Ctrl F` works on a Mac too) |
 | `⌘R` | run the analysis |
 | `⌘S` `⇧⌘S` | save the plot, save the data |
-| `⌥⌘1` to `⌥⌘9`, `⌥⌘0` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality; the grid |
+| `⌥⌘1` to `⌥⌘9`, `⌥⌘0` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality; add a plot |
 | `⌘0` `⌘=` `⌘-` | reset the view, zoom in, zoom out |
 | `⇧⌘D` `⇧⌘L` | dark or light, panel under or beside |
 | `⇧⌘A` | show or hide the panel that adjusts the plot |
-| `⌘G` | add the plot to the grid |
+| `⌘G` | add a plot beside the one shown |
 
 MIT licensed. The samples to download are not part of cellview: they come from
 [Cellucid's collection](https://github.com/theislab/cellucid-datasets), and are under the terms

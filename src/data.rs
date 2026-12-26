@@ -421,7 +421,7 @@ impl<'de> Deserialize<'de> for View {
     }
 }
 
-/// The plots by what they are for, as the tabs over the view have them. The first kind
+/// The plots by what they are for, as the list to choose from has them. The first kind
 /// is headed by the embeddings themselves, which differ from file to file.
 pub const KINDS: [(&str, &[View]); 5] = [
     (
@@ -451,17 +451,6 @@ pub const KINDS: [(&str, &[View]); 5] = [
 ];
 
 impl View {
-    /// Its place among the kinds, and after them for the grid.
-    pub fn shelf(self) -> usize {
-        match self {
-            View::Embedding => 0,
-            view => KINDS
-                .iter()
-                .position(|(_, views)| views.contains(&view))
-                .unwrap_or(KINDS.len()),
-        }
-    }
-
     pub fn all() -> impl Iterator<Item = View> {
         std::iter::once(View::Embedding).chain(KINDS.iter().flat_map(|(_, views)| *views).copied())
     }
@@ -1331,7 +1320,5 @@ mod tests {
         let keys: std::collections::HashSet<&str> = all.iter().map(|v| v.key()).collect();
         assert_eq!((all.len(), keys.len()), (20, 20));
         assert!(all.iter().all(|v| View::from_key(v.key()) == Some(*v)));
-        assert!(all.iter().all(|v| v.shelf() < KINDS.len()));
-        assert_eq!(View::Grid.shelf(), KINDS.len());
     }
 }

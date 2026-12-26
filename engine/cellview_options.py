@@ -180,6 +180,29 @@ def with_details(layers: list[dict], details: list[dict], tune: dict) -> list[di
     return out
 
 
+# How small and how large a plot can be made.
+SIDES = {"plot_width": (160, 4000), "plot_height": (120, 4000)}
+
+
+def size_options(width: int, height: int) -> dict:
+    """What a plot is laid out in. It fills the window where nothing is set."""
+    return {"title": "Size", "options": [
+        number(key, label, None, *SIDES[key], 20, start=start)
+        for key, label, start in (("plot_width", "Width", width), ("plot_height", "Height", height))
+    ]}
+
+
+def sized(tune: dict | None, width: int, height: int) -> tuple[int, int]:
+    """The size a plot is drawn at, where the window has this much room."""
+    def side(key, room):
+        value = (tune or {}).get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return room
+        return int(min(max(value, SIDES[key][0]), SIDES[key][1]))
+
+    return side("plot_width", width), side("plot_height", height)
+
+
 def grid_options(count: int, columns: int, size: float = 1) -> list[dict]:
     """The sections for a grid of plots."""
     return [

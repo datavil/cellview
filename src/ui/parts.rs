@@ -361,30 +361,6 @@ pub fn card() -> gpui::Div {
         .border_color(theme::border())
 }
 
-/// A figure on the card over what it counts.
-pub fn tile(value: String, label: &'static str) -> gpui::Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .px(px(8.))
-        .py(px(6.))
-        .rounded(px(7.))
-        .bg(theme::sunken())
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme::ink())
-                .child(value),
-        )
-        .child(
-            div()
-                .text_size(px(9.5))
-                .text_color(theme::muted())
-                .child(label),
-        )
-}
-
 /// gpui has no letter spacing, so the small capitals are spaced by hand.
 pub fn spaced(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 2);

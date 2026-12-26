@@ -53,11 +53,14 @@ Every file says at its head what it is for. Beyond that:
   again when an answer depends on anything else that can change meanwhile.
 - `keep_up` runs every frame and asks for the plot as it should be now, one at a time. To
   change a plot, change the state and notify; do not ask for it.
+- What is open is written to `session.json` for the next start, and to `looks/` for each file,
+  whenever it changes. A new thing the user sets in a tab goes in `session` and `restore` of
+  `viewer.rs`, or it is lost with the window.
 - Colours of groups come from `groups()` in the engine, so the panel and plots agree.
 
 ### Plots
 
-- A new plot is a `View` in `src/data.rs`, placed in `KINDS`, with its drawing in `build`
+- A new plot is a `View` in `src/data.rs`, placed in `KINDS`, with an icon of its name in `assets/plots` and `src/icons.rs`, its drawing in `build`
   and its line in `script_plot` in the engine. The list of plots follows from `KINDS`.
 - No list of palettes is kept here: `palettes()` in the engine asks ggrust. Names are
   `<scale>:<palette>`, as in `brewer:Set2`. `View::colors` says which kind a plot takes;
@@ -131,7 +134,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `run`, `find:cd3`, `genes`, `add`, `doublets`, `batch`, `more`, `test`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `run`, `find:cd3`, `genes`, `add`, `empty`, `full`, `doublets`, `batch`, `more`, `test`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.
