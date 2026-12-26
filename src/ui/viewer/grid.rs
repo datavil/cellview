@@ -361,6 +361,8 @@ impl Viewer {
                 }),
             )
             .children(self.shelf_plots(info, cx))
+            .child(div().flex_1().min_w(px(14.)))
+            .children(self.pages(cx))
     }
 
     /// The embeddings there are, and the two an analysis makes, with whether each is there.
@@ -377,7 +379,8 @@ impl Viewer {
 
     fn shelf_plots(&self, info: &Info, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let row = |id: String, name: String, view, embedding: Option<&str>, out| {
-            let shown = self.view == view
+            let shown = self.page().is_none()
+                && self.view == view
                 && (view != View::Embedding || self.embedding.as_deref() == embedding);
             let standing = match out {
                 Some(_) => Standing::Out,

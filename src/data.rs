@@ -604,6 +604,50 @@ impl View {
     }
 }
 
+/// How an analysis would run, as Cytoplex plans it. Without stages there is a reason.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Plan {
+    pub why: Option<String>,
+    pub text: String,
+    /// The bytes it would read, and hold at the most.
+    pub reads: f64,
+    pub memory: f64,
+    pub stages: Vec<Stage>,
+}
+
+/// Steps of a plan that run together.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Stage {
+    pub steps: Vec<Step>,
+    pub how: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Step {
+    pub name: String,
+    pub what: String,
+    pub note: Option<String>,
+}
+
+/// What there is in the data, by what it is about.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Sketch {
+    pub cells: Option<usize>,
+    pub genes: Option<usize>,
+    pub layers: Vec<Part>,
+    pub of_cells: Vec<Part>,
+    pub of_genes: Vec<Part>,
+    pub maps: Vec<Part>,
+    pub graphs: Vec<Part>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Part {
+    pub name: String,
+    pub says: String,
+}
+
 /// The name under which the engine notes that a plot was drawn. Each embedding is a plot
 /// of its own.
 pub fn drawn_key(view: View, embedding: Option<&str>) -> String {

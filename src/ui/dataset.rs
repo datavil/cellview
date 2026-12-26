@@ -12,7 +12,7 @@ use futures::StreamExt;
 use gpui::{App, Context, EventEmitter, SharedString, Task};
 use serde_json::{json, Value};
 
-use crate::data::{Info, Params, Suggested};
+use crate::data::{Info, Params, Plan, Sketch, Suggested};
 use crate::engine::{self, Answer};
 use crate::settings;
 
@@ -126,6 +126,9 @@ pub struct Known {
     pub passing: Option<usize>,
     /// The Python the analysis would run with the settings as they are.
     pub code: Option<String>,
+    /// How it would run, and what the data are made of.
+    pub plan: Option<Arc<Plan>>,
+    pub sketch: Option<Arc<Sketch>>,
     /// Whether the genes were put in order for these data.
     pub ranked: bool,
 }
@@ -506,7 +509,9 @@ impl Dataset {
         self.ask("passing", with, cx, move |this, value| {
             // Only the answer about the settings as they are now.
             if this.known.params == params {
-                let value = value.unwrap_or_default();
+                let mut value = value.unwrap_or_default();
+                this.known.plan = serde_json::from_value(value["plan"].take()).ok();
+                this.known.sketch = serde_json::from_value(value["sketch"].take()).ok();
                 this.known.passing = value["cells"].as_u64().map(|n| n as usize);
                 this.known.code = value["code"].as_str().map(String::from);
             }

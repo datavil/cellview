@@ -1,0 +1,429 @@
+//! What is behind the plots of the analysis: the code its settings write, how Cytoplex would
+//! run it, and what the data are made of. Each is read in a window of its own over the stage.
+
+use super::*;
+use crate::data::Part;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Page {
+    Code,
+    Plan,
+    Data,
+}
+
+impl Page {
+    const ALL: [Page; 3] = [Page::Code, Page::Plan, Page::Data];
+
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Page::Code => "code",
+            Page::Plan => "plan",
+            Page::Data => "data",
+        }
+    }
+
+    pub(super) fn from_key(key: &str) -> Option<Page> {
+        Self::ALL.into_iter().find(|p| p.key() == key)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Page::Code => "Code",
+            Page::Plan => "Plan",
+            Page::Data => "Data",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Page::Code => "What the settings run, in Python",
+            Page::Plan => "How Cytoplex would run it, first to last",
+            Page::Data => "What the data are made of now",
+        }
+    }
+}
+
+/// So many bytes, as people say it.
+fn bytes(n: f64) -> String {
+    match n {
+        n if n >= 1e9 => format!("{:.1} GB", n / 1e9),
+        n if n >= 1e6 => format!("{:.0} MB", n / 1e6),
+        n => format!("{:.0} kB", n / 1e3),
+    }
+}
+
+impl Viewer {
+    /// Whether there is anything to read there.
+    fn has_page(&self, page: Page) -> bool {
+        match page {
+            Page::Code => self.code.is_some(),
+            Page::Plan => self.plan.is_some(),
+            Page::Data => self.sketch.is_some(),
+        }
+    }
+
+    /// What is read in the place of the plot, if anything is.
+    pub(super) fn page(&self) -> Option<Page> {
+        self.reading
+            .filter(|page| self.analysing && self.busy.is_none() && self.has_page(*page))
+    }
+
+    /// The ways there, at the end of the row over the view.
+    pub(super) fn pages(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let there = Page::ALL.into_iter().filter(|p| self.has_page(*p));
+        there
+            .map(|page| {
+                let standing = if self.page() == Some(page) {
+                    Standing::Shown
+                } else {
+                    Standing::Drawn
+                };
+                let id = format!("view-{}", page.key());
+                plot_row(SharedString::from(id.clone()), page.label(), standing)
+                    .debug_selector(move || id)
+                    .tooltip(tip(page.about()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.finish_editing(cx);
+                        this.reading = Some(page);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    pub(super) fn behind(&self, page: Page) -> impl IntoElement {
+        let copy = |id, name, text: &str| {
+            let text = text.to_string();
+            secondary(id, name).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+            })
+        };
+        let (inside, action) = match page {
+            Page::Code => {
+                let code = self.code.as_deref().unwrap_or_default();
+                (
+                    crate::ui::code::block("code", code, 12.5, true)
+                        .flex_none()
+                        .into_any_element(),
+                    Some(copy("copy-code", "Copy the code", code)),
+                )
+            }
+            Page::Plan => {
+                let plan = self.plan.as_deref();
+                let text = plan.map_or("", |p| &p.text);
+                (
+                    div().children(plan.map(plan_page)).into_any_element(),
+                    (!text.is_empty()).then(|| copy("copy-plan", "Copy the plan", text)),
+                )
+            }
+            Page::Data => (
+                div()
+                    .children(self.sketch.as_deref().map(data_page))
+                    .into_any_element(),
+                None,
+            ),
+        };
+        let bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .h(px(44.))
+            .px(px(18.))
+            .bg(theme::sunken())
+            .rounded_t(px(11.))
+            .border_b_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme::ink())
+                    .child(page.label()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.5))
+                    .text_color(theme::muted())
+                    .child(page.about()),
+            )
+            .children(action);
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .bg(theme::bar())
+            .p(px(22.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(theme::border())
+                    .bg(theme::paper())
+                    .shadow_lg()
+                    .child(bar)
+                    .child(
+                        div()
+                            .id(page.key())
+                            .debug_selector(move || format!("page-{}", page.key()))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(20.))
+                            .child(inside),
+                    ),
+            )
+    }
+}
+
+/// The stages of a plan from the first to the last, each in a box with the steps that run
+/// together in it.
+fn plan_page(plan: &Plan) -> gpui::Div {
+    let page = div()
+        .flex()
+        .flex_col()
+        .max_w(px(760.))
+        .text_size(px(12.))
+        .text_color(theme::muted());
+    if let Some(why) = &plan.why {
+        return page.child(why.clone());
+    }
+    let last = plan.stages.len().saturating_sub(1);
+    let stages = plan.stages.iter().enumerate().map(|(i, stage)| {
+        let steps = stage.steps.iter().map(|step| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme::ink())
+                        .child(step.name.clone()),
+                )
+                .child(
+                    div()
+                        .font_family(theme::MONO)
+                        .text_size(px(10.5))
+                        .child(step.what.clone()),
+                )
+                .children(step.note.clone())
+        });
+        let together = (stage.steps.len() > 1).then_some("together, ");
+        // A line from each to the next, through the middle of the numbers.
+        let rail = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .items_center()
+            .w(px(22.))
+            .child(
+                div()
+                    .size(px(22.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme::code_call().opacity(0.14))
+                    .text_size(px(10.5))
+                    .text_color(theme::code_call())
+                    .child((i + 1).to_string()),
+            )
+            .when(i < last, |d| {
+                d.child(div().flex_1().w(px(1.)).bg(theme::border()))
+            });
+        div().flex().gap(px(12.)).child(rail).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .mb(px(8.))
+                .flex()
+                .items_start()
+                .gap(px(16.))
+                .px(px(12.))
+                .py(px(9.))
+                .rounded(px(8.))
+                .bg(theme::sunken())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .children(steps),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(250.))
+                        .text_right()
+                        .text_size(px(11.))
+                        .child(format!("{}{}", together.unwrap_or(""), stage.how)),
+                ),
+        )
+    });
+    page.child(div().pb(px(14.)).child(format!(
+        "About {} to read, and at most about {} of memory. Estimated before it runs.",
+        bytes(plan.reads),
+        bytes(plan.memory)
+    )))
+    .children(stages)
+}
+
+/// The data as boxes: what has a row for each cell is as tall as the table of values, and
+/// beside it; what has one for each gene is as wide, and over it.
+fn data_page(sketch: &Sketch) -> gpui::Div {
+    let count = |n: Option<usize>, of: &str| match n {
+        Some(n) => format!("{} {of}", thousands(n)),
+        None => of.to_string(),
+    };
+    let part = |part: &Part| {
+        div()
+            .min_w_0()
+            .child(
+                div()
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .text_color(theme::text())
+                    .child(part.name.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(theme::muted())
+                    .child(part.says.clone()),
+            )
+    };
+    let named = |name: &str, color: gpui::Hsla| {
+        div()
+            .flex_none()
+            .text_size(px(11.5))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(color)
+            .child(name.to_string())
+    };
+    let boxed = |color: gpui::Hsla| {
+        div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(9.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .bg(color.opacity(0.10))
+    };
+    let column = |name: &str, color, parts: &[Part]| {
+        (!parts.is_empty()).then(|| {
+            boxed(color)
+                .flex_1()
+                .child(named(name, color))
+                .children(parts.iter().map(|p| part(p).w_full()))
+        })
+    };
+    const VALUES: f32 = 1.5;
+    let wide = |d: gpui::Div| {
+        let mut d = d.flex_1();
+        d.style().flex_grow = Some(VALUES);
+        d
+    };
+    let columns = [&sketch.of_cells, &sketch.maps, &sketch.graphs];
+    let beside = columns.iter().filter(|c| !c.is_empty()).count();
+    let genes = wide(boxed(theme::code_argument()))
+        .child(named("About each gene", theme::code_argument()))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x(px(16.))
+                .gap_y(px(8.))
+                .children(sketch.of_genes.iter().map(part)),
+        );
+    // One sheet on another, the one in use in front.
+    let sheets = sketch.layers.iter().enumerate().map(|(i, layer)| {
+        div()
+            .min_w_0()
+            .ml(px(8. * i as f32))
+            .p(px(10.))
+            .rounded(px(6.))
+            .bg(theme::code_call().opacity(if i == 0 { 0.20 } else { 0.10 }))
+            .child(part(layer).w_full())
+    });
+    let values = wide(boxed(theme::code_call()))
+        .min_h(px(260.))
+        .child(named("Values", theme::code_call()))
+        .children(sheets)
+        .child(div().flex_1())
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(theme::muted())
+                .child(format!(
+                    "{} down, {} across",
+                    count(sketch.cells, "cells"),
+                    count(sketch.genes, "genes")
+                )),
+        );
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(genes)
+                // As much room as the boxes under it take.
+                .children((0..beside).map(|i| {
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(12.))
+                        .when(i == 0, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(px(12.))
+                                    .bottom(px(6.))
+                                    .w(px(250.))
+                                    .text_size(px(11.))
+                                    .text_color(theme::muted())
+                                    .child(
+                                        "Below, each box has a row for every cell. The one at \
+                                         the left has a column for every gene.",
+                                    ),
+                            )
+                        })
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(10.))
+                .child(values)
+                .children(column(
+                    "About each cell",
+                    theme::code_text(),
+                    &sketch.of_cells,
+                ))
+                .children(column("Maps", theme::code_number(), &sketch.maps))
+                .children(column(
+                    "Between cells",
+                    theme::code_keyword(),
+                    &sketch.graphs,
+                )),
+        )
+}

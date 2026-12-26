@@ -554,6 +554,24 @@ print(top["gene_id"][:20].to_list())
         self.assertIn("Plot B of the grid", message["error"])
         self.assertIn("Add plots", self.engine.wait(self.engine.post("plot", spec=spec("grid")))["error"])
 
+    def test_the_plan_and_the_data_are_described(self):
+        told = self.engine.ask("passing", params={**TUTORIAL, "n_neighbors": 12})
+        stages = [[step["name"] for step in stage["steps"]] for stage in told["plan"]["stages"]]
+        self.assertEqual(stages[0], ["Open the data"])
+        self.assertEqual(stages[-1], ["Find clusters"])
+        # Cytoplex does these two at once, which only the plan as it runs says.
+        self.assertIn(["Normalise", "Take logarithms"], stages)
+        self.assertIn("n_neighbors=12", told["plan"]["text"])
+        self.assertNotIn("/", told["plan"]["stages"][0]["steps"][0]["what"])
+        self.assertGreater(told["plan"]["memory"], 0)
+        sketch = told["sketch"]
+        self.assertEqual((sketch["cells"], len(sketch["of_genes"]) > 0), (2638, True))
+        self.assertIn("X_umap", [m["name"] for m in sketch["maps"]])
+        says = {c["name"]: c["says"] for c in sketch["of_cells"] + sketch["of_genes"]}
+        self.assertRegex(says["leiden"], r"^\d+ groups$")
+        self.assertEqual(says["gene_ids"], "text")
+        self.assertIn("not zero", sketch["layers"][0]["says"])
+
     def test_a_grid_can_start_empty(self):
         blank, plot = {"view": "blank"}, {"view": "sizes", "group": "leiden"}
         more = {"tune": {"ncol": 2, "text_size": 1}, "width": 800, "height": 600}

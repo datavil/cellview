@@ -112,6 +112,25 @@ def send(message: dict) -> None:
         _OUT.flush()
 
 
+# What the steps of a plan are called in the window.
+STEPS = {
+    "SCAN": "Open the data",
+    "WITH_DEFAULT_LAYER": "Take the values",
+    "WITH_CELLS": "Measure each cell",
+    "FILTER_CELLS": "Keep cells",
+    "FILTER_GENES": "Keep genes",
+    "SCRUBLET": "Find doublets",
+    "NORMALIZE_TOTAL": "Normalise",
+    "LOG1P": "Take logarithms",
+    "HIGHLY_VARIABLE_GENES": "Find variable genes",
+    "PCA": "Principal components",
+    "HARMONY": "Correct batches",
+    "NEIGHBORS": "Find neighbours",
+    "UMAP": "UMAP",
+    "LEIDEN": "Find clusters",
+}
+
+
 class Problem(Exception):
     """Something to tell the user, in words written for them."""
 
@@ -856,14 +875,106 @@ class Dataset:
     def leiden(resolution: float) -> str:
         return f'.leiden(into="leiden", resolution={float(resolution)}, seed=0)'
 
+    def _only_clusters(self, p: dict) -> bool:
+        """Whether nothing but the resolution changed since the last analysis."""
+        before = {**DEFAULTS, **(self.params or p)}
+        return p != before and {**p, "resolution": 0} == {**before, "resolution": 0}
+
+    def outline(self, params: dict) -> dict | None:
+        """How Cytoplex would run the analysis, in the order of the work, or why it cannot. It
+        is asked of the plan itself: steps it runs as one are together, and nothing is read."""
+        p = {**DEFAULTS, **params}
+        code = self.code(params)
+        if code is None:
+            return None
+        try:
+            plan = self._planned([code], self.atlas) if self._only_clusters(p) else self.plan(p)[0]
+        except Problem as problem:
+            return {"why": str(problem)}
+        told, cost = plan.explain(format="json"), plan.estimate()
+        steps = {step["id"]: step for step in told["logical"]}
+        stages = []
+        for node in reversed(told["optimized"]["nodes"]):
+            made = []
+            for number in node["origin"]:
+                step = steps[number]
+                what = step["parameters"]
+                if step["name"] == "SCAN":
+                    # Without the path, which is that of a copy in the cache for some files.
+                    what = re.sub(r'^".*" \((.*)\)$', r"\1", what)
+                name = STEPS.get(step["name"], step["name"].replace("_", " ").capitalize())
+                made.append({"name": name, "what": what, "note": step["note"]})
+            stages.append({"steps": made, "how": self._how(node)})
+        return {
+            "text": plan.explain(), "stages": stages,
+            "reads": cost["bytes_read"], "memory": cost["peak_memory"],
+        }
+
+    @staticmethod
+    def _how(node: dict) -> str:
+        """How a step of a plan goes over the cells, in words."""
+        if node["blocks"] == "none":
+            return "reads nothing"
+        if node["blocks"] == "in_memory":
+            how = "in memory"
+        else:
+            times = node["passes"]
+            how = "once over the cells" if times == 1 else f"{times} times over the cells"
+            if node["stops_early"]:
+                how = "at most " + how
+            how += f", {node['block_cells']:,} at a time"
+            if node["holds_input"]:
+                how += ", kept in memory"
+        return how if node["device"] == "cpu" else f"{how}, on {node['device']}"
+
+    def sketch(self) -> dict:
+        """What there is in the data now, for a drawing of it: names, and a few words on each."""
+        schema = self.atlas.schema()
+        cells, genes = schema["n_cells"], schema["n_genes"]
+
+        def numbers(dtype: str) -> str:
+            return "decimal numbers" if "float" in dtype.lower() else "whole numbers"
+
+        def column(one: dict, rows: int | None) -> dict:
+            kind = one["dtype"]
+            # Names that hardly any two share are no groups.
+            if one.get("n_categories") is not None and one["n_categories"] < (rows or 0) / 2:
+                says = f"{one['n_categories']:,} groups"
+            elif kind == "Boolean":
+                says = "yes or no"
+            else:
+                says = "text" if kind in ("String", "Enum", "Categorical") else numbers(kind)
+            return {"name": one["name"], "says": says}
+
+        def layer(one: dict) -> dict:
+            says = numbers(one["dtype"])
+            if one.get("nnz") is not None and cells and genes:
+                says += f", {100 * one['nnz'] / (cells * genes):.1f}% not zero"
+            return {"name": one["name"], "says": says}
+
+        def maps(axis: str) -> list[dict]:
+            return [{"name": m["name"], "says": f"{m['width']} dimensions"}
+                    for m in schema["embeddings"] if m["axis"] == axis]
+
+        def graphs(axis: str) -> list[dict]:
+            return [{"name": g["name"], "says": f"{g['nnz']:,} links"}
+                    for g in schema["graphs"] if g["axis"] == axis]
+
+        # The one the plots take their values from is on top.
+        layers = sorted(schema["layers"], key=lambda one: one["name"] != self.layer)
+        return {
+            "cells": cells, "genes": genes, "layers": [layer(one) for one in layers],
+            "of_cells": [column(c, cells) for c in schema["cells"]["columns"]],
+            "of_genes": [column(c, genes) for c in schema["genes"]["columns"]] + maps("genes"),
+            "maps": maps("cells"), "graphs": graphs("cells"),
+        }
+
     def code(self, params: dict) -> str | None:
         """The code the analysis would run with these settings: all of it, or only the
         clusters where nothing else changed since the last."""
         p = {**DEFAULTS, **params}
-        if self.params is not None:
-            before = {**DEFAULTS, **self.params}
-            if p != before and {**p, "resolution": 0} == {**before, "resolution": 0}:
-                return "plan = atlas" + self.leiden(p["resolution"])
+        if self._only_clusters(p):
+            return "plan = atlas" + self.leiden(p["resolution"])
         if self.counts is None and self._start_layer() is None:
             return None
         return "\n".join(self.steps(p))
@@ -2232,7 +2343,10 @@ def perform(request: dict, worker: Worker, report) -> dict:
     if op == "passing":
         params = request["params"]
         cells = data.passing(params) if data.counts is not None else None
-        return {"cells": cells, "code": data.code(params)}
+        return {
+            "cells": cells, "code": data.code(params), "plan": data.outline(params),
+            "sketch": data.sketch(),
+        }
     if op == "analyse":
         return data.analyse(request["params"], report)
     if op == "cluster":

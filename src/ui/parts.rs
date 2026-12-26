@@ -311,24 +311,6 @@ pub fn secondary(id: &'static str, text: impl Into<SharedString>) -> Stateful<gp
         .child(text.into())
 }
 
-/// Python, a line for each of its lines. Long ones are scrolled to sideways, which leaves
-/// the wheel to what the block is in.
-pub fn code_block(id: &'static str, code: &str) -> Stateful<gpui::Div> {
-    let mut block = div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .w_full()
-        .overflow_x_scroll()
-        .font_family(theme::MONO)
-        .text_size(px(10.))
-        .line_height(px(15.))
-        .text_color(theme::muted())
-        .whitespace_nowrap()
-        .children(code.lines().map(|line| div().child(line.to_string())));
-    block.style().restrict_scroll_to_axis = Some(true);
-    block
-}
-
 /// A gene, to press.
 pub fn chip(id: impl Into<gpui::ElementId>, text: String, active: bool) -> Stateful<gpui::Div> {
     div()

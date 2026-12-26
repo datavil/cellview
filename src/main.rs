@@ -154,7 +154,17 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
             if let Ok(what) = std::env::var("CELLVIEW_SHOW") {
                 // Once the tabs have heard of the file.
                 cx.defer_in(window, |this, window, cx| {
-                    if ["analysis-tab", "code", "doublets", "batch", "more"].contains(&&*what) {
+                    if [
+                        "analysis-tab",
+                        "code",
+                        "plan",
+                        "data",
+                        "doublets",
+                        "batch",
+                        "more",
+                    ]
+                    .contains(&&*what)
+                    {
                         this.analyse_in_front(window, cx);
                     }
                     this.active()

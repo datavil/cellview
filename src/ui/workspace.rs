@@ -1417,9 +1417,17 @@ mod tests {
             code.contains("n_neighbors=20") && code.contains(">= 200)")
         });
         cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        click(cx, "view-code");
         click(cx, "copy-code");
         let copied = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text());
         assert_eq!(copied, told.code);
+        // So do the plan, and what the data are made of.
+        click(cx, "view-plan");
+        click(cx, "copy-plan");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text());
+        assert!(copied.unwrap().contains("n_neighbors=20"));
+        click(cx, "view-data");
+        assert!(cx.debug_bounds("page-data").is_some());
         cx.simulate_resize(gpui::size(px(1180.), px(760.)));
 
         click(cx, "analyse");

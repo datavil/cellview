@@ -18,8 +18,8 @@ use serde_json::{json, Map, Value};
 
 use crate::data::{
     drawn_key, embedding_label, palette_key, search, suggest, thousands, Column, Group, Hit, Info,
-    Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Section, Suggested, Tip, Tips, View,
-    FLAVORS, KINDS, METRICS, NAMED, TESTS,
+    Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Plan, Section, Sketch, Suggested, Tip, Tips,
+    View, FLAVORS, KINDS, METRICS, NAMED, TESTS,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -27,10 +27,11 @@ use crate::theme;
 use crate::ui::dataset::{self, origin_name, Busy, Dataset, Failure, Known, Lost, SAMPLE, SAMPLES};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
-    card, chip, clip, code_block, divide, group, hang, heading, item, keys, label, menu, pill,
-    plot_row, primary, secondary, spaced, swallow, swatch, tab, tip, toggle, Standing,
+    card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, plot_row,
+    primary, secondary, spaced, swallow, swatch, tab, tip, toggle, Standing,
 };
 
+pub mod behind;
 mod closer;
 pub mod grid;
 
@@ -147,6 +148,8 @@ pub struct Viewer {
     passing: Option<usize>,
     ranked: bool,
     code: Option<String>,
+    plan: Option<Arc<Plan>>,
+    sketch: Option<Arc<Sketch>>,
     /// Whether these data were not looked at yet.
     fresh: bool,
 
@@ -175,6 +178,8 @@ pub struct Viewer {
     panel_options: Arc<Vec<Vec<Section>>>,
     /// Whether this is the window's tab for the analysis, and not one for plots.
     pub analysing: bool,
+    /// What is read of the analysis in the place of the plot.
+    reading: Option<behind::Page>,
     /// The empty cell of the grid a plot is being chosen for.
     filling: Option<usize>,
     /// Whether data were opened that the window has not taken note of.
@@ -293,6 +298,8 @@ impl Viewer {
             passing: None,
             ranked: false,
             code: None,
+            plan: None,
+            sketch: None,
             fresh: true,
             error: None,
             saved: None,
@@ -310,6 +317,7 @@ impl Viewer {
             panel_options: Arc::default(),
             analysing: false,
             opened: false,
+            reading: None,
             filling: None,
             grid: Vec::new(),
             panel: None,
@@ -396,6 +404,8 @@ impl Viewer {
             passing: self.passing,
             ranked: self.ranked,
             code: self.code,
+            plan: self.plan,
+            sketch: self.sketch,
         } = known;
         if other {
             self.drawing = None;
@@ -412,6 +422,10 @@ impl Viewer {
             self.reset_zoom();
             self.input.update(cx, |i, cx| i.set_text("", cx));
             self.fresh = true;
+        }
+        if changed {
+            // An analysis was run, to be looked at.
+            self.reading = None;
         }
         if changed && self.info.is_some() {
             self.settle(cx);
@@ -491,6 +505,7 @@ impl Viewer {
                 .collect::<Map<_, _>>(),
             "grid": self.grid,
             "lit": self.lit,
+            "reading": self.reading.map(behind::Page::key),
         })
     }
 
@@ -527,6 +542,7 @@ impl Viewer {
             self.settle(cx);
         }
         self.lit = text("lit");
+        self.reading = text("reading").and_then(|key| behind::Page::from_key(&key));
         cx.notify();
     }
 
@@ -887,6 +903,7 @@ impl Viewer {
             return;
         }
         self.open = None;
+        self.reading = None;
         // Pressing it is a question why it is pale.
         self.error = self
             .why_not(view)
@@ -943,6 +960,7 @@ impl Viewer {
 
     /// Shows a gene: on the cells, and among the genes of the plots that take many.
     pub fn choose_gene(&mut self, gene: &str, cx: &mut Context<Self>) {
+        self.reading = None;
         if self.gene_for_panel(gene) {
             return cx.notify();
         }
@@ -1225,9 +1243,10 @@ impl Viewer {
         }
     }
 
-    /// An empty tab has nothing to adjust.
+    /// An empty tab has nothing to adjust, and over the analysis it is its own settings that
+    /// matter.
     fn has_sidebar(&self) -> bool {
-        theme::sidebar() && self.info.is_some() && !self.is_empty()
+        theme::sidebar() && self.info.is_some() && !self.is_empty() && !self.analysing
     }
 
     /// The view beside the panel, or over it, without the tabs over it and the panel at its
@@ -1690,6 +1709,10 @@ impl Viewer {
                     }
                     "layout" => {
                         this.start_layout(cx);
+                        None
+                    }
+                    "code" | "plan" | "data" => {
+                        this.reading = behind::Page::from_key(&what);
                         None
                     }
                     "adjust" => {
@@ -3517,39 +3540,6 @@ impl Viewer {
         )
     }
 
-    /// The code the analysis runs, beside the settings that write it.
-    fn code_part(&self, code: &str) -> impl IntoElement {
-        let copied = code.to_string();
-        div()
-            .id("code-panel")
-            .size_full()
-            .overflow_y_scroll()
-            .px(px(16.))
-            .pb(px(20.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::ink())
-                            .child("Code"),
-                    )
-                    .child(
-                        secondary("copy-code", "Copy the code").on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
-                        }),
-                    ),
-            )
-            .child(code_block("code", code))
-    }
-
     fn panel(&self, focused: bool, vertical: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = match &self.info {
             Some(info) => self.sections(info, cx),
@@ -3727,11 +3717,7 @@ impl Viewer {
             .bg(theme::surface())
             .border_l_1()
             .border_color(theme::border())
-            .map(|d| match (&self.code, self.analysing) {
-                (Some(code), true) => d.child(self.code_part(code)),
-                (None, true) => d,
-                _ => d.child(self.adjustments(cx)),
-            })
+            .child(self.adjustments(cx))
     }
 
     /// Everything that can be changed of the plot shown: its layers, scales, labels and
@@ -4563,7 +4549,11 @@ impl Viewer {
                             .text_color(theme::faint())
                             .children(log.into_iter().map(|line| div().child(clip(&line, 68)))),
                     )
-                    .children(busy.code.as_ref().map(|c| code_block("running-code", c))),
+                    .children(
+                        busy.code
+                            .as_ref()
+                            .map(|c| crate::ui::code::block("running-code", c, 10., false)),
+                    ),
             )
     }
 
@@ -4924,7 +4914,10 @@ impl Render for Viewer {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.stage(window, cx))
+                    .child(match self.page() {
+                        Some(page) => self.behind(page).into_any_element(),
+                        None => self.stage(window, cx).into_any_element(),
+                    })
                     .children(sidebar),
             )
             .into_any_element();

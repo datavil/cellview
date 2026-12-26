@@ -1,7 +1,8 @@
 //! The palette.
 //!
 //! Paper white, ink black, one weight of hairline; or, dark, the same turned
-//! over. The only saturated colours in the app are the data's.
+//! over. The only saturated colours in the app are the data's, and those that tell the
+//! words of code apart.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -173,6 +174,21 @@ palette! {
 
     /// Placeholders and disabled text.
     faint: hsla(0.1111, 0.0750, 0.6863, 1.00), hsla(0.1111, 0.0500, 0.4200, 1.00);
+
+    /// Strings in code.
+    code_text: hsla(0.4000, 0.4500, 0.3200, 1.00), hsla(0.3700, 0.3200, 0.6300, 1.00);
+
+    /// Numbers in code.
+    code_number: hsla(0.0600, 0.7000, 0.4100, 1.00), hsla(0.0800, 0.6500, 0.6600, 1.00);
+
+    /// Python's own words.
+    code_keyword: hsla(0.9100, 0.5000, 0.4300, 1.00), hsla(0.9100, 0.5000, 0.7200, 1.00);
+
+    /// What is called in code.
+    code_call: hsla(0.6000, 0.6000, 0.4300, 1.00), hsla(0.5800, 0.6000, 0.7200, 1.00);
+
+    /// The names of arguments.
+    code_argument: hsla(0.7500, 0.2500, 0.4700, 1.00), hsla(0.7400, 0.3000, 0.7500, 1.00);
 
     /// Text caret.
     caret: hsla(0.6667, 0.0833, 0.0941, 1.00), hsla(0.1111, 0.1500, 0.9200, 1.00);
