@@ -18,8 +18,8 @@ use serde_json::{json, Map, Value};
 
 use crate::data::{
     drawn_key, embedding_label, palette_key, search, suggest, thousands, Column, Group, Hit, Info,
-    Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Section, Suggested, Tips, View, FLAVORS,
-    KINDS, METRICS, NAMED, TESTS,
+    Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Section, Suggested, Tip, Tips, View,
+    FLAVORS, KINDS, METRICS, NAMED, TESTS,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -64,9 +64,6 @@ const LARGEST: f32 = 4096.;
 const CLOSEST: f32 = 12.;
 /// How many genes a plot of many is given.
 const MANY_GENES: usize = 40;
-
-/// A line of the hover card: a name and its value.
-type Line = (String, String);
 
 /// A plot as it was drawn.
 struct Picture {
@@ -207,7 +204,7 @@ pub struct Viewer {
     drag: Option<Drag>,
     resizing: bool,
     /// What is under the pointer, by name and value, and where the pointer is.
-    hover: Option<(Vec<Line>, Point<Pixels>)>,
+    hover: Option<(Tip, Point<Pixels>)>,
 
     open: Option<Dropdown>,
     /// The menu this press closed, so that a press on its own title leaves it closed.
@@ -1330,7 +1327,7 @@ impl Viewer {
         };
     }
 
-    fn tip_at(&self, at: Point<Pixels>) -> Option<Vec<(String, String)>> {
+    fn tip_at(&self, at: Point<Pixels>) -> Option<Tip> {
         let picture = self.picture.as_ref()?;
         let shown = self.painted.get();
         if !shown.contains(&at) {
@@ -1393,7 +1390,7 @@ impl Viewer {
         if self.drag.as_ref().is_some_and(|d| d.moved) || self.resizing || self.busy.is_some() {
             return;
         }
-        let hover = self.tip_at(e.position).map(|lines| (lines, e.position));
+        let hover = self.tip_at(e.position).map(|tip| (tip, e.position));
         if hover.is_some() || self.hover.is_some() {
             self.hover = hover;
             cx.notify();
@@ -1410,9 +1407,9 @@ impl Viewer {
         if drag.moved || self.view == View::Embedding || self.view.takes_genes() {
             return;
         }
-        let gene = self.tip_at(e.position).and_then(|lines| {
+        let gene = self.tip_at(e.position).and_then(|tip| {
             let genes = &self.info.as_ref()?.genes;
-            lines
+            tip.lines
                 .into_iter()
                 .map(|(_, value)| value)
                 .find(|v| genes.contains(v))
@@ -1646,6 +1643,16 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(value["png"].as_str().unwrap_or_default())?;
     let mut image = image::load_from_memory(&bytes)?.into_rgba8();
+    let (width, height) = (
+        value["width"].as_f64().unwrap_or(1.) as f32,
+        value["height"].as_f64().unwrap_or(1.) as f32,
+    );
+    let scale = image.width() as f32 / width;
+    let tips = Tips::read(value["tooltips"].take(), |x, y| {
+        let pixel = image.get_pixel_checked((x * scale) as u32, (y * scale) as u32)?;
+        let [red, green, blue, there] = pixel.0;
+        (there > 0).then(|| u32::from_be_bytes([0, red, green, blue]))
+    });
     // gpui paints blue first.
     for pixel in image.chunks_exact_mut(4) {
         pixel.swap(0, 2);
@@ -1659,9 +1666,9 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
     Ok(Unpacked {
         picture: Picture {
             image: Arc::new(image),
-            width: value["width"].as_f64().unwrap_or(1.) as f32,
-            height: value["height"].as_f64().unwrap_or(1.) as f32,
-            tips: Tips::read(value["tooltips"].take()),
+            width,
+            height,
+            tips,
             key: String::new(),
         },
         options: serde_json::from_value(value["options"].take())?,
@@ -4347,7 +4354,7 @@ impl Viewer {
     }
 
     fn hover_card(&self, window: &Window) -> Option<gpui::AnyElement> {
-        let (lines, at) = self.hover.as_ref()?;
+        let (said, at) = self.hover.as_ref()?;
         let stage = stage_size(window);
         let left = if theme::vertical() {
             0.
@@ -4373,8 +4380,7 @@ impl Viewer {
                 div()
                     .debug_selector(|| "hover".into())
                     .flex()
-                    .flex_col()
-                    .gap(px(2.))
+                    .gap(px(8.))
                     .px(px(10.))
                     .py(px(7.))
                     .rounded(px(8.))
@@ -4382,27 +4388,41 @@ impl Viewer {
                     .border_1()
                     .border_color(theme::border())
                     .shadow_md()
-                    .children(lines.iter().map(|(name, value)| {
+                    // The colour of the mark, as tall as what is said of it.
+                    .children(said.color.map(|color| {
+                        div()
+                            .flex_none()
+                            .w(px(4.))
+                            .rounded(px(2.))
+                            .bg(gpui::rgb(color))
+                    }))
+                    .child(
                         div()
                             .flex()
-                            .items_baseline()
-                            // The values make a column of their own, at the right.
-                            .justify_between()
-                            .gap(px(16.))
-                            .child(
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(said.lines.iter().map(|(name, value)| {
                                 div()
-                                    .text_size(px(10.))
-                                    .text_color(theme::muted())
-                                    .child(clip(name, 28)),
-                            )
-                            .child(
-                                div()
-                                    .font_family(theme::MONO)
-                                    .text_size(px(10.5))
-                                    .text_color(theme::ink())
-                                    .child(clip(value, 36)),
-                            )
-                    })),
+                                    .flex()
+                                    .items_baseline()
+                                    // The values make a column of their own, at the right.
+                                    .justify_between()
+                                    .gap(px(16.))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme::muted())
+                                            .child(clip(name, 28)),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(theme::MONO)
+                                            .text_size(px(10.5))
+                                            .text_color(theme::ink())
+                                            .child(clip(value, 36)),
+                                    )
+                            })),
+                    ),
             )
             .into_any_element(),
         )
@@ -4678,7 +4698,7 @@ pub struct Seen {
     pub zoom: f32,
     pub error: Option<String>,
     pub picture: Option<String>,
-    pub hover: Option<Vec<(String, String)>>,
+    pub hover: Option<Tip>,
     pub code: Option<String>,
     pub params: Params,
     pub markers: bool,

@@ -10,4 +10,5 @@ variable first, tabs that are views of one dataset, zooming that stays sharp, gg
 comparing any two groups in the volcano plot, saved as a table, and finding doublets with Scrublet,
 within each sample if there are several, to mark or remove them, correcting for batches with Harmony, and
 marker genes by Wilcoxon's test or the t-test, the same in the list, the plots and what is saved, and
-variable genes found in three ways and neighbours by two distances.
+variable genes found in three ways and neighbours by two distances, and what is
+said of a mark under the pointer beside its colour.

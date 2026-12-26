@@ -1200,6 +1200,14 @@ mod tests {
             assert_eq!(now.error, None, "{id}");
             assert!(!pictures.contains(&now.picture), "{id}");
             pictures.push(now.picture);
+            if id == "view-quality" {
+                // Its dots are all of one grey, which is seen in the picture.
+                let mark = view.read_with(cx, |w, cx| w.active().read(cx).some_mark());
+                cx.simulate_mouse_move(mark.unwrap(), None, Modifiers::none());
+                let tip = seen(&view, cx).hover.expect("a card");
+                let [_, r, g, b] = tip.color.unwrap().to_be_bytes();
+                assert!(r.max(g).max(b) < 0x80, "{tip:?}");
+            }
         }
 
         // What was drawn is told from what was not: the violins had no gene.
@@ -1234,8 +1242,9 @@ mod tests {
             .read_with(cx, |w, cx| w.active().read(cx).some_mark())
             .expect("a cell");
         cx.simulate_mouse_move(mark, None, Modifiers::none());
-        let lines = seen(&view, cx).hover.expect("a card");
-        assert!(lines.iter().any(|(name, _)| name == "CST3"), "{lines:?}");
+        let tip = seen(&view, cx).hover.expect("a card");
+        assert!(tip.lines.iter().any(|(name, _)| name == "CST3"), "{tip:?}");
+        assert!(tip.color.is_some());
         cx.run_until_parked();
         assert!(cx.debug_bounds("hover").is_some());
 

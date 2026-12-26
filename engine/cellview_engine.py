@@ -1028,7 +1028,9 @@ class Dataset:
         for layer in drawn.tooltips.get("layers", []):
             if layer["targets"]["kind"] != "points" or not layer.get("lines"):
                 continue
-            layers.append({k: layer[k] for k in ("panel", "targets", "lines")})
+            # The colour of each mark, where the plot gives them different ones.
+            layers.append({k: layer[k] for k in ("panel", "targets", "lines", "marker")
+                           if k in layer})
         for layer in layers:
             layer["targets"].pop("rows", None)
         self._remember_drawn(spec)

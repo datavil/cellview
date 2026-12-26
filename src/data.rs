@@ -865,6 +865,41 @@ impl Look {
 struct RawLayer {
     targets: RawTargets,
     lines: Vec<RawLine>,
+    marker: Option<RawColors>,
+}
+
+/// The colours of the marks, as `#rrggbb`. A code below nought is a mark without one.
+#[derive(Deserialize)]
+struct RawColors {
+    values: Vec<Option<String>>,
+    codes: Vec<i64>,
+}
+
+/// What a mark says, and the colour it is drawn in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tip {
+    pub lines: Vec<(String, String)>,
+    pub color: Option<u32>,
+}
+
+/// The colours of the marks of one layer.
+enum Colors {
+    Each(RawColors),
+    /// They share one, which is not told but can be seen.
+    Same(Option<u32>),
+}
+
+impl Colors {
+    fn of(&self, mark: u32) -> Option<u32> {
+        match self {
+            Colors::Same(color) => *color,
+            Colors::Each(all) => {
+                let code = usize::try_from(*all.codes.get(mark as usize)?).ok()?;
+                let hex = all.values.get(code)?.as_deref()?.strip_prefix('#')?;
+                u32::from_str_radix(hex.get(..6)?, 16).ok()
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -887,17 +922,31 @@ struct RawLine {
 pub struct Tips {
     points: Vec<(f32, f32, f32, u32, u32)>,
     lines: Vec<Vec<RawLine>>,
+    colors: Vec<Colors>,
     squares: std::collections::HashMap<(i32, i32), Vec<u32>>,
 }
 
 const SQUARE: f32 = 16.;
 
 impl Tips {
-    pub fn read(value: Value) -> Tips {
+    /// `seen` is the colour the picture has at a place on the plot.
+    pub fn read(value: Value, seen: impl Fn(f32, f32) -> Option<u32>) -> Tips {
         let layers: Vec<RawLayer> = serde_json::from_value(value).unwrap_or_default();
         let mut tips = Tips::default();
         for (n, layer) in layers.into_iter().enumerate() {
             let t = layer.targets;
+            tips.colors.push(match layer.marker {
+                Some(each) => Colors::Each(each),
+                // Something may be drawn over some of the marks, but not over most.
+                None => {
+                    let mut times = std::collections::HashMap::<u32, usize>::new();
+                    for color in t.x.iter().zip(&t.y).filter_map(|(&x, &y)| seen(x, y)) {
+                        *times.entry(color).or_default() += 1;
+                    }
+                    let most = times.into_iter().max_by_key(|&(color, n)| (n, color));
+                    Colors::Same(most.map(|(color, _)| color))
+                }
+            });
             for (i, ((&x, &y), &r)) in t.x.iter().zip(&t.y).zip(&t.radius).enumerate() {
                 let square = ((x / SQUARE) as i32, (y / SQUARE) as i32);
                 tips.squares
@@ -911,8 +960,8 @@ impl Tips {
         tips
     }
 
-    /// The lines of the nearest point within reach of a place on the plot.
-    pub fn at(&self, x: f32, y: f32) -> Option<Vec<(String, String)>> {
+    /// What the nearest point within reach of a place on the plot says.
+    pub fn at(&self, x: f32, y: f32) -> Option<Tip> {
         let (sx, sy) = ((x / SQUARE) as i32, (y / SQUARE) as i32);
         let mut best: Option<(f32, u32)> = None;
         for square in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (sx + dx, sy + dy))) {
@@ -927,7 +976,7 @@ impl Tips {
             }
         }
         let (_, _, _, layer, i) = self.points[best?.1 as usize];
-        let said = self.lines[layer as usize]
+        let lines = self.lines[layer as usize]
             .iter()
             .filter_map(|line| {
                 let value = line.values.get(*line.codes.get(i as usize)?)?;
@@ -939,7 +988,10 @@ impl Tips {
                 Some((line.label.clone(), value))
             })
             .collect();
-        Some(said)
+        Some(Tip {
+            lines,
+            color: self.colors[layer as usize].of(i),
+        })
     }
 }
 
@@ -1083,17 +1135,47 @@ mod tests {
 
     #[test]
     fn the_nearest_point_under_the_pointer_speaks() {
-        let tips = Tips::read(json!([{
-            "panel": [0, 0, 1, 1],
-            "targets": {"kind": "points", "x": [10., 15.9, 200.], "y": [10., 10., 40.], "radius": [2., 2., 9.]},
-            "lines": [{"label": "leiden", "values": ["0", "1"], "codes": [0, 1, 1]}],
-        }]));
-        let said = |x, y| tips.at(x, y).map(|l| l[0].1.clone());
+        let tips = Tips::read(
+            json!([{
+                "panel": [0, 0, 1, 1],
+                "targets": {"kind": "points", "x": [10., 15.9, 200.], "y": [10., 10., 40.], "radius": [2., 2., 9.]},
+                "lines": [{"label": "leiden", "values": ["0", "1"], "codes": [0, 1, 1]}],
+            }]),
+            |_, _| None,
+        );
+        let said = |x, y| tips.at(x, y).map(|t| t.lines[0].1.clone());
         assert_eq!(said(11., 10.).as_deref(), Some("0"));
         // Across the edge of a square.
         assert_eq!(said(16.5, 10.).as_deref(), Some("1"));
         assert_eq!(said(209., 40.).as_deref(), Some("1"));
         assert_eq!(said(100., 100.), None);
+    }
+
+    #[test]
+    fn a_mark_is_told_with_its_colour() {
+        let layer = |x: [f32; 3], marker: Value| {
+            json!({
+                "targets": {"x": x, "y": [10., 10., 10.], "radius": [2., 2., 2.]},
+                "lines": [{"label": "leiden", "values": ["0"], "codes": [0, 0, 0]}],
+                "marker": marker,
+            })
+        };
+        // Each its own, and one without. Then a layer of one colour, which the picture
+        // shows but for the mark that something covers.
+        let each = json!({"label": null, "values": ["#ff8000", "#0000ff"], "codes": [1, 0, -1]});
+        let tips = Tips::read(
+            json!([
+                layer([10., 50., 90.], each),
+                layer([210., 250., 290.], json!(null))
+            ]),
+            |x, _| Some(if x == 250. { 0xffffff } else { 0x202020 }),
+        );
+        let color = |x| tips.at(x, 10.).unwrap().color;
+        assert_eq!(
+            [10., 50., 90.].map(color),
+            [Some(0xff), Some(0xff8000), None]
+        );
+        assert_eq!([210., 250., 290.].map(color), [Some(0x202020); 3]);
     }
 
     #[test]

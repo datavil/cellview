@@ -412,6 +412,20 @@ print(top["gene_id"][:20].to_list())
         ]
         return {**spec("grid"), "panels": panels, "tune": {"ncol": 3, **tune}}
 
+    def test_marks_are_told_with_their_colours(self):
+        colors = {g["name"]: g["color"].lower()
+                  for g in self.engine.ask("groups", column="leiden")["groups"]}
+        for tune in ({}, {"outline": True, "alpha": 0.4}):
+            cells = self.engine.ask("plot", spec=spec("embedding", tune=tune))["tooltips"][0]
+            named = next(line for line in cells["lines"] if line["label"] == "leiden")
+            groups = [named["values"][i] for i in named["codes"]]
+            marks = [cells["marker"]["values"][i].lower() for i in cells["marker"]["codes"]]
+            self.assertEqual(set(groups), set(colors))
+            self.assertEqual(marks, [colors[g] for g in groups])
+        # The dots of violins are all of one colour, which the window reads off the picture.
+        dots = self.engine.ask("plot", spec=spec("violin", genes=["CST3"]))["tooltips"][0]
+        self.assertNotIn("marker", dots)
+
     def test_plots_are_put_into_a_grid(self):
         first = self.engine.ask("plot", spec=self.grid())
         self.assertEqual(len(first["panels"]), 5)
