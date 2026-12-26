@@ -37,13 +37,13 @@ pub mod grid;
 pub const TOOLBAR: f32 = 36.;
 /// A column of the panel, where there is room for more than one.
 const COLUMN: f32 = 320.;
-/// The room left round a plot for the rows of pills above and below it.
-const ABOVE: f32 = 24.;
+/// The room left round a plot: above it for the hint, and below it for the pills.
+const ABOVE: f32 = 30.;
 /// The row over the analysis, with the plots it is judged by.
 const SHELVES: f32 = 34.;
 /// How wide the panel is that adjusts the plot.
 const SIDEBAR: f32 = 300.;
-const BELOW: f32 = 66.;
+const BELOW: f32 = 56.;
 const ASIDE: f32 = 22.;
 /// How much sharper than the screen a plot magnified this much is drawn. In steps, so a turn
 /// of the wheel does not draw it over and over, and at least a whole step ahead, so the next
@@ -200,6 +200,8 @@ pub struct Viewer {
     closing_in: Option<Task<()>>,
     /// The plot that could not be drawn, and why.
     refused: Option<(String, SharedString)>,
+    /// How tall the pills under the plot are, which take a second row in a narrow view.
+    pills: Rc<Cell<Pixels>>,
     /// Where the plot was last painted.
     painted: Rc<Cell<Bounds<Pixels>>>,
     zoom: f32,
@@ -323,6 +325,7 @@ impl Viewer {
             shapes: None,
             closing_in: None,
             refused: None,
+            pills: Rc::default(),
             painted: Rc::default(),
             zoom: 1.,
             pan: Point::default(),
@@ -1249,11 +1252,12 @@ impl Viewer {
     /// The room for the plot, from the stage's top left corner.
     fn room(&self, window: &Window) -> Bounds<Pixels> {
         let stage = self.stage_size(window);
+        let below = px(BELOW).max(self.pills.get() + px(22.));
         Bounds::new(
             point(px(ASIDE), px(ABOVE)),
             size(
                 (stage.width - px(2. * ASIDE)).max(px(160.)),
-                (stage.height - px(ABOVE + BELOW)).max(px(120.)),
+                (stage.height - px(ABOVE) - below).max(px(120.)),
             ),
         )
     }
@@ -4426,10 +4430,23 @@ impl Viewer {
         if pills.is_empty() {
             return None;
         }
+        // The plot keeps clear of them. Not while it is magnified, when there is a pill more
+        // and the plot goes under them anyway.
+        let whole = (self.zoom - 1.).abs() < 0.001 && self.pan == Point::default();
+        let (known, this) = (self.pills.clone(), cx.entity());
+        let measure = canvas(
+            move |bounds, _, cx| {
+                if whole && known.replace(bounds.size.height) != bounds.size.height {
+                    cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
+                }
+            },
+            |_, _, _, _| {},
+        );
         Some(
             div()
+                .child(measure.absolute().size_full())
                 .absolute()
-                .bottom(px(22.))
+                .bottom(px(10.))
                 .left(px(16.))
                 .right(px(16.))
                 .flex()
@@ -4851,12 +4868,11 @@ impl Viewer {
                     .child(
                         div()
                             .absolute()
-                            .bottom(px(4.))
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .text_size(px(9.5))
+                            .top(px(7.))
+                            .left(px(12.))
+                            .right(px(12.))
+                            .truncate()
+                            .text_size(px(10.))
                             .text_color(theme::faint())
                             .child(match (self.view, &self.chosen) {
                                 (View::Volcano, Some(chosen)) => format!(
