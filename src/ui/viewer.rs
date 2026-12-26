@@ -72,6 +72,8 @@ struct Picture {
     width: f32,
     height: f32,
     tips: Tips,
+    /// The cells of a grid that are empty.
+    blanks: Vec<grid::Empty>,
     key: String,
 }
 
@@ -173,6 +175,8 @@ pub struct Viewer {
     panel_options: Arc<Vec<Vec<Section>>>,
     /// Whether this is the window's tab for the analysis, and not one for plots.
     pub analysing: bool,
+    /// The empty cell of the grid a plot is being chosen for.
+    filling: Option<usize>,
     /// Whether data were opened that the window has not taken note of.
     pub opened: bool,
     /// The plots of the grid, which of them is being changed, and which was taken out of it
@@ -304,6 +308,7 @@ impl Viewer {
             panel_options: Arc::default(),
             analysing: false,
             opened: false,
+            filling: None,
             grid: Vec::new(),
             panel: None,
             taken: None,
@@ -419,7 +424,10 @@ impl Viewer {
             (Some(_), _) if self.analysing => "Analysis".into(),
             (Some(_), _) if self.is_empty() => "New tab".into(),
             (Some(_), _) if self.view == View::Grid => {
-                format!("Grid of {}", self.grid.len()).into()
+                match self.grid.iter().filter(|l| l.view != View::Blank).count() {
+                    0 => "Grid".into(),
+                    n => format!("Grid of {n}").into(),
+                }
             }
             (Some(_), _) => grid::look_name(&self.look(cx)).into(),
             (None, Some(origin)) => origin_name(origin).into(),
@@ -447,6 +455,7 @@ impl Viewer {
     pub fn add_a_plot(&mut self, cx: &mut Context<Self>) {
         if !self.analysing && !self.is_empty() {
             self.open = Some(Dropdown::AddPlot);
+            self.filling = None;
             cx.notify();
         }
     }
@@ -1675,6 +1684,10 @@ impl Viewer {
                         this.clear(cx);
                         None
                     }
+                    "layout" => {
+                        this.start_layout(cx);
+                        None
+                    }
                     "adjust" => {
                         theme::set_sidebar(true);
                         None
@@ -1787,6 +1800,8 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
             width,
             height,
             tips,
+            blanks: serde_json::from_value::<Option<_>>(value["blanks"].take())?
+                .unwrap_or_default(),
             key: String::new(),
         },
         options: serde_json::from_value(value["options"].take())?,
@@ -4373,7 +4388,10 @@ impl Viewer {
                 pills.push(
                     pill(id, name, self.open == Some(which))
                         .debug_selector(move || id.into())
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle(which, cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.filling = None;
+                            this.toggle(which, cx)
+                        }))
                         .into_any_element(),
                 )
             };
@@ -4809,6 +4827,7 @@ impl Viewer {
             })
             .when(loaded && idle, |d| {
                 d.children(self.corner(place, window, cx))
+                    .children(self.empty_cells(place, cx))
                     .children(self.controls(cx))
                     .children(self.hover_card(window))
                     .children(gallery)

@@ -76,7 +76,8 @@ Every file says at its head what it is for. Beyond that:
   not work and says why, so draw through it. Names it may use are in `vocabulary`.
 - A grid is a plot whose spec has `panels`, the specs of others. Each plot's cells are in its
   `tune` as `grid_cols` and `grid_rows`, which `panels_of` takes out before it is drawn.
-  `View::Grid` is not in `KINDS`.
+  `View::Grid` is not in `KINDS`, nor is `View::Blank`, an empty cell: the engine says where
+  those are (`blanks`), also of a plot that cannot be drawn, and the window puts a button there.
 - The picture of a whole plot is at most `LARGEST` pixels; beyond that `look_closer` draws
   the part in sight from the op `shapes`. `assets/fonts/LiberationSans` are ggrust's fonts, so
   its text is the same: update them with ggrust.
@@ -134,7 +135,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `run`, `find:cd3`, `genes`, `add`, `empty`, `full`, `doublets`, `batch`, `more`, `test`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `run`, `find:cd3`, `genes`, `add`, `empty`, `layout`, `full`, `doublets`, `batch`, `more`, `test`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

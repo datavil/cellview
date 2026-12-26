@@ -2282,6 +2282,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    #[gpui::test]
+    fn a_tab_starts_from_an_empty_grid(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("cells");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-t");
+        click(cx, "grid-2x2");
+        let empty = until(&view, cx, "the cells", |s| s.picture.is_some());
+        assert_eq!((empty.grid.len(), empty.error), (4, None));
+        let title = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |w, cx| w.active().read(cx).title(cx).to_string())
+        };
+        assert_eq!(title(cx), "Grid");
+        // The one that is pressed is the one that is filled.
+        let last = cx.debug_bounds("cell-3").unwrap();
+        let first = cx.debug_bounds("cell-0").unwrap();
+        assert!(last.left() > first.right() && last.top() > first.bottom());
+        click(cx, "cell-3");
+        click(cx, "view-scatter");
+        let one = until(&view, cx, "a plot", |s| s.picture != empty.picture);
+        assert_eq!((one.view, one.error), (View::Grid, None));
+        assert!(one.grid[3].starts_with("Counts") && one.grid[0] == "Empty");
+        assert_eq!(title(cx), "Grid of 1");
+        // Without a cell in mind it is the first, and the rest stay where they are.
+        click(cx, "add-plot");
+        click(cx, "view-highest");
+        let two = until(&view, cx, "another", |s| s.picture != one.picture);
+        assert_eq!(two.grid.len(), 4);
+        assert!(two.grid[0].starts_with("Highest") && two.grid[3] == one.grid[3]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn a_window_comes_back_only_where_it_can_be_reached() {
         let room = gpui::size(px(1440.), px(900.));

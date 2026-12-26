@@ -33,6 +33,21 @@ pub(super) fn look_name(look: &Look) -> String {
     }
 }
 
+/// An empty cell of a grid: which of its plots it is for, and where, in the units of the
+/// picture. `why` is what keeps its plot from being drawn, if it has one.
+#[derive(serde::Deserialize)]
+pub(super) struct Empty {
+    panel: usize,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    why: Option<String>,
+}
+
+/// The grids to start from: rows, and columns.
+const LAYOUTS: [(usize, usize); 5] = [(1, 2), (2, 1), (2, 2), (2, 3), (3, 3)];
+
 fn letter(i: usize) -> String {
     char::from(b'A' + i as u8).to_string()
 }
@@ -70,13 +85,127 @@ impl Viewer {
             .collect()
     }
 
-    /// Adds a plot to the grid, as it is now.
-    fn add(&mut self, look: Look, cx: &mut Context<Self>) {
+    /// Adds a plot to the grid, as it is now: to an empty cell if there is any, that being
+    /// filled first. Says where it went.
+    fn add(&mut self, mut look: Look, cx: &mut Context<Self>) -> Option<usize> {
+        cx.notify();
+        let empty = |i: &usize| self.grid.get(*i).is_some_and(|l| l.view == View::Blank);
+        let cell = self
+            .filling
+            .take()
+            .filter(empty)
+            .or_else(|| self.grid.iter().position(|l| l.view == View::Blank));
+        if let Some(i) = cell {
+            for key in PLACE {
+                if let Some(cells) = self.grid[i].tune.get(key) {
+                    look.tune.insert(key.into(), cells.clone());
+                }
+            }
+            self.grid[i] = look;
+            return Some(i);
+        }
         if self.grid.len() == MOST {
             self.error = Some(format!("A grid takes {MOST} plots").into());
-        } else {
-            self.grid.push(look);
+            return None;
         }
+        self.grid.push(look);
+        Some(self.grid.len() - 1)
+    }
+
+    /// Makes the tab a grid with nothing in its cells yet.
+    fn start_grid(&mut self, rows: usize, columns: usize, cx: &mut Context<Self>) {
+        let mut blank = self.look_at(View::Blank, cx);
+        (blank.palette, blank.ramp) = (None, None);
+        blank.tune.clear();
+        self.grid = vec![blank; rows * columns];
+        self.panel = None;
+        let tune = self.tunes.entry(View::Grid).or_default();
+        tune.insert("ncol".into(), json!(columns));
+        cx.notify();
+    }
+
+    /// For a photograph: two rows and columns, with one plot there and one that cannot be.
+    #[cfg(debug_assertions)]
+    pub(super) fn start_layout(&mut self, cx: &mut Context<Self>) {
+        self.clear(cx);
+        self.start_grid(2, 2, cx);
+        self.genes.clear();
+        for view in [View::Embedding, View::Genes] {
+            let look = self.look_at(view, cx);
+            self.add(look, cx);
+        }
+    }
+
+    /// The empty cells of the grid, each with what fills it, or why its plot is not there.
+    pub(super) fn empty_cells(
+        &self,
+        place: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let Some(picture) = self.picture.as_ref().filter(|_| self.has_several()) else {
+            return Vec::new();
+        };
+        let scale = f32::from(place.size.width) / picture.width;
+        let cells = picture.blanks.iter().filter(|c| c.panel < self.grid.len());
+        cells
+            .map(|cell| {
+                const AIR: f32 = 6.;
+                let i = cell.panel;
+                let blank = self.grid[i].view == View::Blank;
+                let (first, then) = match &cell.why {
+                    Some(why) if !blank => (look_name(&self.grid[i]), Some(why.clone())),
+                    // One that was just filled, and is being drawn.
+                    _ if !blank => (look_name(&self.grid[i]), None),
+                    _ => ("+ Add a plot".to_string(), None),
+                };
+                div()
+                    .id(("cell", i))
+                    .debug_selector(move || format!("cell-{i}"))
+                    .absolute()
+                    .left(place.left() + px(cell.x * scale + AIR))
+                    .top(place.top() + px(cell.y * scale + AIR))
+                    .w(px((cell.width * scale - 2. * AIR).max(0.)))
+                    .h(px((cell.height * scale - 2. * AIR).max(0.)))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.))
+                    .p(px(10.))
+                    .rounded(px(10.))
+                    .bg(theme::sunken().opacity(0.6))
+                    .text_size(px(12.5))
+                    .text_color(theme::muted())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                    .child(first)
+                    .children(then.map(|why| {
+                        div()
+                            .max_w(px(300.))
+                            .text_size(px(10.5))
+                            .text_color(theme::muted())
+                            .text_center()
+                            .child(why)
+                    }))
+                    .on_mouse_down(MouseButton::Left, swallow)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.finish_editing(cx);
+                        this.panel = Some(i);
+                        if blank {
+                            this.fill(i, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// Asks which plot an empty cell is to have.
+    fn fill(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.filling = Some(i);
+        self.open = Some(Dropdown::AddPlot);
         cx.notify();
     }
 
@@ -104,7 +233,10 @@ impl Viewer {
                 self.show(View::Grid, cx);
                 self.panel = Some(i);
             }
-            None => self.add(look, cx),
+            None => {
+                self.filling = None;
+                self.add(look, cx);
+            }
         }
     }
 
@@ -305,6 +437,7 @@ impl Viewer {
         self.open = None;
         // One that cannot be drawn says why when it is tried.
         if !beside || self.is_empty() || !self.can_show(view) {
+            self.filling = None;
             return match map {
                 Some(name) => self.show_embedding(name, cx),
                 None => self.show(view, cx),
@@ -322,7 +455,66 @@ impl Viewer {
             }
             self.show(View::Grid, cx);
         }
-        self.add(look, cx);
+        // The panel is about it now, and so is a gene that is chosen next.
+        self.panel = self.add(look, cx).or(self.panel);
+    }
+
+    /// The grids a tab can start from, each as a small picture of its cells.
+    fn layouts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let layouts = LAYOUTS.map(|(rows, columns)| {
+            let cell = || {
+                div()
+                    .flex_1()
+                    .rounded(px(2.))
+                    .bg(theme::faint().opacity(0.55))
+            };
+            let row = || {
+                div()
+                    .flex()
+                    .flex_1()
+                    .gap(px(2.))
+                    .children((0..columns).map(|_| cell()))
+            };
+            let id = format!("grid-{rows}x{columns}");
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id)
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.))
+                .p(px(8.))
+                .rounded(px(7.))
+                .text_size(px(11.))
+                .text_color(theme::muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                .child(
+                    div()
+                        .w(px(48.))
+                        .h(px(36.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .children((0..rows).map(|_| row())),
+                )
+                .child(format!("{rows} × {columns}"))
+                .on_click(cx.listener(move |this, _, _, cx| this.start_grid(rows, columns, cx)))
+        });
+        div()
+            .mt(px(18.))
+            .pt(px(14.))
+            .border_t_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(theme::muted())
+                    .child("Or start with an empty grid"),
+            )
+            .child(div().flex().gap(px(6.)).children(layouts))
     }
 
     /// Every plot there is, by what it is for, in the middle of the view.
@@ -434,6 +626,7 @@ impl Viewer {
                     .child(title),
             )
             .child(div().flex().flex_wrap().gap_y(px(18.)).children(kinds))
+            .when(self.is_empty(), |d| d.child(self.layouts(cx)))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if matches!(this.open, Some(Dropdown::AddPlot | Dropdown::ChangePlot)) {
                     this.shut = this.open.take();
@@ -484,7 +677,15 @@ impl Viewer {
                 .tooltip(tip(hint))
                 .child(sign)
         };
+        // ggrust gives letters to the plots there are, and none to an empty cell.
+        let mut filled = 0;
         let rows = self.grid.iter().enumerate().map(|(i, look)| {
+            let letter = if look.view == View::Blank {
+                "·".to_string()
+            } else {
+                filled += 1;
+                letter(filled - 1)
+            };
             let buttons = [
                 (format!("up-{i}"), "↑", "Earlier"),
                 (format!("down-{i}"), "↓", "Later"),
@@ -512,7 +713,7 @@ impl Viewer {
                         .flex_none()
                         .w(px(12.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(letter(i)),
+                        .child(letter),
                 )
                 .child(
                     div()
@@ -549,14 +750,27 @@ impl Viewer {
             )
             .children(rows)
             .when_some(chosen, |d, i| {
+                let blank = self.grid[i].view == View::Blank;
+                let (name, about) = if blank {
+                    ("Add a plot", "To this cell")
+                } else {
+                    (
+                        "Change what it shows",
+                        "Opens it by itself, to be put back when done",
+                    )
+                };
                 d.child(
                     div().flex().pt(px(6.)).child(
-                        secondary("change-panel", "Change what it shows")
+                        secondary("change-panel", name)
                             .text_size(px(11.))
-                            .tooltip(tip("Opens it by itself, to be put back when done"))
+                            .tooltip(tip(about))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.finish_editing(cx);
-                                this.take_out(i, cx)
+                                if blank {
+                                    this.fill(i, cx)
+                                } else {
+                                    this.take_out(i, cx)
+                                }
                             })),
                     ),
                 )

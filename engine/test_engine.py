@@ -545,9 +545,33 @@ print(top["gene_id"][:20].to_list())
         bad = self.grid()
         bad["panels"][1]["genes"] = []
         bad["panels"][1]["by"] = None
-        message = self.engine.wait(self.engine.post("plot", spec=bad))
+        # The others are drawn all the same, and its cell says why it is empty. Saved it is not.
+        blanks = self.engine.ask("plot", spec=bad)["blanks"]
+        self.assertEqual([b["panel"] for b in blanks], [1])
+        self.assertTrue(blanks[0]["why"])
+        path = str(Path(self.folder.name) / "bad.png")
+        message = self.engine.wait(self.engine.post("save_plot", spec={**bad, "path": path}))
         self.assertIn("Plot B of the grid", message["error"])
         self.assertIn("Add plots", self.engine.wait(self.engine.post("plot", spec=spec("grid")))["error"])
+
+    def test_a_grid_can_start_empty(self):
+        blank, plot = {"view": "blank"}, {"view": "sizes", "group": "leiden"}
+        more = {"tune": {"ncol": 2, "text_size": 1}, "width": 800, "height": 600}
+        empty = self.engine.ask("plot", spec=spec("grid", panels=[blank] * 4, **more))
+        self.assertEqual([b["panel"] for b in empty["blanks"]], [0, 1, 2, 3])
+        self.assertEqual([b["why"] for b in empty["blanks"]], [None] * 4)
+        # Where ggrust puts the last of four, measured in a picture.
+        last = {k: empty["blanks"][3][k] for k in ("x", "y", "width", "height")}
+        self.assertEqual(last, {"x": 402, "y": 302, "width": 392, "height": 292})
+        wide = {"view": "blank", "tune": {"grid_cols": 2}}
+        some = self.engine.ask("plot", spec=spec("grid", panels=[plot, blank, wide], **more))
+        self.assertEqual([(b["panel"], b["width"]) for b in some["blanks"]], [(1, 392), (2, 788)])
+        self.assertEqual([p[0]["title"] for p in some["panels"]], ["Place in the grid"] * 3)
+        path = Path(self.folder.name) / "some.py"
+        self.engine.ask("save_script", path=str(path), spec=spec("grid", panels=[plot, blank], **more))
+        self.assertIn("ggrust.gggrid([plot_a, None]", path.read_text("utf-8"))
+        nothing = spec("grid", panels=[blank], path=str(path.with_suffix(".png")), **more)
+        self.assertIn("empty", self.engine.wait(self.engine.post("save_plot", spec=nothing))["error"])
 
     def test_any_part_of_a_plot_can_be_drawn_from_its_shapes(self):
         for one in (spec("embedding"), spec("heatmap", genes=["CST3"]), self.grid()):

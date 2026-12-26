@@ -39,7 +39,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Marker genes** by Wilcoxon's test or the t-test, chosen over the groups. The list, the
   plots of markers, the volcano plot, the tables and the script all go by the one chosen.
 - **Grids** of any of these together, up to sixteen: press “Add a plot” under a plot to
-  put another beside it. Each takes as many columns and rows as you give it and keeps
+  put another beside it, or start a tab from an empty grid, such as 2 × 2, and fill its cells. Each takes as many columns and rows as you give it and keeps
   its own settings; the whole has letters, a title, gaps and shared legends.
 - **Genes** are suggested most variable first: in the panel, when the search is
   opened with `⌘F`, and among the names that match what is typed.

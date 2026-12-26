@@ -1024,9 +1024,12 @@ class Dataset:
 
         width, height, scale = self.size_of(spec)
         sound, trouble = self.sound(spec)
+        faults: dict[int, str] = {}
+        if spec["view"] == "grid":
+            sound, faults = self.drawable(sound)
         plot = self.figure(sound) + ggsize(width, height)
         if spec["view"] == "grid":
-            said = self.grid_options(spec)
+            said = {**self.grid_options(spec), "blanks": self.blanks(sound, faults, width, height)}
         else:
             theme = self.themes[self.key_of(sound)]
             said = {"options": self.options(spec, theme=theme, trouble=trouble)}
@@ -1085,7 +1088,10 @@ class Dataset:
         from ggrust import ggsize
 
         width, height, _ = self.size_of(spec)
-        plot = self.figure(self.sound(spec)[0]) + ggsize(width, height)
+        sound = self.sound(spec)[0]
+        if spec["view"] == "grid":
+            sound = self.drawable(sound)[0]
+        plot = self.figure(sound) + ggsize(width, height)
         text = str(plot.to_svg())
         # As many shapes as that would take the window's memory.
         return {"svg": text if len(text) < MOST_SHAPES else None}
@@ -1134,11 +1140,54 @@ class Dataset:
             out["guides"] = "collect"
         return out
 
+    def drawable(self, spec: dict) -> tuple[dict, dict[int, str]]:
+        """A grid with the cells left empty whose plots cannot be drawn, and why they cannot, by
+        their place. So one of them does not keep the others from being seen."""
+        panels, faults = list(spec.get("panels") or []), {}
+        for number, (one, _) in enumerate(self.panels_of(spec)):
+            if one["view"] == "blank":
+                continue
+            try:
+                self.figure(self.sound(one)[0])
+            except Exception as error:  # noqa: BLE001 (typed code may do anything)
+                faults[number] = explain(error)
+                panels[number] = {**panels[number], "view": "blank"}
+        return {**spec, "panels": panels}, faults
+
+    def blanks(self, spec: dict, faults: dict[int, str], width: int, height: int) -> list[dict]:
+        """Where the empty cells of a grid are, for the window to offer plots there."""
+        layout = self.grid_layout(spec)
+        tune = tuning.cleaned(tuning.grid_options(1, 1), spec.get("tune"))
+        rows = layout["design"].split("\n")
+        # What ggrust leaves around the plots, between them, and for what is written.
+        edge, across, down = 6, layout.get("hspace", 4), layout.get("vspace", 4)
+        top = edge + 18 * ("title" in tune) + 21 * ("subtitle" in tune)
+        bottom = edge + 15 * ("caption" in tune)
+        wide = (width - 2 * edge - across * (len(rows[0]) - 1)) / len(rows[0])
+        tall = (height - top - bottom - down * (len(rows) - 1)) / len(rows)
+        out = []
+        for number, (one, _) in enumerate(self.panels_of(spec)):
+            if one["view"] != "blank":
+                continue
+            mark = chr(65 + number)
+            ys = [y for y, row in enumerate(rows) if mark in row]
+            x, columns = rows[ys[0]].index(mark), rows[ys[0]].count(mark)
+            out.append({
+                "panel": number,
+                "x": edge + x * (wide + across), "y": top + ys[0] * (tall + down),
+                "width": columns * wide + (columns - 1) * across,
+                "height": len(ys) * tall + (len(ys) - 1) * down,
+                "why": faults.get(number),
+            })
+        return out
+
     def grid_options(self, spec: dict) -> dict:
         panels = self.panels_of(spec)
         columns = columns_for(sum(w * h for _, (w, h) in panels))
 
         def listed(one: dict) -> list[dict]:
+            if one["view"] == "blank":
+                return []
             sound, trouble = self.sound(one)
             return self.options(one, theme=self.themes.get(self.key_of(sound), {}), trouble=trouble)
 
@@ -1157,6 +1206,9 @@ class Dataset:
             raise Problem("Add plots to the grid to see them together.")
         figures = []
         for number, (one, _) in enumerate(panels):
+            if one["view"] == "blank":
+                figures.append(None)
+                continue
             try:
                 plot = self.figure(self.sound(one)[0])
                 # The grid sets things of its plots, and these are kept for other pictures.
@@ -1172,10 +1224,13 @@ class Dataset:
 
     def script_grid(self, spec: dict) -> list[str]:
         panels = self.panels_of(spec)
-        if not panels:
+        if all(one["view"] == "blank" for one, _ in panels):
             raise Problem("Add plots to the grid first: there is none to write down yet.")
         out, names = ["whole = atlas", ""], []
         for number, (one, _) in enumerate(panels):
+            if one["view"] == "blank":
+                names.append("None")
+                continue
             name = f"plot_{chr(97 + number)}"
             names.append(name)
             out += [*self.script_plot(one), *self.script_changes(one), f"{name} = plot"]
@@ -1552,6 +1607,8 @@ class Dataset:
         from ggrust import ggsave, ggsize
 
         self.refuse_faults(spec)
+        if spec["view"] == "grid" and all(p["view"] == "blank" for p, _ in self.panels_of(spec)):
+            raise Problem("Add plots to the grid first: it is empty.")
         plot = self.figure(spec) + ggsize(int(spec["width"]), int(spec["height"]))
         options = {} if spec["path"].lower().endswith(".svg") else {"scale": float(spec["scale"])}
         return {"path": ggsave(plot, spec["path"], **options)}

@@ -406,6 +406,8 @@ pub enum View {
     Highest,
     /// Several of the others together. Not among the kinds, as it has a tab of its own.
     Grid,
+    /// A cell of a grid that has no plot yet.
+    Blank,
 }
 
 impl Serialize for View {
@@ -479,11 +481,14 @@ impl View {
             View::Scatter => "scatter",
             View::Highest => "highest",
             View::Grid => "grid",
+            View::Blank => "blank",
         }
     }
 
     pub fn from_key(key: &str) -> Option<View> {
-        View::all().chain([View::Grid]).find(|v| v.key() == key)
+        View::all()
+            .chain([View::Grid, View::Blank])
+            .find(|v| v.key() == key)
     }
 
     pub fn label(self) -> &'static str {
@@ -509,6 +514,7 @@ impl View {
             View::Scatter => "Counts and genes",
             View::Highest => "Highest expressed",
             View::Grid => "Grid",
+            View::Blank => "Empty",
         }
     }
 
@@ -535,6 +541,7 @@ impl View {
             View::Scatter => "Cells by their counts and genes",
             View::Highest => "The genes that take most of a cell's counts",
             View::Grid => "Several plots in one picture",
+            View::Blank => "A cell of a grid with no plot yet",
         }
     }
 
@@ -816,7 +823,7 @@ impl Look {
                     json!({"min_genes": min_genes, "max_genes": max_genes, "max_mito": max_mito}),
                 );
             }
-            View::Elbow | View::Highest | View::Grid => {}
+            View::Elbow | View::Highest | View::Grid | View::Blank => {}
             _ => {
                 put("group", json!(self.group));
                 if self.view.takes_genes() {
