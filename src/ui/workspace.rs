@@ -1818,6 +1818,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn samples_are_chosen_to_look_within_and_to_correct_for(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("batches");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        let made = std::process::Command::new(std::env::var("CELLVIEW_PYTHON").unwrap())
+            .arg("-c")
+            .arg(
+                "import sys, anndata; d = anndata.read_h5ad('samples/pbmc3k.h5ad'); \
+                 d.obs['donor'] = ['ab'[i % 2] for i in range(d.n_obs)]; d.write_h5ad(sys.argv[1])",
+            )
+            .arg(&data)
+            .status();
+        assert!(made.unwrap().success());
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+
+        click(cx, "doublets-more");
+        click(cx, "doublet-batch");
+        click(cx, "doublet-batch-1");
+        click(cx, "batch");
+        assert!(seen(&view, cx).menu);
+        click(cx, "batch-1");
+        let now = seen(&view, cx);
+        assert!(!now.menu);
+        assert_eq!(now.params.doublet_batch.as_deref(), Some("donor"));
+        assert_eq!(now.params.batch.as_deref(), Some("donor"));
+        click(cx, "batch");
+        click(cx, "batch-0");
+        assert_eq!(seen(&view, cx).params.batch, None);
+        click(cx, "batch");
+        click(cx, "batch-1");
+        click(cx, "analyse");
+        let now = until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        assert_eq!(
+            (now.error, now.params.batch.as_deref()),
+            (None, Some("donor"))
+        );
+        click(cx, "view-X_pca_harmony");
+        let now = until(&view, cx, "the corrected components", |_| true);
+        assert_eq!(now.error, None);
+        assert!(now.drawn.contains("embedding:X_pca_harmony"));
+    }
+
+    #[gpui::test]
     fn a_file_that_cannot_be_read_says_so(cx: &mut TestAppContext) {
         let (view, cx) = open(cx);
         cx.simulate_input("/nowhere/cells.h5ad");

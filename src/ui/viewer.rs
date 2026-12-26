@@ -90,7 +90,8 @@ enum Dropdown {
     Against,
     Palette,
     AddPlot,
-    /// What doublets are looked for within.
+    /// The samples doublets are looked for within, and those corrected for.
+    DoubletBatch,
     Batch,
     /// The choices of an option, by its section and its place there.
     Option(usize, usize),
@@ -1559,6 +1560,10 @@ impl Viewer {
                         this.turn(Knob::Doublets, true, cx);
                     }
                     this.parts = HashSet::from([Part::Cutoffs]);
+                    this.open = Some(Dropdown::DoubletBatch);
+                }
+                if what == "batch" {
+                    this.parts = HashSet::from([Part::Steps]);
                     this.open = Some(Dropdown::Batch);
                 }
                 if what == "run" {
@@ -2956,17 +2961,6 @@ impl Viewer {
 
     /// What is done with the doublets, once they are looked for.
     fn doublet_part(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = |name: &'static str, id: &'static str, about: &'static str| {
-            div().flex().items_center().h(px(24.)).child(
-                div()
-                    .id(id)
-                    .flex_1()
-                    .text_size(px(11.))
-                    .text_color(theme::text())
-                    .tooltip(tip(about))
-                    .child(name),
-            )
-        };
         let remove = self.params.remove_doublets;
         div()
             .ml(px(5.))
@@ -2976,7 +2970,7 @@ impl Viewer {
             .flex()
             .flex_col()
             .child(
-                row(
+                setting_row(
                     "Remove them",
                     "remove-doublets-name",
                     "Off, they are only marked: colour the map by predicted_doublet to see them",
@@ -2998,34 +2992,50 @@ impl Viewer {
             )
             .when(!info.batches.is_empty(), |d| {
                 d.child(
-                    row(
+                    setting_row(
                         "Look within",
                         "doublet-batch-name",
                         "Cells of two samples cannot be one doublet, so choose the column with the samples",
                     )
-                    .child(self.batch_choices(info, cx)),
+                    .child(self.batch_choices(
+                        Dropdown::DoubletBatch,
+                        "doublet-batch",
+                        "all cells",
+                        info,
+                        |p| &mut p.doublet_batch,
+                        cx,
+                    )),
                 )
             })
     }
 
-    fn batch_choices(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
-        let chosen = self.params.doublet_batch.clone();
-        let name = |c: &Option<String>| c.as_ref().map_or("all cells".into(), |c| clip(c, 18));
-        let list = (self.open == Some(Dropdown::Batch)).then(|| {
+    /// The columns that could say which sample a cell is from, for a setting that takes one
+    /// of them or `none`.
+    fn batch_choices(
+        &self,
+        which: Dropdown,
+        selector: &'static str,
+        none: &'static str,
+        info: &Info,
+        setting: fn(&mut Params) -> &mut Option<String>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let chosen = setting(&mut self.params.clone()).clone();
+        let name = |c: &Option<String>| c.as_ref().map_or(none.into(), |c| clip(c, 18));
+        let list = (self.open == Some(which)).then(|| {
             let columns = info.batches.iter().cloned().map(Some);
             let items = std::iter::once(None).chain(columns).enumerate();
             let items = items.map(|(i, column)| {
-                let id = SharedString::from(format!("batch-{i}"));
-                item(id, name(&column), column == chosen).on_click(cx.listener(
-                    move |this, _, _, cx| {
+                let id = format!("{selector}-{i}");
+                let place = id.clone();
+                item(SharedString::from(id), name(&column), column == chosen)
+                    .debug_selector(move || place)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.open = None;
-                        let params = Params {
-                            doublet_batch: column.clone(),
-                            ..this.params.clone()
-                        };
+                        let mut params = this.params.clone();
+                        *setting(&mut params) = column.clone();
                         this.set_params(params, cx)
-                    },
-                ))
+                    }))
             });
             let card = menu(170.).relative().top_0().left_0().child(
                 div()
@@ -3043,8 +3053,8 @@ impl Viewer {
             .relative()
             .child(
                 div()
-                    .id("doublet-batch")
-                    .debug_selector(|| "doublet-batch".into())
+                    .id(selector)
+                    .debug_selector(move || selector.into())
                     .px(px(6.))
                     .py(px(1.5))
                     .rounded(px(4.))
@@ -3055,15 +3065,16 @@ impl Viewer {
                     .hover(|s| s.bg(theme::border()))
                     .on_mouse_down(MouseButton::Left, swallow)
                     .child(format!("{} ▾", name(&chosen)))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.finish_editing(cx);
-                        this.toggle(Dropdown::Batch, cx)
+                        this.toggle(which, cx)
                     })),
             )
             .children(list.map(|list| hang(list, false)))
     }
 
     fn step_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let info = info.clone();
         let analysed = info.analysed;
         // Whether only the resolution differs from the analysis shown.
         let only_clusters = analysed && {
@@ -3089,7 +3100,25 @@ impl Viewer {
                 div()
                     .flex()
                     .flex_col()
-                    .children(Knob::STEPS.map(|k| this.knob_row(k, cx)))
+                    .children(Knob::FIRST.map(|k| this.knob_row(k, cx)))
+                    .when(!info.batches.is_empty(), |d| {
+                        d.child(
+                            setting_row(
+                                "Correct for batch",
+                                "batch-name",
+                                "Harmony brings the groups of this column together on the map and in the clusters. It can also hide what truly differs between them",
+                            )
+                            .child(this.batch_choices(
+                                Dropdown::Batch,
+                                "batch",
+                                "off",
+                                &info,
+                                |p| &mut p.batch,
+                                cx,
+                            )),
+                        )
+                    })
+                    .children(Knob::THEN.map(|k| this.knob_row(k, cx)))
                     .child(
                         div()
                             .pt(px(10.))
@@ -3282,6 +3311,19 @@ impl Viewer {
             .when(!vertical, |d| d.h_full().w(px(1.)))
             .child(grip)
     }
+}
+
+/// The name of a setting, with room for what sets it at the right.
+fn setting_row(name: &'static str, id: &'static str, about: &'static str) -> gpui::Div {
+    div().flex().items_center().h(px(24.)).child(
+        div()
+            .id(id)
+            .flex_1()
+            .text_size(px(11.))
+            .text_color(theme::text())
+            .tooltip(tip(about))
+            .child(name),
+    )
 }
 
 fn column_note(c: &Column) -> String {

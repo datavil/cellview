@@ -84,6 +84,9 @@ DEFAULTS = {
     "doublet_batch": None,
     "n_top_genes": 2000,
     "n_components": 50,
+    # The column whose groups are batches to correct for. Never chosen for the user: what
+    # differs between samples can be what they are about.
+    "batch": None,
     "n_neighbors": 15,
     "min_dist": 0.5,
     "resolution": 1.0,
@@ -703,17 +706,24 @@ class Dataset:
             return self.passing(p) - self.shown.count_cells()
         return int(self.column("predicted_doublet").sum() or 0)
 
+    def _samples(self, column: str):
+        """Which sample each cell of the file is from, where all of them have one."""
+        import polars as pl
+
+        of = self.raw.pull(column)
+        if of.null_count():
+            raise Problem(f"Some cells have no {column}, so it cannot say which sample each is "
+                          "from. Choose another column, or none.")
+        return of.cast(pl.String)
+
     def _refuse_small_batches(self, p: dict) -> None:
         """Say which sample is too small to look for doublets in, before the run fails on it."""
         import polars as pl
 
         column = p["doublet_batch"]
         cells = self.quality()
-        of = self.raw.pull(column) if column else pl.repeat("the data", cells.height, eager=True)
-        if of.null_count():
-            raise Problem(f"Some cells have no {column}, so doublets cannot be looked for within "
-                          "each. Choose another column, or all cells together.")
-        sizes = cells.with_columns(of.cast(pl.String).alias("of")).filter(self.passes(p))
+        of = self._samples(column) if column else pl.repeat("the data", cells.height, eager=True)
+        sizes = cells.with_columns(of.alias("of")).filter(self.passes(p))
         few = sizes["of"].value_counts().filter(pl.col("count") <= DOUBLET_COMPONENTS).sort("of")
         if few.height:
             name, count = few.row(0)
@@ -738,6 +748,8 @@ class Dataset:
                 "The analysis starts from raw counts or log-normalised values, "
                 "and this file has neither."
             )
+        if p["batch"]:
+            self._samples(p["batch"])
         code = self.steps(p)
         return self._planned(code, self.start or self.raw), p, code
 
@@ -803,10 +815,17 @@ class Dataset:
         genes = min(int(p["n_top_genes"]), len(self.raw_genes()))
         width = max(min(int(p["n_components"]), kept - 1, int(p["n_top_genes"]) - 1), 2)
         near = max(min(int(p["n_neighbors"]), kept - 1), 2)
+        batch, close = p["batch"], "X_pca"
+        within = f", batch_key={quoted(batch)}" if batch else ""
         plan += [
-            f".hvg(layer={quoted(layer)}, n_top_genes={genes})",
+            f".hvg(layer={quoted(layer)}, n_top_genes={genes}{within})",
             f'.pca(layer={quoted(layer)}, into="X_pca", n_components={width}, seed=0)',
-            f'.neighbors("X_pca", n_neighbors={near})',
+        ]
+        if batch:
+            close = "X_pca_harmony"
+            plan.append(f'.harmony_integrate({quoted(batch)}, "X_pca", into="{close}", seed=0)')
+        plan += [
+            f'.neighbors("{close}", n_neighbors={near})',
             f'.umap(into="X_umap", min_dist={float(p["min_dist"])}, seed=0)',
             self.leiden(p["resolution"]),
         ]
@@ -855,9 +874,9 @@ class Dataset:
     def analyse(self, params: dict, report) -> dict:
         report("Checking the cells")
         plan, p, code = self.plan(params)
-        text = "Filtering, normalising, PCA, neighbours, UMAP and clusters"
-        if p["doublets"] is not None and self.counts is not None:
-            text = "Filtering, doublets, normalising, PCA, neighbours, UMAP and clusters"
+        doublets = "doublets, " if p["doublets"] is not None and self.counts is not None else ""
+        batch = "batch correction, " if p["batch"] else ""
+        text = f"Filtering, {doublets}normalising, PCA, {batch}neighbours, UMAP and clusters"
         report(text, code="\n".join(code))
         store = self._run(plan, report, text)
         self.params = p

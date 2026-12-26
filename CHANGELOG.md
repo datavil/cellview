@@ -8,4 +8,4 @@ twenty kinds of plots in tabs by what they are for, grids of several, a panel th
 plot's layers and the settings of each, its scales, labels and theme, arguments and layers typed as Python, genes suggested most
 variable first, tabs that are views of one dataset, zooming that stays sharp, ggrust's palettes, and saving plots, data, markers and a Python script, samples to download from the start page, and
 comparing any two groups in the volcano plot, saved as a table, and finding doublets with Scrublet,
-within each sample if there are several, to mark or remove them.
+within each sample if there are several, to mark or remove them, and correcting for batches with Harmony.

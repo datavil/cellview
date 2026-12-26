@@ -131,7 +131,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `run`, `find:cd3`, `genes`, `add`, `doublets`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `run`, `find:cd3`, `genes`, `add`, `doublets`, `batch`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

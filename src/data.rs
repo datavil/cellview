@@ -135,6 +135,8 @@ pub struct Params {
     pub doublet_batch: Option<String>,
     pub n_top_genes: f64,
     pub n_components: f64,
+    /// The column whose groups are batches to correct for.
+    pub batch: Option<String>,
     pub n_neighbors: f64,
     pub min_dist: f64,
     pub resolution: f64,
@@ -152,6 +154,7 @@ impl Default for Params {
             doublet_batch: None,
             n_top_genes: 2000.,
             n_components: 50.,
+            batch: None,
             n_neighbors: 15.,
             min_dist: 0.5,
             resolution: 1.,
@@ -181,13 +184,9 @@ impl Knob {
         Knob::MaxMito,
         Knob::MinCells,
     ];
-    pub const STEPS: [Knob; 5] = [
-        Knob::TopGenes,
-        Knob::Components,
-        Knob::Neighbors,
-        Knob::MinDist,
-        Knob::Resolution,
-    ];
+    /// Before the batches are corrected, and after.
+    pub const FIRST: [Knob; 2] = [Knob::TopGenes, Knob::Components];
+    pub const THEN: [Knob; 3] = [Knob::Neighbors, Knob::MinDist, Knob::Resolution];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -608,6 +607,7 @@ pub fn embedding_label(name: &str) -> String {
         "umap" => "UMAP".into(),
         "pca" => "PCA".into(),
         "tsne" => "t-SNE".into(),
+        "pca_harmony" => "PCA, corrected".into(),
         other => other.to_string(),
     }
 }
@@ -1033,13 +1033,16 @@ mod tests {
     }
 
     #[test]
-    fn settings_kept_before_doublets_were_looked_for_are_read() {
+    fn settings_kept_before_there_were_as_many_are_read() {
         let mut kept = json!(Params::default());
         let fields = kept.as_object_mut().unwrap();
-        fields.retain(|name, _| !name.contains("doublet"));
+        fields.retain(|name, _| !name.contains("doublet") && name != "batch");
         fields.insert("resolution".into(), json!(0.4));
         let read: Params = serde_json::from_value(kept).unwrap();
-        assert_eq!((read.resolution, read.doublets), (0.4, None));
+        assert_eq!(
+            (read.resolution, read.doublets, read.batch),
+            (0.4, None, None)
+        );
     }
 
     #[test]

@@ -802,6 +802,40 @@ print(top["gene_id"][:20].to_list())
             layer="counts", batch_key="donor", expected_doublet_rate=0.05, seed=0)
         self.assertEqual(found, alone.pull("predicted_doublet").sum())
 
+    def test_batches_are_corrected_as_harmony_does(self):
+        import cytoplex as cp
+        import numpy as np
+
+        path = self.with_samples("batches.h5ad", lambda i: "ab"[i % 2])
+        opened = self.engine.ask("open", data="bat", path=str(path))
+        # It is never chosen for the user.
+        self.assertIsNone(opened["params"]["batch"])
+        plain = self.engine.ask("passing", data="bat", params={})["code"]
+        self.assertNotIn("harmony", plain)
+        params = {"batch": "donor"}
+        shown = self.engine.ask("passing", data="bat", params=params)["code"]
+        self.assertIn('n_top_genes=2000, batch_key="donor")', shown)
+        self.assertIn('.neighbors("X_pca_harmony", n_neighbors=15)', shown)
+        done = self.engine.ask("analyse", data="bat", params=params)
+        self.assertEqual([m["code"] for m in self.engine.progress if "code" in m], [shown])
+        self.assertIn("X_pca_harmony", done["embeddings"])
+        self.assertEqual(done["params"]["batch"], "donor")
+        self.engine.ask("plot", data="bat", spec=spec("embedding", embedding="X_pca_harmony"))
+        # The correction is of the components, which are kept as they were beside it.
+        saved = Path(self.folder.name) / "batches.cpx"
+        self.engine.ask("save_data", data="bat", path=str(saved))
+        atlas = cp.scan(saved)
+        alone = atlas.harmony_integrate("donor", "X_pca", into="again", seed=0)
+        now, before = (atlas.embedding(n).to_numpy() for n in ("X_pca_harmony", "X_pca"))
+        np.testing.assert_allclose(now, alone.embedding("again").to_numpy(), atol=1e-4)
+        self.assertGreater(np.abs(now - before).max(), 0.1)
+        # The clusters can be found again, still of the corrected cells.
+        again = self.engine.ask("cluster", data="bat", resolution=2.0)
+        self.assertEqual((again["params"]["batch"], again["analysed"]), ("donor", True))
+        # Without it, nothing of the correction is left.
+        off = self.engine.ask("analyse", data="bat", params={})
+        self.assertNotIn("X_pca_harmony", off["embeddings"])
+
     def test_a_sample_too_small_for_doublets_is_named(self):
         path = self.with_samples("small.h5ad", lambda i: "few" if i < 20 else "many")
         self.engine.ask("open", data="few", path=str(path))
@@ -810,8 +844,9 @@ print(top["gene_id"][:20].to_list())
         self.assertIn("Only 20 cells of few pass", said)
         path = self.with_samples("none.h5ad", lambda i: None if i < 20 else "ab"[i % 2])
         self.engine.ask("open", data="none", path=str(path))
-        said = self.engine.wait(self.engine.post("analyse", data="none", params=params))["error"]
-        self.assertIn("Some cells have no donor", said)
+        for params in (params, {"batch": "donor"}):
+            said = self.engine.wait(self.engine.post("analyse", data="none", params=params))["error"]
+            self.assertIn("Some cells have no donor", said)
 
     def test_the_saved_script_gives_the_same_clusters(self):
         folder = Path(self.folder.name) / "script"

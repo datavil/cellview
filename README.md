@@ -22,6 +22,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   give the share expected: in all cells together or within each sample, to be marked or removed.
 - **Analysis** in one press: normalisation, variable genes, PCA, neighbours, UMAP and
   Leiden clusters. The clusters can be found again at another resolution without the rest.
+  Samples can be corrected for with Harmony: choose the column that names them. That moves
+  the map and the clusters, and leaves the values of the genes as they are.
   The Cytoplex code is shown while it runs, and “Code” under the settings has it before.
 - **Plots**, in tabs over the view by what they are for: dimensional reduction (UMAP, PCA,
   density, genes side by side, co-expression, elbow), distribution (violin, box, ridge,
