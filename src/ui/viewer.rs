@@ -960,19 +960,17 @@ impl Viewer {
             None => Vec::new(),
         };
         self.highlight = 0;
-        self.listing = self.info.is_some() && !text.trim().is_empty() && !looks_like_path(&text);
         cx.notify();
     }
 
-    /// Lists the genes that vary most, for want of a name to look for.
+    /// Opens the search, with the genes that vary most for want of a name to look for.
     fn offer_genes(&mut self, cx: &mut Context<Self>) {
         self.typed(cx);
-        self.listing |= !self.hits.is_empty();
+        self.listing = self.info.is_some();
     }
 
     fn step_hit(&mut self, by: isize, cx: &mut Context<Self>) {
         if !self.hits.is_empty() {
-            self.listing = true;
             let n = self.hits.len() as isize;
             self.highlight = (self.highlight as isize + by).rem_euclid(n) as usize;
             cx.notify();
@@ -990,6 +988,7 @@ impl Viewer {
             return;
         }
         if self.info.is_none() || looks_like_path(&text) {
+            self.listing = false;
             return self.open_path(expand(&text), cx);
         }
         self.pick_hit(self.highlight, cx);
@@ -1539,15 +1538,15 @@ impl Viewer {
 }
 
 /// `CELLVIEW_SHOW=save` opens that menu by itself, `hover` reads out a cell and
-/// `find:cd3` types into the search field, `genes` lists those offered, `zoom:8` magnifies
+/// `find:cd3` searches for that, `genes` opens the search, `zoom:8` magnifies
 /// and `panel:1` chooses a plot of the grid: for photographing what a pointer brings up.
 /// Not in a release.
 #[cfg(debug_assertions)]
 impl Viewer {
-    pub fn show_off(&mut self, what: String, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
+    pub fn show_off(&mut self, what: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.open = match what.as_str() {
                     "open" => Some(Dropdown::Open),
                     "analysis" => Some(Dropdown::Analysis),
@@ -1600,12 +1599,13 @@ impl Viewer {
                     this.magnify(times.parse().unwrap_or(1.), cx);
                 }
                 if what == "genes" {
-                    this.offer_genes(cx);
+                    this.focus_input(window, cx);
                 }
                 if let Some(i) = what.strip_prefix("panel:") {
                     this.panel = i.parse().ok();
                 }
                 if let Some(text) = what.strip_prefix("find:") {
+                    this.focus_input(window, cx);
                     this.input
                         .update(cx, |i, cx| i.set_text(text.to_string(), cx));
                 }
@@ -2115,29 +2115,18 @@ impl Viewer {
             )
     }
 
-    fn search_field(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let text = self.input.read(cx).text().to_string();
-        let empty = text.trim().is_empty();
-        let path = self.info.is_none() || looks_like_path(&text);
-        let ready = if path { !empty } else { !self.hits.is_empty() };
-        let hint = match (&self.info, empty) {
-            (None, _) => "h5ad, 10x h5 or folder, zarr or cpx; or drop it here",
-            (Some(_), true) if self.listing => "The genes that vary most among the cells",
-            (Some(_), true) => "Colours the cells, and joins the gene plots",
-            (Some(_), false) if path => "↵ to open it here",
-            (Some(_), false) => "↑↓ to choose · ↵ to show · esc to close",
-        };
+    /// Where the path of a file is typed, while none is open.
+    fn path_field(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let empty = self.input.read(cx).text().trim().is_empty();
         div()
-            .relative()
             .flex()
             .flex_col()
             .gap(px(8.))
             .px(px(20.))
             .child(
                 div()
-                    .id("search-field")
-                    .debug_selector(|| "search-field".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.offer_genes(cx)))
+                    .id("path-field")
+                    .debug_selector(|| "path-field".into())
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -2176,13 +2165,13 @@ impl Viewer {
                             .items_center()
                             .rounded(px(6.))
                             .text_size(px(11.))
-                            .when(ready, |d| {
+                            .when(!empty, |d| {
                                 d.bg(theme::ink())
                                     .text_color(theme::on_ink())
                                     .cursor_pointer()
                                     .hover(|s| s.opacity(0.86))
                             })
-                            .when(!ready, |d| {
+                            .when(empty, |d| {
                                 d.border_1()
                                     .border_color(theme::border())
                                     .text_color(theme::faint())
@@ -2195,11 +2184,8 @@ impl Viewer {
                 div()
                     .text_size(px(10.5))
                     .text_color(theme::faint())
-                    .child(hint),
+                    .child("h5ad, 10x h5 or folder, zarr or cpx; or drop it here"),
             )
-            .when(self.listing, |d| {
-                d.child(deferred(self.results(&text, cx)).with_priority(2))
-            })
     }
 
     /// The place of a gene among the highly variable ones.
@@ -2209,7 +2195,17 @@ impl Viewer {
         ranked.into_iter().position(|g| g == gene).map(|i| i + 1)
     }
 
-    fn results(&self, text: &str, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The search for genes and columns, over the window while it is open.
+    fn search_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let text = self.input.read(cx).text().trim().to_string();
+        let path = looks_like_path(&text);
+        let hint = if path {
+            "↵ to open it here"
+        } else if text.is_empty() {
+            "The genes that vary most among the cells · ↑↓ to choose · ↵ to show"
+        } else {
+            "↑↓ to choose · ↵ to show · esc to close"
+        };
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         // Twelve at a time, with the one chosen always among them.
         let from = self.highlight.saturating_sub(11);
@@ -2246,13 +2242,11 @@ impl Viewer {
                     .into_any_element(),
             );
         }
-        div()
-            .absolute()
-            .top(px(44.))
-            .left(px(20.))
-            .w(px(280.))
-            .p(px(4.))
-            .rounded(px(9.))
+        let card = div()
+            .debug_selector(|| "search".into())
+            .w(px(420.))
+            .p(px(6.))
+            .rounded(px(11.))
             .bg(theme::surface())
             .border_1()
             .border_color(theme::border())
@@ -2264,17 +2258,42 @@ impl Viewer {
                 this.listing = false;
                 cx.notify();
             }))
-            .children(rows)
-            .when(self.hits.is_empty(), |d| {
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(9.))
+                    .text_size(px(14.))
+                    .text_color(theme::text())
+                    .child(self.input.clone()),
+            )
+            .child(divide())
+            .when(!path, |d| d.children(rows))
+            .when(!path && !text.is_empty() && self.hits.is_empty(), |d| {
                 d.child(
                     div()
                         .px(px(10.))
                         .py(px(8.))
                         .text_size(px(11.))
                         .text_color(theme::faint())
-                        .child(format!("Nothing is called “{}”", clip(text.trim(), 24))),
+                        .child(format!("Nothing is called “{}”", clip(&text, 24))),
                 )
             })
+            .child(
+                div()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .text_size(px(10.5))
+                    .text_color(theme::faint())
+                    .child(hint),
+            );
+        div()
+            .absolute()
+            .top(px(TOOLBAR + SHELVES))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(card)
     }
 
     fn status(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -2737,7 +2756,7 @@ impl Viewer {
                             div()
                                 .text_size(px(10.5))
                                 .text_color(theme::faint())
-                                .child("Dots, Heatmap, Matrix and Stacked draw the marker genes of each group. Search for genes to draw those."),
+                                .child(format!("Dots, Heatmap, Matrix and Stacked draw the marker genes of each group. Press {} to search for genes and draw those.", theme::keys("⌘F"))),
                         )
                         .children(offered)
                         .into_any_element();
@@ -3389,7 +3408,9 @@ impl Viewer {
                 .h_full()
                 .bg(theme::surface())
                 .child(self.masthead())
-                .child(self.search_field(focused, cx))
+                .when(self.info.is_none(), |d| {
+                    d.child(self.path_field(focused, cx))
+                })
                 .child(
                     div()
                         .id("panel")
@@ -3408,6 +3429,25 @@ impl Viewer {
                         ),
                 );
         }
+        // The first column is for the path and what went wrong: gone when there is neither.
+        let first = (self.info.is_none() || status.is_some()).then(|| {
+            div()
+                .id("band-search")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(14.))
+                .w(px(COLUMN))
+                .h_full()
+                .pt(px(18.))
+                .pb(px(16.))
+                .border_r_1()
+                .border_color(theme::border())
+                .when(self.info.is_none(), |d| {
+                    d.child(self.path_field(focused, cx))
+                })
+                .children(status.map(|s| div().px(px(20.)).child(s)))
+        });
         div()
             .id("side")
             .flex()
@@ -3415,22 +3455,7 @@ impl Viewer {
             .w_full()
             .h(px(theme::band_height()))
             .bg(theme::surface())
-            .child(
-                div()
-                    .id("band-search")
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(px(14.))
-                    .w(px(COLUMN))
-                    .h_full()
-                    .pt(px(18.))
-                    .pb(px(16.))
-                    .border_r_1()
-                    .border_color(theme::border())
-                    .child(self.search_field(focused, cx))
-                    .children(status.map(|s| div().px(px(20.)).child(s))),
-            )
+            .children(first)
             .child(
                 div()
                     .id("panel")
@@ -4576,7 +4601,16 @@ impl Viewer {
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_up(window, cx);
-        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
+        let mut focused = self.input.read(cx).focus_handle(cx).is_focused(window);
+        // With data the field is there only while the search is open. Keys pressed in one
+        // that is not drawn would go nowhere, and a search left by its tab is over.
+        if self.info.is_some() && focused != self.listing {
+            self.listing = false;
+            if focused {
+                window.focus(&self.focus);
+                focused = false;
+            }
+        }
         let vertical = theme::vertical();
         let panel = self.panel(focused, vertical, cx).into_any_element();
         let divider = self.divider(vertical, cx).into_any_element();
@@ -4618,6 +4652,7 @@ impl Render for Viewer {
             vec![panel, divider, stage]
         };
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -4639,6 +4674,9 @@ impl Render for Viewer {
                     .overflow_hidden()
                     .children(parts),
             )
+            .when(self.listing, |d| {
+                d.child(deferred(self.search_card(cx)).with_priority(3))
+            })
     }
 }
 

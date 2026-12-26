@@ -96,6 +96,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-s", SaveData, None),
         KeyBinding::new("secondary-r", Analyse, None),
         KeyBinding::new("secondary-f", Find, None),
+        // On a Mac too, where the line above is ⌘F.
+        KeyBinding::new("ctrl-f", Find, None),
         KeyBinding::new("secondary-0", ResetView, None),
         KeyBinding::new("secondary-=", ZoomIn, None),
         KeyBinding::new("secondary--", ZoomOut, None),
@@ -1235,9 +1237,15 @@ mod tests {
 
         // A gene is found by a part of its name, and colours the cells.
         // Those that vary most are offered before a name is typed, and by the panel.
-        click(cx, "search-field");
+        for (keys, open) in [("secondary-f", true), ("escape", false), ("ctrl-f", true)] {
+            cx.simulate_keystrokes(keys);
+            assert_eq!(seen(&view, cx).listing, open, "{keys}");
+        }
+        // A press beside it closes it, and the keys still work after.
+        cx.simulate_click(point(px(700.), px(700.)), Modifiers::default());
+        assert!(!seen(&view, cx).listing);
+        cx.simulate_keystrokes("secondary-f");
         let offered = seen(&view, cx);
-        assert!(offered.listing);
         assert_eq!(offered.hits[..3], ["PPBP", "LYZ", "S100A9"]);
         assert!(cx.debug_bounds("offer-0").is_some());
         cx.simulate_input("cst3");

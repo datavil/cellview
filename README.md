@@ -40,8 +40,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Grids** of any of these together, up to sixteen: press “Add to grid” under a plot, or
   add them in the Grid tab. Each takes as many columns and rows as you give it and keeps
   its own settings; the whole has letters, a title, gaps and shared legends.
-- **Genes** are suggested most variable first: in the panel, when the search field is
-  pressed, and among the names that match what is typed.
+- **Genes** are suggested most variable first: in the panel, when the search is
+  opened with `⌘F`, and among the names that match what is typed.
 - **Colours** are ggrust's palettes, all of them: for groups the journals' (ggsci),
   ColorBrewer's and its own; for numbers ColorBrewer's and the viridis family. The menu
   under a plot has those that plot can take. Press a group to light it up on the map.
@@ -81,7 +81,7 @@ samples to download do.
 |---|---|
 | `⌘O` `⌘N` | open a file in this window, new window |
 | `⌘T` `⌘W` | another view of the data, close it |
-| `⌘F` | search genes and columns |
+| `⌘F` | search genes and columns (`Ctrl F` works on a Mac too) |
 | `⌘R` | run the analysis |
 | `⌘S` `⇧⌘S` | save the plot, save the data |
 | `⌥⌘1` to `⌥⌘9`, `⌥⌘0` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality; the grid |

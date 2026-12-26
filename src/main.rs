@@ -142,7 +142,8 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
             }
             #[cfg(debug_assertions)]
             if let Ok(what) = std::env::var("CELLVIEW_SHOW") {
-                this.active().update(cx, |tab, cx| tab.show_off(what, cx));
+                this.active()
+                    .update(cx, |tab, cx| tab.show_off(what, window, cx));
             }
         });
         view
