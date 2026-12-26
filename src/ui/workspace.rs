@@ -1785,6 +1785,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn doublets_are_marked_and_then_removed(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("doublets");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+
+        // There is nothing to do with them until they are looked for.
+        assert!(cx.debug_bounds("remove-doublets").is_none());
+        click(cx, "doublets-more");
+        assert_eq!(seen(&view, cx).params.doublets, Some(5.));
+        // This file has no samples to choose from.
+        assert!(cx.debug_bounds("doublet-batch").is_none());
+        click(cx, "analyse");
+        let marked = until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        assert_eq!((marked.cells, marked.error), (marked.passing, None));
+
+        // The analysis folds the cutoffs away.
+        click(cx, "part-cutoffs");
+        click(cx, "remove-doublets");
+        click(cx, "analyse");
+        let now = until(&view, cx, "fewer cells", |s| s.cells != s.passing);
+        assert!(now.cells < marked.cells);
+        assert_eq!(now.error, None);
+    }
+
+    #[gpui::test]
     fn a_file_that_cannot_be_read_says_so(cx: &mut TestAppContext) {
         let (view, cx) = open(cx);
         cx.simulate_input("/nowhere/cells.h5ad");

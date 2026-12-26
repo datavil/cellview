@@ -755,6 +755,64 @@ print(top["gene_id"][:20].to_list())
         again = self.engine.ask("open", data="m", path=str(path))
         self.assertEqual((again["analysed"], again["layer"]), (True, done["layer"]))
 
+    def with_samples(self, name, of):
+        """The sample with a column that says where each cell is from."""
+        import anndata
+
+        data = anndata.read_h5ad(SAMPLE)
+        data.obs["donor"] = [of(i) for i in range(data.n_obs)]
+        data.obs["same"] = "one"
+        path = Path(self.folder.name) / name
+        data.write_h5ad(path)
+        return path
+
+    def test_doublets_are_marked_or_removed(self):
+        copy = Path(self.folder.name) / "doublets.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        opened = self.engine.ask("open", data="dbl", path=str(copy))
+        self.assertEqual((opened["doublets"], opened["batches"]), (None, []))
+        # scanpy 1.12 calls 43 to 45 of these cells, or 32, by the seed.
+        marked = self.engine.ask("analyse", data="dbl", params={"doublets": 5})
+        self.assertEqual(marked["cells"], 2700)
+        self.assertTrue(30 <= marked["doublets"] <= 50, marked["doublets"])
+        self.assertIn("predicted_doublet", [c["name"] for c in marked["columns"]])
+        self.assertEqual(self.engine.ask("plot", data="dbl", spec=spec(
+            "embedding", by="predicted_doublet"))["width"], 700)
+        params = {"doublets": 5, "remove_doublets": True}
+        removed = self.engine.ask("analyse", data="dbl", params=params)
+        self.assertEqual(removed["doublets"], marked["doublets"])
+        self.assertEqual(removed["cells"], 2700 - marked["doublets"])
+        # It is known again when the file is opened the next time, and is in the script.
+        self.engine.post("close", data="dbl")
+        again = self.engine.ask("open", data="dbl2", path=str(copy))
+        self.assertEqual(again["doublets"], marked["doublets"])
+        to = Path(self.folder.name) / "doublets.py"
+        self.engine.ask("save_script", data="dbl2", spec=spec("embedding"), path=str(to))
+        self.assertIn('.scrublet(layer="counts", expected_doublet_rate=0.05, seed=0)',
+                      to.read_text("utf-8"))
+
+    def test_doublets_are_looked_for_within_samples(self):
+        import cytoplex as cp
+
+        path = self.with_samples("donors.h5ad", lambda i: "ab"[i % 2])
+        self.assertEqual(self.engine.ask("open", data="don", path=str(path))["batches"], ["donor"])
+        params = {"doublets": 5, "doublet_batch": "donor", "min_genes": None, "min_cells": None}
+        found = self.engine.ask("analyse", data="don", params=params)["doublets"]
+        alone = cp.scan(path).scrublet(
+            layer="counts", batch_key="donor", expected_doublet_rate=0.05, seed=0)
+        self.assertEqual(found, alone.pull("predicted_doublet").sum())
+
+    def test_a_sample_too_small_for_doublets_is_named(self):
+        path = self.with_samples("small.h5ad", lambda i: "few" if i < 20 else "many")
+        self.engine.ask("open", data="few", path=str(path))
+        params = {"doublets": 5, "doublet_batch": "donor"}
+        said = self.engine.wait(self.engine.post("analyse", data="few", params=params))["error"]
+        self.assertIn("Only 20 cells of few pass", said)
+        path = self.with_samples("none.h5ad", lambda i: None if i < 20 else "ab"[i % 2])
+        self.engine.ask("open", data="none", path=str(path))
+        said = self.engine.wait(self.engine.post("analyse", data="none", params=params))["error"]
+        self.assertIn("Some cells have no donor", said)
+
     def test_the_saved_script_gives_the_same_clusters(self):
         folder = Path(self.folder.name) / "script"
         folder.mkdir()

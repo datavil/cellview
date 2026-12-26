@@ -18,7 +18,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   and grid; the analysis, the cutoffs and the names of groups are the same in all. Opening
   another file replaces the data for every tab; `⌘N` opens a window for a second one.
 - **Quality control** with cutoffs drawn on the plots, a live count of the cells that
-  pass, and cutoffs suggested from the data.
+  pass, and cutoffs suggested from the data. Doublets are looked for with Scrublet if you
+  give the share expected: in all cells together or within each sample, to be marked or removed.
 - **Analysis** in one press: normalisation, variable genes, PCA, neighbours, UMAP and
   Leiden clusters. The clusters can be found again at another resolution without the rest.
   The Cytoplex code is shown while it runs, and “Code” under the settings has it before.

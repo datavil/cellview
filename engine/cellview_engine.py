@@ -78,12 +78,19 @@ DEFAULTS = {
     "max_genes": None,
     "max_mito": None,
     "min_cells": 3,
+    # How many doublets are expected, in percent. They are looked for only where it is given.
+    "doublets": None,
+    "remove_doublets": False,
+    "doublet_batch": None,
     "n_top_genes": 2000,
     "n_components": 50,
     "n_neighbors": 15,
     "min_dist": 0.5,
     "resolution": 1.0,
 }
+
+# Scrublet's components, which each sample has to have more cells than.
+DOUBLET_COMPONENTS = 30
 
 
 def send(message: dict) -> None:
@@ -605,6 +612,8 @@ class Dataset:
             "layer_kind": self.layer_says,
             "analysed": self.params is not None,
             "has_counts": self.counts is not None,
+            "batches": self.batches(),
+            "doublets": self.doublets_found(),
             "has_graph": any(g["name"] == "connectivities" for g in self.schema["graphs"]),
             "params": self.params or DEFAULTS,
             "names": self.names,
@@ -663,9 +672,13 @@ class Dataset:
         }
 
     def passing(self, params: dict):
+        return self.quality().filter(self.passes(params)).height
+
+    @staticmethod
+    def passes(params: dict):
+        """Whether a cell of `quality` is within the cutoffs."""
         import polars as pl
 
-        table = self.quality()
         keep = pl.lit(True)
         if params.get("min_genes") is not None:
             keep &= pl.col("n_genes_by_counts") >= params["min_genes"]
@@ -673,7 +686,41 @@ class Dataset:
             keep &= pl.col("n_genes_by_counts") <= params["max_genes"]
         if params.get("max_mito") is not None:
             keep &= pl.col("pct_counts_mt") <= params["max_mito"]
-        return table.filter(keep).height
+        return keep
+
+    def batches(self) -> list[str]:
+        """The columns of the file that could say which sample a cell is from."""
+        read = {c["name"] for c in self.raw.schema()["cells"]["columns"]}
+        return [c["name"] for c in self.columns()
+                if c["kind"] == "groups" and c["groups"] > 1 and c["name"] in read]
+
+    def doublets_found(self) -> int | None:
+        """How many doublets the analysis shown found, whether they are marked or gone."""
+        p = {**DEFAULTS, **(self.params or {})}
+        if p["doublets"] is None or self.counts is None:
+            return None
+        if p["remove_doublets"]:
+            return self.passing(p) - self.shown.count_cells()
+        return int(self.column("predicted_doublet").sum() or 0)
+
+    def _refuse_small_batches(self, p: dict) -> None:
+        """Say which sample is too small to look for doublets in, before the run fails on it."""
+        import polars as pl
+
+        column = p["doublet_batch"]
+        cells = self.quality()
+        of = self.raw.pull(column) if column else pl.repeat("the data", cells.height, eager=True)
+        if of.null_count():
+            raise Problem(f"Some cells have no {column}, so doublets cannot be looked for within "
+                          "each. Choose another column, or all cells together.")
+        sizes = cells.with_columns(of.cast(pl.String).alias("of")).filter(self.passes(p))
+        few = sizes["of"].value_counts().filter(pl.col("count") <= DOUBLET_COMPONENTS).sort("of")
+        if few.height:
+            name, count = few.row(0)
+            raise Problem(f"Only {count} cells of {name} pass the cutoffs, and doublets are looked "
+                          f"for among more than {DOUBLET_COMPONENTS}. "
+                          + ("Look within all cells together, or turn doublets off." if column
+                             else "Loosen the cutoffs, or turn doublets off."))
 
     # -- the analysis --------------------------------------------------------------------
 
@@ -684,6 +731,8 @@ class Dataset:
             kept = self.passing(p)
             if kept < 10:
                 raise Problem(f"Only {kept} cells pass these cutoffs. Loosen them and try again.")
+            if p["doublets"] is not None:
+                self._refuse_small_batches(p)
         elif self._start_layer() is None:
             raise Problem(
                 "The analysis starts from raw counts or log-normalised values, "
@@ -730,6 +779,16 @@ class Dataset:
                 plan.append(f'.filter(cell_col("n_genes_by_counts") <= {int(p["max_genes"])})')
             if p["max_mito"] is not None:
                 plan.append(f'.filter(cell_col("pct_counts_mt") <= {float(p["max_mito"])})')
+            if p["doublets"] is not None:
+                within = p["doublet_batch"]
+                within = f"batch_key={quoted(within)}, " if within else ""
+                rate = round(float(p["doublets"]) / 100, 6)
+                plan.append(f".scrublet(layer={quoted(self.counts)}, {within}"
+                            f"expected_doublet_rate={rate}, seed=0)")
+                if p["remove_doublets"]:
+                    # A cell too poor to be scored was not found to be one.
+                    called = 'cell_col("predicted_doublet")'
+                    plan.append(f".filter({called}.is_null() | ~{called})")
             if p["min_cells"]:
                 plan.append(f".filter(qc.cells_detected() >= {int(p['min_cells'])})")
             plan += [
@@ -797,6 +856,8 @@ class Dataset:
         report("Checking the cells")
         plan, p, code = self.plan(params)
         text = "Filtering, normalising, PCA, neighbours, UMAP and clusters"
+        if p["doublets"] is not None and self.counts is not None:
+            text = "Filtering, doublets, normalising, PCA, neighbours, UMAP and clusters"
         report(text, code="\n".join(code))
         store = self._run(plan, report, text)
         self.params = p

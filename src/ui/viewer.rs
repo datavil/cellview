@@ -90,6 +90,8 @@ enum Dropdown {
     Against,
     Palette,
     AddPlot,
+    /// What doublets are looked for within.
+    Batch,
     /// The choices of an option, by its section and its place there.
     Option(usize, usize),
 }
@@ -1552,6 +1554,13 @@ impl Viewer {
                     this.show_code = true;
                     this.parts = HashSet::from([Part::Steps]);
                 }
+                if what == "doublets" {
+                    if this.params.doublets.is_none() {
+                        this.turn(Knob::Doublets, true, cx);
+                    }
+                    this.parts = HashSet::from([Part::Cutoffs]);
+                    this.open = Some(Dropdown::Batch);
+                }
                 if what == "run" {
                     this.analyse(cx);
                 }
@@ -2880,6 +2889,7 @@ impl Viewer {
     }
 
     fn cutoff_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let info = info.clone();
         let read = info.cells_read;
         let note = self.passing.map(|n| {
             if n == read {
@@ -2888,6 +2898,21 @@ impl Viewer {
                 format!("{} of {} pass", thousands(n), thousands(read))
             }
         });
+        // Here, as the part is folded once the analysis is done. Only while what decides
+        // on the cells is as it was then.
+        let cells = |p: &Params| {
+            let cutoffs = (p.min_genes, p.max_genes, p.max_mito);
+            let within = p.doublet_batch.clone();
+            (cutoffs, p.doublets, p.remove_doublets, within)
+        };
+        let found = info
+            .doublets
+            .filter(|_| cells(&info.params) == cells(&self.params));
+        let note = match (note, found) {
+            (Some(note), Some(1)) => Some(format!("{note}, 1 doublet")),
+            (Some(note), Some(n)) => Some(format!("{note}, {} doublets", thousands(n))),
+            (note, _) => note,
+        };
         let suggested = self
             .suggested
             .clone()
@@ -2903,6 +2928,10 @@ impl Viewer {
                     .flex()
                     .flex_col()
                     .children(Knob::CUTOFFS.map(|k| this.knob_row(k, cx)))
+                    .child(this.knob_row(Knob::Doublets, cx))
+                    .when(this.params.doublets.is_some(), |d| {
+                        d.child(this.doublet_part(&info, cx))
+                    })
                     .children(suggested.map(|s| {
                         let mut words = Vec::new();
                         if let Some(genes) = s.max_genes {
@@ -2923,6 +2952,115 @@ impl Viewer {
                     .into_any_element()
             },
         )
+    }
+
+    /// What is done with the doublets, once they are looked for.
+    fn doublet_part(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = |name: &'static str, id: &'static str, about: &'static str| {
+            div().flex().items_center().h(px(24.)).child(
+                div()
+                    .id(id)
+                    .flex_1()
+                    .text_size(px(11.))
+                    .text_color(theme::text())
+                    .tooltip(tip(about))
+                    .child(name),
+            )
+        };
+        let remove = self.params.remove_doublets;
+        div()
+            .ml(px(5.))
+            .pl(px(9.))
+            .border_l_1()
+            .border_color(theme::border())
+            .flex()
+            .flex_col()
+            .child(
+                row(
+                    "Remove them",
+                    "remove-doublets-name",
+                    "Off, they are only marked: colour the map by predicted_doublet to see them",
+                )
+                .child(
+                    div()
+                        .id("remove-doublets")
+                        .debug_selector(|| "remove-doublets".into())
+                        .cursor_pointer()
+                        .child(toggle(remove))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let params = Params {
+                                remove_doublets: !remove,
+                                ..this.params.clone()
+                            };
+                            this.set_params(params, cx)
+                        })),
+                ),
+            )
+            .when(!info.batches.is_empty(), |d| {
+                d.child(
+                    row(
+                        "Look within",
+                        "doublet-batch-name",
+                        "Cells of two samples cannot be one doublet, so choose the column with the samples",
+                    )
+                    .child(self.batch_choices(info, cx)),
+                )
+            })
+    }
+
+    fn batch_choices(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
+        let chosen = self.params.doublet_batch.clone();
+        let name = |c: &Option<String>| c.as_ref().map_or("all cells".into(), |c| clip(c, 18));
+        let list = (self.open == Some(Dropdown::Batch)).then(|| {
+            let columns = info.batches.iter().cloned().map(Some);
+            let items = std::iter::once(None).chain(columns).enumerate();
+            let items = items.map(|(i, column)| {
+                let id = SharedString::from(format!("batch-{i}"));
+                item(id, name(&column), column == chosen).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.open = None;
+                        let params = Params {
+                            doublet_batch: column.clone(),
+                            ..this.params.clone()
+                        };
+                        this.set_params(params, cx)
+                    },
+                ))
+            });
+            let card = menu(170.).relative().top_0().left_0().child(
+                div()
+                    .id("batches")
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .max_h(px(300.))
+                    .overflow_y_scroll()
+                    .children(items),
+            );
+            self.closing(card, cx)
+        });
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("doublet-batch")
+                    .debug_selector(|| "doublet-batch".into())
+                    .px(px(6.))
+                    .py(px(1.5))
+                    .rounded(px(4.))
+                    .text_size(px(10.5))
+                    .text_color(theme::ink())
+                    .bg(theme::sunken())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::border()))
+                    .on_mouse_down(MouseButton::Left, swallow)
+                    .child(format!("{} ▾", name(&chosen)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.finish_editing(cx);
+                        this.toggle(Dropdown::Batch, cx)
+                    })),
+            )
+            .children(list.map(|list| hang(list, false)))
     }
 
     fn step_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {

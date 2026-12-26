@@ -26,6 +26,10 @@ pub struct Info {
     /// Whether the analysis was made here.
     pub analysed: bool,
     pub has_counts: bool,
+    /// The columns of the file that could say which sample a cell is from.
+    pub batches: Vec<String>,
+    /// How many doublets the analysis found, where it looked for them.
+    pub doublets: Option<usize>,
     pub params: Params,
     /// Names given to groups, by the column they are the groups of.
     pub names: BTreeMap<String, BTreeMap<String, String>>,
@@ -116,12 +120,19 @@ impl Info {
 }
 
 /// The settings of the analysis, under the names Cytoplex gives them.
+/// An analysis kept from before a setting came to be has the usual value of it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Params {
     pub min_genes: Option<f64>,
     pub max_genes: Option<f64>,
     pub max_mito: Option<f64>,
     pub min_cells: Option<f64>,
+    /// The share of doublets expected, in percent. Nothing looks for none.
+    pub doublets: Option<f64>,
+    pub remove_doublets: bool,
+    /// The column whose groups are each searched for doublets alone.
+    pub doublet_batch: Option<String>,
     pub n_top_genes: f64,
     pub n_components: f64,
     pub n_neighbors: f64,
@@ -136,6 +147,9 @@ impl Default for Params {
             max_genes: None,
             max_mito: None,
             min_cells: Some(3.),
+            doublets: None,
+            remove_doublets: false,
+            doublet_batch: None,
             n_top_genes: 2000.,
             n_components: 50.,
             n_neighbors: 15.,
@@ -152,6 +166,7 @@ pub enum Knob {
     MaxGenes,
     MaxMito,
     MinCells,
+    Doublets,
     TopGenes,
     Components,
     Neighbors,
@@ -180,6 +195,7 @@ impl Knob {
             Knob::MaxGenes => "max-genes",
             Knob::MaxMito => "max-mito",
             Knob::MinCells => "min-cells",
+            Knob::Doublets => "doublets",
             Knob::TopGenes => "top-genes",
             Knob::Components => "components",
             Knob::Neighbors => "neighbors",
@@ -194,6 +210,7 @@ impl Knob {
             Knob::MaxGenes => "Most genes in a cell",
             Knob::MaxMito => "Most mitochondrial, %",
             Knob::MinCells => "Fewest cells with a gene",
+            Knob::Doublets => "Expected doublets, %",
             Knob::TopGenes => "Variable genes",
             Knob::Components => "Principal components",
             Knob::Neighbors => "Neighbours",
@@ -208,6 +225,9 @@ impl Knob {
             Knob::MaxGenes => "Cells with more genes are taken for doublets",
             Knob::MaxMito => "Cells with a larger share are taken for dying",
             Knob::MinCells => "Genes seen in fewer cells are left out",
+            Knob::Doublets => {
+                "Two cells read as one, found by Scrublet. About 0.8% for every 1,000 cells of a 10x run"
+            }
             Knob::TopGenes => "The genes that vary most, which the components are made from",
             Knob::Components => "How many principal components the neighbours are found in",
             Knob::Neighbors => "Fewer shows fine structure, more the broad one",
@@ -223,6 +243,7 @@ impl Knob {
             Knob::MaxGenes => (100., 100., 50_000.),
             Knob::MaxMito => (0.5, 0., 100.),
             Knob::MinCells => (1., 0., 10_000.),
+            Knob::Doublets => (0.5, 0.1, 50.),
             Knob::TopGenes => (250., 50., 20_000.),
             Knob::Components => (5., 2., 200.),
             Knob::Neighbors => (5., 2., 200.),
@@ -238,6 +259,7 @@ impl Knob {
             Knob::MaxGenes => 2500.,
             Knob::MaxMito => 5.,
             Knob::MinCells => 3.,
+            Knob::Doublets => 5.,
             _ => 1.,
         }
     }
@@ -248,6 +270,7 @@ impl Knob {
             Knob::MaxGenes => p.max_genes,
             Knob::MaxMito => p.max_mito,
             Knob::MinCells => p.min_cells,
+            Knob::Doublets => p.doublets,
             Knob::TopGenes => Some(p.n_top_genes),
             Knob::Components => Some(p.n_components),
             Knob::Neighbors => Some(p.n_neighbors),
@@ -273,6 +296,7 @@ impl Knob {
             Knob::MaxGenes => p.max_genes = value,
             Knob::MaxMito => p.max_mito = value,
             Knob::MinCells => p.min_cells = value,
+            Knob::Doublets => p.doublets = value,
             _ => {
                 let Some(v) = value else { return };
                 match self {
@@ -1006,6 +1030,16 @@ mod tests {
             Knob::Resolution.step(&mut p, true);
         }
         assert_eq!(Knob::Resolution.show(&p), "1.3");
+    }
+
+    #[test]
+    fn settings_kept_before_doublets_were_looked_for_are_read() {
+        let mut kept = json!(Params::default());
+        let fields = kept.as_object_mut().unwrap();
+        fields.retain(|name, _| !name.contains("doublet"));
+        fields.insert("resolution".into(), json!(0.4));
+        let read: Params = serde_json::from_value(kept).unwrap();
+        assert_eq!((read.resolution, read.doublets), (0.4, None));
     }
 
     #[test]
