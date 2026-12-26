@@ -871,6 +871,60 @@ print(top["gene_id"][:20].to_list())
         off = self.engine.ask("analyse", data="bat", params={})
         self.assertNotIn("X_pca_harmony", off["embeddings"])
 
+    def test_variable_genes_and_distances_are_found_as_chosen(self):
+        import cytoplex as cp
+        import numpy as np
+
+        copy = Path(self.folder.name) / "ways.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        self.engine.ask("open", data="ways", path=str(copy))
+        usual = self.engine.ask("passing", data="ways", params={})["code"]
+        self.assertNotIn("flavor", usual)
+        self.assertNotIn("metric", usual)
+        found = {}
+        for flavor, layer in (("cell_ranger", "log1p"), ("seurat_v3", "counts")):
+            params = {"flavor": flavor, "metric": "cosine"}
+            shown = self.engine.ask("passing", data="ways", params=params)["code"]
+            # Seurat's third way is of the counts, and wrong of anything else.
+            self.assertIn(f'.hvg(layer="{layer}", flavor="{flavor}", n_top_genes=2000)', shown)
+            self.assertIn('.neighbors("X_pca", n_neighbors=15, metric="cosine")', shown)
+            done = self.engine.ask("analyse", data="ways", params=params)
+            self.assertEqual((done["params"]["flavor"], done["params"]["metric"]),
+                             (flavor, "cosine"))
+            saved = Path(self.folder.name) / f"{flavor}.cpx"
+            self.engine.ask("save_data", data="ways", path=str(saved))
+            atlas = cp.scan(saved)
+            genes = atlas.genes.to_polars().filter("highly_variable")["gene_id"]
+            self.assertEqual(len(genes), 2000)
+            found[flavor] = set(genes)
+            # The distances kept are one less the cosine of the angle between two cells.
+            cells = atlas.embedding("X_pca").to_numpy().astype(float)
+            cells /= np.linalg.norm(cells, axis=1, keepdims=True)
+            nearest = np.sort(1 - cells[0] @ cells.T)[1:15]
+            kept = atlas.neighbors("X_pca", n_neighbors=15, metric="cosine", into="again")
+            for name in ("distances", "again_distances"):
+                row = kept.graph(name).to_scipy().tocsr()[0]
+                np.testing.assert_allclose(np.sort(row.data), nearest, atol=1e-4)
+        self.assertNotEqual(found["cell_ranger"], found["seurat_v3"])
+
+    def test_counts_are_asked_for_where_variable_genes_need_them(self):
+        import anndata
+
+        cells = anndata.read_h5ad(SAMPLE)
+        cells.X = cells.X.astype("float32").log1p()
+        path = Path(self.folder.name) / "logged.h5ad"
+        cells.write_h5ad(path)
+        self.assertFalse(self.engine.ask("open", data="log", path=str(path))["has_counts"])
+        params = {"flavor": "seurat_v3"}
+        said = self.engine.wait(self.engine.post("analyse", data="log", params=params))["error"]
+        self.assertIn("this file has none", said)
+        # So few cells of a batch are enough for Seurat's way alone.
+        path = self.with_samples("scarce.h5ad", lambda i: "few" if i < 20 else "many")
+        self.engine.ask("open", data="scarce", path=str(path))
+        params = {"flavor": "seurat_v3", "batch": "donor"}
+        said = self.engine.wait(self.engine.post("analyse", data="scarce", params=params))["error"]
+        self.assertIn("Choose Seurat under More", said)
+
     def test_a_sample_too_small_for_doublets_is_named(self):
         path = self.with_samples("small.h5ad", lambda i: "few" if i < 20 else "many")
         self.engine.ask("open", data="few", path=str(path))

@@ -24,6 +24,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   Leiden clusters. The clusters can be found again at another resolution without the rest.
   Samples can be corrected for with Harmony: choose the column that names them. That moves
   the map and the clusters, and leaves the values of the genes as they are.
+  Under “More”: variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
+  by Euclidean or cosine distance, to match an analysis made elsewhere.
   The Cytoplex code is shown while it runs, and “Code” under the settings has it before.
 - **Plots**, in tabs over the view by what they are for: dimensional reduction (UMAP, PCA,
   density, genes side by side, co-expression, elbow), distribution (violin, box, ridge,

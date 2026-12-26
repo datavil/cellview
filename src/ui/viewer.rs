@@ -18,8 +18,8 @@ use serde_json::{json, Map, Value};
 
 use crate::data::{
     drawn_key, embedding_label, palette_key, search, suggest, thousands, Column, Group, Hit, Info,
-    Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Section, Suggested, Tips, View, KINDS,
-    NAMED, TESTS,
+    Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Section, Suggested, Tips, View, FLAVORS,
+    KINDS, METRICS, NAMED, TESTS,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -94,6 +94,8 @@ enum Dropdown {
     DoubletBatch,
     Batch,
     Test,
+    Flavor,
+    Metric,
     /// The choices of an option, by its section and its place there.
     Option(usize, usize),
 }
@@ -106,6 +108,8 @@ type Ranked = (String, String);
 enum Part {
     Cutoffs,
     Steps,
+    /// Within the steps, those few change.
+    More,
     Groups,
     Genes,
     Columns,
@@ -1576,6 +1580,10 @@ impl Viewer {
                 if what == "batch" {
                     this.parts = HashSet::from([Part::Steps]);
                     this.open = Some(Dropdown::Batch);
+                }
+                if what == "more" {
+                    this.parts = HashSet::from([Part::Steps, Part::More]);
+                    this.open = Some(Dropdown::Flavor);
                 }
                 if what == "test" {
                     this.find_markers(cx);
@@ -3235,8 +3243,12 @@ impl Viewer {
                                         cx.notify();
                                     },
                                 )))
-                            }),
+                            })
+                            .child(this.more_button(cx)),
                     )
+                    .when(this.parts.contains(&Part::More), |d| {
+                        d.child(this.more_part(info.has_counts, cx))
+                    })
                     .children(
                         this.code
                             .as_ref()
@@ -3244,6 +3256,88 @@ impl Viewer {
                             .map(|code| this.code_part(code)),
                     )
                     .into_any_element()
+            },
+        )
+    }
+
+    /// Opens the settings few change. It says how many were, as they are out of sight.
+    fn more_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (p, usual) = (&self.params, Params::default());
+        let changed = usize::from(p.flavor != usual.flavor) + usize::from(p.metric != usual.metric);
+        let text = match (self.parts.contains(&Part::More), changed) {
+            (true, _) => "Less".to_string(),
+            (_, 0) => "More".to_string(),
+            (_, n) => format!("More, {n} changed"),
+        };
+        secondary("more", text).on_click(cx.listener(|this, _, _, cx| {
+            if !this.parts.remove(&Part::More) {
+                this.parts.insert(Part::More);
+            }
+            cx.notify();
+        }))
+    }
+
+    /// The settings few change.
+    fn more_part(&self, has_counts: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let flavors = &FLAVORS[..if has_counts { 3 } else { 2 }];
+        div()
+            .pt(px(8.))
+            .flex()
+            .flex_col()
+            .child(
+                setting_row(
+                    "Variable genes by",
+                    "flavor-name",
+                    "Seurat and Cell Ranger compare the normalised values of genes with a like mean. Seurat v3 compares raw counts, so it needs them",
+                )
+                .child(self.named_choices(
+                    Dropdown::Flavor,
+                    "flavor",
+                    flavors,
+                    |p| &mut p.flavor,
+                    cx,
+                )),
+            )
+            .child(
+                setting_row(
+                    "Distance",
+                    "metric-name",
+                    "How far apart two cells are when neighbours are found, for the map and the clusters. Cosine goes by direction only, not by size",
+                )
+                .child(self.named_choices(
+                    Dropdown::Metric,
+                    "metric",
+                    &METRICS,
+                    |p| &mut p.metric,
+                    cx,
+                )),
+            )
+    }
+
+    /// A menu for a setting that is one of a few names.
+    fn named_choices(
+        &self,
+        which: Dropdown,
+        selector: &'static str,
+        all: &'static [(&'static str, &'static str)],
+        setting: fn(&mut Params) -> &mut String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let chosen = setting(&mut self.params.clone()).clone();
+        let now = all.iter().position(|(key, _)| *key == chosen);
+        let names = all.iter().map(|(_, name)| name.to_string()).collect();
+        let shown = label_of(all, &chosen);
+        self.small_menu(
+            which,
+            selector,
+            shown,
+            names,
+            now,
+            cx,
+            move |this, i, cx| {
+                let mut params = this.params.clone();
+                *setting(&mut params) = all[i].0.into();
+                this.set_params(params, cx)
             },
         )
     }
@@ -3392,6 +3486,12 @@ impl Viewer {
             .when(!vertical, |d| d.h_full().w(px(1.)))
             .child(grip)
     }
+}
+
+/// What a setting is called in the window, or its own name where that is not known.
+fn label_of(all: &[(&str, &str)], key: &str) -> String {
+    let known = all.iter().find(|(k, _)| *k == key);
+    known.map_or(key, |(_, name)| name).to_string()
 }
 
 /// The name of a setting, with room for what sets it at the right.

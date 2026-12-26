@@ -134,10 +134,14 @@ pub struct Params {
     /// The column whose groups are each searched for doublets alone.
     pub doublet_batch: Option<String>,
     pub n_top_genes: f64,
+    /// How variable genes are found, among `FLAVORS`.
+    pub flavor: String,
     pub n_components: f64,
     /// The column whose groups are batches to correct for.
     pub batch: Option<String>,
     pub n_neighbors: f64,
+    /// How far apart two cells are, among `METRICS`.
+    pub metric: String,
     pub min_dist: f64,
     pub resolution: f64,
 }
@@ -153,14 +157,26 @@ impl Default for Params {
             remove_doublets: false,
             doublet_batch: None,
             n_top_genes: 2000.,
+            flavor: FLAVORS[0].0.into(),
             n_components: 50.,
             batch: None,
             n_neighbors: 15.,
+            metric: METRICS[0].0.into(),
             min_dist: 0.5,
             resolution: 1.,
         }
     }
 }
+
+/// The ways to find variable genes, by Cytoplex's names. The last needs raw counts.
+pub const FLAVORS: [(&str, &str); 3] = [
+    ("seurat", "Seurat"),
+    ("cell_ranger", "Cell Ranger"),
+    ("seurat_v3", "Seurat v3"),
+];
+
+/// The distances neighbours can be found by.
+pub const METRICS: [(&str, &str); 2] = [("euclidean", "Euclidean"), ("cosine", "Cosine")];
 
 /// One setting of the analysis, as a row of the panel changes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1053,13 +1069,16 @@ mod tests {
     fn settings_kept_before_there_were_as_many_are_read() {
         let mut kept = json!(Params::default());
         let fields = kept.as_object_mut().unwrap();
-        fields.retain(|name, _| !name.contains("doublet") && name != "batch");
+        fields.retain(|name, _| {
+            !name.contains("doublet") && !["batch", "flavor", "metric"].contains(&name.as_str())
+        });
         fields.insert("resolution".into(), json!(0.4));
         let read: Params = serde_json::from_value(kept).unwrap();
         assert_eq!(
             (read.resolution, read.doublets, read.batch),
             (0.4, None, None)
         );
+        assert_eq!((&*read.flavor, &*read.metric), ("seurat", "euclidean"));
     }
 
     #[test]

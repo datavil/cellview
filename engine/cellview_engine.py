@@ -83,11 +83,13 @@ DEFAULTS = {
     "remove_doublets": False,
     "doublet_batch": None,
     "n_top_genes": 2000,
+    "flavor": "seurat",
     "n_components": 50,
     # The column whose groups are batches to correct for. Never chosen for the user: what
     # differs between samples can be what they are about.
     "batch": None,
     "n_neighbors": 15,
+    "metric": "euclidean",
     "min_dist": 0.5,
     "resolution": 1.0,
 }
@@ -752,6 +754,9 @@ class Dataset:
                 "The analysis starts from raw counts or log-normalised values, "
                 "and this file has neither."
             )
+        elif p["flavor"] == "seurat_v3":
+            raise Problem("Seurat v3 finds variable genes in raw counts, and this file has none. "
+                          "Choose Seurat or Cell Ranger.")
         if p["batch"]:
             self._samples(p["batch"])
         code = self.steps(p)
@@ -821,15 +826,20 @@ class Dataset:
         near = max(min(int(p["n_neighbors"]), kept - 1), 2)
         batch, close = p["batch"], "X_pca"
         within = f", batch_key={quoted(batch)}" if batch else ""
+        flavor, metric = p["flavor"], p["metric"]
+        # Seurat's third way models the counts themselves, the others their logarithms.
+        varied = self.counts if flavor == "seurat_v3" else layer
+        by = f", flavor={quoted(flavor)}" if flavor != DEFAULTS["flavor"] else ""
+        apart = f", metric={quoted(metric)}" if metric != DEFAULTS["metric"] else ""
         plan += [
-            f".hvg(layer={quoted(layer)}, n_top_genes={genes}{within})",
+            f".hvg(layer={quoted(varied)}{by}, n_top_genes={genes}{within})",
             f'.pca(layer={quoted(layer)}, into="X_pca", n_components={width}, seed=0)',
         ]
         if batch:
             close = "X_pca_harmony"
             plan.append(f'.harmony_integrate({quoted(batch)}, "X_pca", into="{close}", seed=0)')
         plan += [
-            f'.neighbors("{close}", n_neighbors={near})',
+            f'.neighbors("{close}", n_neighbors={near}{apart})',
             f'.umap(into="X_umap", min_dist={float(p["min_dist"])}, seed=0)',
             self.leiden(p["resolution"]),
         ]
@@ -882,7 +892,16 @@ class Dataset:
         batch = "batch correction, " if p["batch"] else ""
         text = f"Filtering, {doublets}normalising, PCA, {batch}neighbours, UMAP and clusters"
         report(text, code="\n".join(code))
-        store = self._run(plan, report, text)
+        try:
+            store = self._run(plan, report, text)
+        except Exception as error:
+            if "highly_variable_genes" not in str(error) or p["flavor"] == DEFAULTS["flavor"]:
+                raise
+            # The other ways need more cells than Seurat's, of each batch.
+            print(f"variable genes were not found: {error}", file=sys.stderr)
+            within = f" of each {p['batch']}" if p["batch"] else ""
+            raise Problem(f"The cells{within} are too few or too alike to find variable genes "
+                          "this way. Choose Seurat under More.") from error
         self.params = p
         # The clusters are new ones, so names given to the old ones no longer fit.
         self.names.pop("leiden", None)
