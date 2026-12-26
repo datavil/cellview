@@ -5,6 +5,7 @@
 
 import base64
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -100,6 +101,17 @@ class TestEngine(unittest.TestCase):
     def tearDownClass(cls):
         cls.engine.close()
         cls.folder.cleanup()
+
+    def test_an_analysis_is_kept_however_old(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("opened", "analysed"):
+                (Path(folder) / name).mkdir()
+                (Path(folder) / name / "used").touch()
+                os.utime(Path(folder) / name / "used", (0, 0))
+            (Path(folder) / "analysed" / "analysis.json").write_text("{}")
+            engine = Engine(Path(folder))
+            engine.close()
+            self.assertEqual([p.name for p in Path(folder).iterdir()], ["analysed"])
 
     def test_the_file_is_described(self):
         self.assertEqual(self.opened["cells"], 2700)

@@ -50,7 +50,7 @@ _LOCK = threading.Lock()
 
 CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / ".cellview" / "cache"
 
-# A cached file nobody has opened for this long is dropped at the start.
+# A cached file nobody has opened for this long, nor analysed, is dropped at the start.
 KEEP_DAYS = 60
 
 # Where cells lie in a tissue, by the name squidpy and scanpy give it.
@@ -162,11 +162,15 @@ def fingerprint(path: Path) -> str:
 
 
 def tidy() -> None:
+    """Drops what was made of files nobody opens any more, but never an analysis: that is
+    somebody's work, and the names they gave its clusters are nowhere else."""
     if not CACHE.is_dir():
         return
     limit = time.time() - KEEP_DAYS * 86400
     for folder in CACHE.iterdir():
         used = folder / "used"
+        if (folder / "analysis.json").is_file():
+            continue
         if used.is_file() and used.stat().st_mtime < limit:
             shutil.rmtree(folder, ignore_errors=True)
 
