@@ -4361,8 +4361,10 @@ impl Viewer {
         } else {
             theme::side_width() + 1.
         };
-        let top =
-            crate::ui::workspace::TAB_BAR + TOOLBAR + if theme::vertical() { MASTHEAD } else { 0. };
+        let top = crate::ui::workspace::TAB_BAR
+            + TOOLBAR
+            + SHELVES
+            + if theme::vertical() { MASTHEAD } else { 0. };
         let at = *at - point(px(left), px(top));
         let mut tip = div().absolute();
         tip = if at.x > stage.width * 0.6 {

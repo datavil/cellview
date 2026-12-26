@@ -73,6 +73,9 @@ MAX_GROUPS = 100
 # The views of how a value is spread within groups, and what each calls what it draws.
 SPREADS = {"violin": "violins", "box": "boxes", "ridge": "ridges", "histogram": "histogram"}
 
+# What ggrust tells of a box, in its order.
+BOX = ("Upper whisker", "Upper quartile", "Median", "Lower quartile", "Lower whisker")
+
 DEFAULTS = {
     "min_genes": 200,
     "max_genes": None,
@@ -1024,23 +1027,53 @@ class Dataset:
             theme = self.themes[self.key_of(sound)]
             said = {"options": self.options(spec, theme=theme, trouble=trouble)}
         drawn = to_png_with_tooltips(plot, scale=scale)
-        layers = []
-        for layer in drawn.tooltips.get("layers", []):
-            if layer["targets"]["kind"] != "points" or not layer.get("lines"):
-                continue
-            # The colour of each mark, where the plot gives them different ones.
-            layers.append({k: layer[k] for k in ("panel", "targets", "lines", "marker")
-                           if k in layer})
-        for layer in layers:
-            layer["targets"].pop("rows", None)
+        layers = drawn.tooltips.get("layers", [])
+        if (tiled := self.in_tiles(sound)) is not None:
+            # Only for what its tiles say: this picture is thrown away.
+            try:
+                plot = self.figure(tiled) + ggsize(width, height)
+                layers = to_png_with_tooltips(plot, scale=0.1).tooltips.get("layers", [])
+            except Exception as error:  # noqa: BLE001 (typed code may suit no tiles)
+                print(f"the tiles of a heatmap say nothing: {error}", file=sys.stderr)
         self._remember_drawn(spec)
         return {
             "png": base64.b64encode(drawn.png).decode("ascii"),
             "width": width,
             "height": height,
-            "tooltips": layers,
+            "tooltips": self.told(layers),
             **said,
         }
+
+    def in_tiles(self, spec: dict) -> dict | None:
+        """The same plot with its heatmaps in tiles, or None where it has none. They are drawn
+        as one picture, which looks better but says nothing of its parts."""
+        if spec["view"] in ("heatmap", "matrix"):
+            return {**spec, "tiles": True}
+        panels = [self.in_tiles(panel) for panel in spec.get("panels") or []]
+        if not any(panels):
+            return None
+        return {**spec, "panels": [new or old for new, old in zip(panels, spec["panels"])]}
+
+    def told(self, layers: list[dict]) -> list[dict]:
+        """What the marks of a plot say, of those the window can find: points, and what is
+        square."""
+        out = []
+        for layer in layers:
+            targets, lines = layer["targets"], layer.get("lines") or []
+            if targets["kind"] not in ("points", "rects"):
+                continue
+            if sides := layer.get("side_tooltips"):
+                # A box. Its other line is the mean, under the name of the gene.
+                lines = [line for line in lines if not self._is_number(line["label"])]
+                lines += [{**side["text"], "label": name} for name, side in zip(BOX, sides)]
+            if not lines:
+                continue
+            if targets.get("rows") == list(range(len(targets["x"]))):
+                del targets["rows"]
+            # The colour of each mark, where the plot gives them different ones.
+            marker = {"marker": layer["marker"]} if "marker" in layer else {}
+            out.append({"panel": layer["panel"], "targets": targets, "lines": lines, **marker})
+        return out
 
     def shapes(self, spec: dict) -> dict:
         """The plot as SVG, for the window to draw any part of as large as it likes."""
@@ -1331,7 +1364,9 @@ class Dataset:
 
     def build(self, spec: dict):
         import cellestial as cl
-        from ggrust import aes, labs, scale_color_manual, scale_fill_manual, theme
+        from ggrust import (
+            aes, labs, layer_tooltips, scale_color_manual, scale_fill_manual, theme,
+        )
 
         view, tune = spec["view"], self.tuned(spec)
         more = tuning.arguments(view, tune)
@@ -1346,7 +1381,8 @@ class Dataset:
         if view == "highest":
             if self.counts is None:
                 raise Problem("This plot needs raw counts, and this file has none.")
-            return cl.highest_expressed_genes(self.raw.with_default_layer(self.counts), **more)
+            return cl.highest_expressed_genes(self.raw.with_default_layer(self.counts), **{
+                "tooltips": layer_tooltips().line("Gene|@variable"), **more})
         if view == "embedding":
             return self.cells_figure(spec, by)
         if view == "density":
@@ -1385,12 +1421,17 @@ class Dataset:
                 more = {"points": False, **more}
             # Only a histogram does not write the groups on an axis.
             plain = theme() if view == "histogram" else theme(legend_position="none")
-            return in_grid(
-                [draw(atlas, key, **more) + colors + plain for key in keys], tune.get("ncol")
-            )
+            plots = [draw(atlas, key, **more) + colors + plain for key in keys]
+            if view == "histogram" and "tooltips" not in more:
+                # Cellestial refuses the count, which is not a column.
+                for plot, key in zip(plots, keys):
+                    says = layer_tooltips([group, key]).line("Cells|@..count..")
+                    plot.layers[0].props()["tooltips"] = says
+            return in_grid(plots, tune.get("ncol"))
         if view == "sizes":
             return (
-                cl.bar(atlas, aes(x=group, fill=group), **more)
+                cl.bar(atlas, aes(x=group, fill=group), **{
+                    "tooltips": layer_tooltips([group]).line("Cells|@..count.."), **more})
                 + colors + theme(legend_position="none") + labs(y="Cells")
             )
         if view == "volcano":
@@ -1406,6 +1447,8 @@ class Dataset:
             "stacked": cl.stacked_violin,
             "tracks": cl.tracksplot,
         }[view]
+        if spec.get("tiles"):
+            more |= {"geom": "tile", "tooltips": [group, "variable", "value"]}
         if genes:
             plot = draw(atlas, genes, group, **more)
         else:

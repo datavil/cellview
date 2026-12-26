@@ -425,6 +425,61 @@ print(top["gene_id"][:20].to_list())
                 again = self.engine.ask("plot", spec=spec(view, genes=genes, tune=told))
                 self.assertEqual(again["png"], plot["png"], (view, tune))
 
+    def said(self, layer, mark):
+        """What a mark says, line by line."""
+        rows = layer["targets"].get("rows")
+        row = rows[mark] if rows else mark
+        return {c["label"]: c["values"][c["codes"][row]] for c in layer["lines"]}
+
+    def told(self, view, kind, **rest):
+        plot = self.engine.ask("plot", spec=spec(view, **rest))
+        layer = next(l for l in plot["tooltips"] if l["targets"]["kind"] == kind)
+        return [self.said(layer, i) for i in range(len(layer["targets"]["x"]))]
+
+    def test_bars_boxes_and_tiles_say_what_they_show(self):
+        import cytoplex as cp
+        import polars as pl
+
+        saved = Path(self.folder.name) / "told.cpx"
+        self.engine.ask("save_data", path=str(saved))
+        atlas = cp.scan(saved).with_default_layer("log1p")
+        cells = pl.DataFrame({"leiden": atlas.pull("leiden").cast(pl.String),
+                              "LYZ": atlas.pull("LYZ")})
+        by = {g: c["LYZ"] for (g,), c in cells.group_by("leiden")}
+
+        bars = self.told("sizes", "rects")
+        self.assertEqual({b["leiden"]: int(b["Cells"].replace(",", "")) for b in bars},
+                         {g: len(c) for g, c in by.items()})
+        for position in ("stack", "dodge"):
+            bins = self.told("histogram", "rects", genes=["LYZ"], tune={"position": position})
+            self.assertEqual(sum(int(b["Cells"].replace(",", "")) for b in bins), cells.height)
+        for box in self.told("box", "rects", genes=["LYZ"]):
+            for name, share in (("Upper quartile", 0.75), ("Median", 0.5), ("Lower quartile", 0.25)):
+                self.assertAlmostEqual(
+                    float(box[name]), by[box["leiden"]].quantile(share, "linear"), delta=0.01)
+        for view in ("matrix", "heatmap"):
+            tiles = self.told(view, "rects", genes=["LYZ", "NKG7"])
+            self.assertEqual({t["variable"] for t in tiles}, {"LYZ", "NKG7"})
+        for tile in self.told("matrix", "rects", genes=["LYZ"]):
+            self.assertAlmostEqual(float(tile["value"]), by[tile["leiden"]].mean(), delta=0.001)
+        plot = self.engine.ask("plot", spec=spec("highest"))["tooltips"][0]
+        self.assertEqual(self.said(plot, 19)["Gene"], "MALAT1")
+        self.assertEqual(len(set(plot["marker"]["codes"])), 20)
+        # Each of a grid, in its place there.
+        grid = {**spec("grid"), "panels": [spec("sizes"), spec("matrix", genes=["LYZ"])]}
+        layers = self.engine.ask("plot", spec=grid)["tooltips"]
+        self.assertEqual(len(layers), 2)
+        self.assertGreater(min(layers[1]["targets"]["x"]), max(layers[0]["targets"]["x"]))
+
+    def test_marks_say_their_own_text_where_some_are_left_out(self):
+        # A logarithm has no place for the cells without the gene.
+        tune = {"y_trans": "log10"}
+        points = [float(p["LYZ"]) for p in
+                  self.told("violin", "points", genes=["LYZ"], tune=tune)]
+        everyone = self.told("violin", "points", genes=["LYZ"])
+        self.assertLess(len(points), len(everyone))
+        self.assertGreater(min(points), 0)
+
     def test_marks_are_told_with_their_colours(self):
         colors = {g["name"]: g["color"].lower()
                   for g in self.engine.ask("groups", column="leiden")["groups"]}

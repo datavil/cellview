@@ -902,18 +902,26 @@ impl Colors {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct RawTargets {
     x: Vec<f32>,
     y: Vec<f32>,
+    /// Of points.
     radius: Vec<f32>,
+    /// Of bars, boxes and tiles, whose place is their upper left.
+    width: Vec<f32>,
+    height: Vec<f32>,
+    /// What says the text of each, where marks were left out.
+    rows: Option<Vec<u32>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 struct RawLine {
     label: String,
     values: Vec<Value>,
-    codes: Vec<usize>,
+    /// Below nought where there is nothing to say.
+    codes: Vec<i64>,
 }
 
 /// The points of a plot and what each says, sorted into squares so the one under the
@@ -921,6 +929,8 @@ struct RawLine {
 #[derive(Default)]
 pub struct Tips {
     points: Vec<(f32, f32, f32, u32, u32)>,
+    /// Bars, boxes and tiles: from, to, and which they are. The last is on top.
+    rects: Vec<([f32; 2], [f32; 2], u32, u32)>,
     lines: Vec<Vec<RawLine>>,
     colors: Vec<Colors>,
     squares: std::collections::HashMap<(i32, i32), Vec<u32>>,
@@ -939,28 +949,44 @@ impl Tips {
                 Some(each) => Colors::Each(each),
                 // Something may be drawn over some of the marks, but not over most.
                 None => {
+                    // Where the middle of each is.
+                    let half = |sides: &[f32], i| sides.get(i).map_or(0., |s| s / 2.);
+                    let middles =
+                        t.x.iter()
+                            .zip(&t.y)
+                            .enumerate()
+                            .map(|(i, (x, y))| (x + half(&t.width, i), y + half(&t.height, i)));
                     let mut times = std::collections::HashMap::<u32, usize>::new();
-                    for color in t.x.iter().zip(&t.y).filter_map(|(&x, &y)| seen(x, y)) {
+                    for color in middles.filter_map(|(x, y)| seen(x, y)) {
                         *times.entry(color).or_default() += 1;
                     }
                     let most = times.into_iter().max_by_key(|&(color, n)| (n, color));
                     Colors::Same(most.map(|(color, _)| color))
                 }
             });
+            let row = |i: usize| match &t.rows {
+                Some(rows) => rows.get(i).copied().unwrap_or(u32::MAX),
+                None => i as u32,
+            };
+            let sizes = t.width.iter().zip(&t.height);
+            for (i, ((&x, &y), (&w, &h))) in t.x.iter().zip(&t.y).zip(sizes).enumerate() {
+                tips.rects.push(([x, y], [x + w, y + h], n as u32, row(i)));
+            }
             for (i, ((&x, &y), &r)) in t.x.iter().zip(&t.y).zip(&t.radius).enumerate() {
                 let square = ((x / SQUARE) as i32, (y / SQUARE) as i32);
                 tips.squares
                     .entry(square)
                     .or_default()
                     .push(tips.points.len() as u32);
-                tips.points.push((x, y, r, n as u32, i as u32));
+                tips.points.push((x, y, r, n as u32, row(i)));
             }
             tips.lines.push(layer.lines);
         }
         tips
     }
 
-    /// What the nearest point within reach of a place on the plot says.
+    /// What the nearest point within reach of a place on the plot says, or else the bar, box
+    /// or tile there.
     pub fn at(&self, x: f32, y: f32) -> Option<Tip> {
         let (sx, sy) = ((x / SQUARE) as i32, (y / SQUARE) as i32);
         let mut best: Option<(f32, u32)> = None;
@@ -975,11 +1001,23 @@ impl Tips {
                 }
             }
         }
-        let (_, _, _, layer, i) = self.points[best?.1 as usize];
+        let (layer, i) = match best {
+            Some((_, p)) => (self.points[p as usize].3, self.points[p as usize].4),
+            None => self
+                .rects
+                .iter()
+                .rev()
+                .find(|(from, to, ..)| {
+                    (from[0]..=to[0]).contains(&x) && (from[1]..=to[1]).contains(&y)
+                })
+                .map(|(_, _, layer, i)| (*layer, *i))?,
+        };
         let lines = self.lines[layer as usize]
             .iter()
             .filter_map(|line| {
-                let value = line.values.get(*line.codes.get(i as usize)?)?;
+                let value = line
+                    .values
+                    .get(usize::try_from(*line.codes.get(i as usize)?).ok()?)?;
                 let value = match value {
                     Value::String(s) => s.clone(),
                     Value::Null => return None,
@@ -1176,6 +1214,31 @@ mod tests {
             [Some(0xff), Some(0xff8000), None]
         );
         assert_eq!([210., 250., 290.].map(color), [Some(0x202020); 3]);
+    }
+
+    #[test]
+    fn bars_speak_under_the_points_on_them() {
+        let lines =
+            |codes: Value| json!([{"label": "g", "values": ["a", "b", "c"], "codes": codes}]);
+        let tips = Tips::read(
+            json!([
+                // The second lies over the first. The row of a third was left out.
+                {"targets": {"kind": "rects", "x": [0., 50.], "y": [0., 0.],
+                             "width": [100., 50.], "height": [100., 40.], "rows": [0, 2]},
+                 "lines": lines(json!([0, 1, 2]))},
+                {"targets": {"kind": "points", "x": [20.], "y": [50.], "radius": [2.],
+                             "rows": [1]},
+                 "lines": lines(json!([-1, 1]))},
+            ]),
+            |x, y| Some((x + y) as u32),
+        );
+        let said = |x, y| tips.at(x, y).map(|t| t.lines[0].1.clone());
+        assert_eq!(said(10., 90.).as_deref(), Some("a"));
+        assert_eq!(said(75., 20.).as_deref(), Some("c"));
+        assert_eq!(said(21., 50.).as_deref(), Some("b"));
+        assert_eq!(said(101., 90.), None);
+        // Their colour is that in their middle.
+        assert_eq!(tips.at(10., 90.).unwrap().color, Some(100));
     }
 
     #[test]

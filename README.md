@@ -32,9 +32,9 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   histogram, stacked violins, group sizes), expression by group (dot plot, heatmap,
   matrix, tracks), differential expression (volcano, of a group
   against the rest or against another; marker genes) and quality control.
-  Those already drawn of a file are bold, the rest pale. Point at a mark to read it
-  beside its colour, scroll to zoom: in to 12×, where the part in sight stays sharp, and out
-  to half its size.
+  Those already drawn of a file are bold, the rest pale. Point at a
+  mark (a point, bar, box or tile) to read it beside its colour, scroll to zoom: in to 12×,
+  where the part in sight stays sharp, and out to half its size.
 - **Marker genes** by Wilcoxon's test or the t-test, chosen over the groups. The list, the
   plots of markers, the volcano plot, the tables and the script all go by the one chosen.
 - **Grids** of any of these together, up to sixteen: press “Add to grid” under a plot, or

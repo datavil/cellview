@@ -1200,6 +1200,20 @@ mod tests {
             assert_eq!(now.error, None, "{id}");
             assert!(!pictures.contains(&now.picture), "{id}");
             pictures.push(now.picture);
+            // Bars, tiles and boxes are read out as points are.
+            let says = match id {
+                "view-sizes" => "Cells",
+                "view-heatmap" | "view-matrix" => "variable",
+                "view-highest" => "Median",
+                _ => "",
+            };
+            if !says.is_empty() {
+                let mark = view.read_with(cx, |w, cx| w.active().read(cx).some_mark());
+                cx.simulate_mouse_move(mark.expect(id), None, Modifiers::none());
+                let tip = seen(&view, cx).hover.expect(id);
+                assert!(tip.lines.iter().any(|(name, _)| name == says), "{tip:?}");
+                assert!(tip.color.is_some(), "{id}");
+            }
             if id == "view-quality" {
                 // Its dots are all of one grey, which is seen in the picture.
                 let mark = view.read_with(cx, |w, cx| w.active().read(cx).some_mark());
@@ -1246,7 +1260,13 @@ mod tests {
         assert!(tip.lines.iter().any(|(name, _)| name == "CST3"), "{tip:?}");
         assert!(tip.color.is_some());
         cx.run_until_parked();
-        assert!(cx.debug_bounds("hover").is_some());
+        // Beside it, on one side or the other.
+        let card = cx.debug_bounds("hover").expect("a card");
+        let away = [card.left() - mark.x, mark.x - card.right()]
+            .into_iter()
+            .chain([card.top() - mark.y, mark.y - card.bottom()])
+            .filter(|gap| (*gap - px(14.)).abs() < px(1.));
+        assert_eq!(away.count(), 2, "{card:?} for {mark:?}");
 
         // The wheel magnifies, and a double-click puts it back.
         cx.simulate_event(gpui::ScrollWheelEvent {
