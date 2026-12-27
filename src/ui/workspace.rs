@@ -2291,6 +2291,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_plot_of_a_grid_can_have_its_own_colours(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("own");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("own.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(1200.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "tab-0");
+        click(cx, "view-sizes");
+        until(&view, cx, "the first", |s| s.view == View::Sizes);
+        click(cx, "add-plot");
+        click(cx, "view-X_umap");
+        until(&view, cx, "the grid", |s| s.view == View::Grid);
+        // The palettes of the plots, in their order.
+        let drawn = |s: &Seen| -> Vec<String> {
+            let picture = s.picture.clone().unwrap_or_default();
+            let from = picture.find('{').unwrap_or_default();
+            let spec: serde_json::Value = serde_json::from_str(&picture[from..]).unwrap();
+            let panels = spec["panels"].as_array().cloned().unwrap_or_default();
+            let named = panels.iter().map(|p| p["palette"].as_str());
+            named.map(|p| p.unwrap_or_default().to_string()).collect()
+        };
+        let (all, own) = ("cellestial", "d3:category10");
+        let shows = |view: &_, cx: &mut VisualTestContext, wanted: [&str; 2]| {
+            let now = until(view, cx, "the colours", |s| drawn(s) == wanted);
+            assert_eq!(now.error, None);
+        };
+        shows(&view, cx, [all, all]);
+        click(cx, "panel-1");
+        click(cx, "palette");
+        click(cx, "palette-d3:category10");
+        shows(&view, cx, [all, own]);
+        cx.update(|_, cx| assert_eq!(cx.global::<Settings>().palette, all));
+        // It keeps them by itself, and where it is put back.
+        cx.simulate_keystrokes("escape");
+        click(cx, "change-panel");
+        until(&view, cx, "the map alone", |s| {
+            s.view == View::Embedding && s.picture.as_ref().is_some_and(|p| p.contains(own))
+        });
+        click(cx, "to-grid");
+        until(&view, cx, "the grid again", |s| s.view == View::Grid);
+        shows(&view, cx, [all, own]);
+        // It is given back those of the others, and all are changed together.
+        click(cx, "palette");
+        click(cx, "palette-as-all");
+        shows(&view, cx, [all, all]);
+        click(cx, "palette-d3:category10");
+        shows(&view, cx, [all, own]);
+        cx.simulate_keystrokes("escape");
+        click(cx, "whole-grid");
+        click(cx, "palette");
+        click(cx, "palette-d3:category10");
+        shows(&view, cx, [own, own]);
+        click(cx, "palette-cellestial");
+        shows(&view, cx, [all, all]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn cells_are_selected_by_drawing_around_them(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

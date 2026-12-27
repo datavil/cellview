@@ -276,13 +276,7 @@ impl Viewer {
             _ => {}
         });
         // Every tab follows the settings, whichever of them they are changed in.
-        cx.observe_global::<Settings>(|this, cx| {
-            if this.painted_in != cx.global::<Settings>().palette {
-                this.regroup(cx);
-            }
-            cx.notify();
-        })
-        .detach();
+        cx.observe_global::<Settings>(|_, cx| cx.notify()).detach();
         cx.observe(&set, |this, _, cx| this.follow(cx)).detach();
         cx.subscribe(&set, |this, _, _: &Lost, _| {
             this.error = Some("The engine stopped. Open the file again to go on.".into());
@@ -727,9 +721,17 @@ impl Viewer {
         (!can).then_some(FIRST)
     }
 
+    /// The colours of the groups in the panel: those of the plot beside it.
+    fn palette_shown(&self, cx: &App) -> String {
+        if self.view == View::Grid {
+            return cx.global::<Settings>().palette.clone();
+        }
+        self.colors_now(true, cx).0
+    }
+
     /// Fetches the groups the cells are split into, with their sizes and colours.
     fn regroup(&mut self, cx: &mut Context<Self>) {
-        self.painted_in = cx.global::<Settings>().palette.clone();
+        self.painted_in = self.palette_shown(cx);
         let Some(column) = self.grouping.clone() else {
             self.groups = Arc::default();
             return;
@@ -1250,6 +1252,13 @@ impl Viewer {
     fn look_at(&self, view: View, cx: &App) -> Look {
         let settings = cx.global::<Settings>();
         let (groups, numbers) = view.colors(self.by_kind());
+        // One that was taken out of a grid keeps the colours it has there.
+        let own = self.colored_alone().filter(|_| view == self.view);
+        let own = own.map(|i| &self.grid[i]);
+        let own_palette = own.and_then(|l| l.own_palette.clone());
+        let own_ramp = own.and_then(|l| l.own_ramp.clone());
+        let palette = own_palette.as_ref().unwrap_or(&settings.palette);
+        let ramp = own_ramp.as_ref().unwrap_or(&settings.ramp);
         Look {
             view,
             embedding: self.embedding.clone(),
@@ -1260,8 +1269,10 @@ impl Viewer {
             against: self.against.clone(),
             labels: settings.labels,
             arrows: settings.arrows,
-            palette: groups.then(|| settings.palette.clone()),
-            ramp: numbers.then(|| settings.ramp.clone()),
+            palette: groups.then(|| palette.clone()),
+            ramp: numbers.then(|| ramp.clone()),
+            own_palette,
+            own_ramp,
             test: Some(settings.test.clone()),
             lit: self.lit.clone(),
             cutoffs: (
@@ -1364,6 +1375,9 @@ impl Viewer {
     /// Called for every frame, so whatever changed while one was being drawn is in the
     /// next.
     fn keep_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.painted_in != self.palette_shown(cx) {
+            self.regroup(cx);
+        }
         for image in self.stale.drain(..) {
             let _ = window.drop_image(image);
         }
@@ -2182,8 +2196,7 @@ impl Viewer {
             return Vec::new();
         };
         let (groups, numbers) = self.colors();
-        let s = cx.global::<Settings>();
-        let (palette, ramp) = (s.palette.clone(), s.ramp.clone());
+        let (palette, ramp) = (self.colors_now(true, cx), self.colors_now(false, cx));
         let mut out = Vec::new();
         for (of_groups, list, now, title) in [
             (true, &info.palettes.groups, palette, "GROUPS"),
@@ -2194,6 +2207,23 @@ impl Viewer {
             }
             if groups && numbers {
                 out.push(heading(title).into_any_element());
+            }
+            let (now, alone) = now;
+            if self.colored_alone().is_some() {
+                let id = if of_groups {
+                    "palette-as-all"
+                } else {
+                    "ramp-as-all"
+                };
+                out.push(
+                    item(id, "As the other plots", !alone)
+                        .flex_none()
+                        .debug_selector(move || id.into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.choose_colors(of_groups, None, cx)
+                        }))
+                        .into_any_element(),
+                );
             }
             let mut family = "";
             for p in list {
@@ -2211,18 +2241,12 @@ impl Viewer {
                 let key = p.key.clone();
                 let id = format!("{}-{key}", if of_groups { "palette" } else { "ramp" });
                 out.push(
-                    item(SharedString::from(id), p.name.clone(), now == key)
+                    item(SharedString::from(id.clone()), p.name.clone(), now == key)
                         .flex_none()
+                        .debug_selector(move || id)
                         .child(swatch(&p.colors))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            let key = key.clone();
-                            settings::change(cx, |s| {
-                                *(if of_groups {
-                                    &mut s.palette
-                                } else {
-                                    &mut s.ramp
-                                }) = key
-                            });
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.choose_colors(of_groups, Some(key.clone()), cx)
                         }))
                         .into_any_element(),
                 );
@@ -4415,15 +4439,19 @@ impl Viewer {
         }
         let (groups, numbers) = self.colors();
         if groups || numbers {
-            let s = cx.global::<Settings>();
-            let (list, key) = if groups {
-                (&info.palettes.groups, &s.palette)
+            let (key, _) = self.colors_now(groups, cx);
+            let list = if groups {
+                &info.palettes.groups
             } else {
-                (&info.palettes.numbers, &s.ramp)
+                &info.palettes.numbers
             };
-            let name = match list.iter().find(|p| p.key == *key) {
-                Some(p) if groups != numbers => format!("Palette: {} ▾", p.name),
-                _ => "Palette ▾".into(),
+            let what = match self.chosen_panel() {
+                Some(i) => format!("Palette of {}", self.letter_of(i)),
+                None => "Palette".into(),
+            };
+            let name = match list.iter().find(|p| p.key == key) {
+                Some(p) if groups != numbers => format!("{what}: {} ▾", p.name),
+                _ => format!("{what} ▾"),
             };
             pills.push(
                 self.pill_with_menu(Dropdown::Palette, "palette", name, cx, |this, cx| {

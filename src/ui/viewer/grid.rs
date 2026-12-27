@@ -71,15 +71,16 @@ impl Viewer {
     }
 
     /// The grid as the engine is asked for it. Colours are those chosen now, so a group has
-    /// the same in every plot.
+    /// the same in every plot that was not given its own.
     pub(super) fn grid_specs(&self, cx: &App) -> Vec<Value> {
         let s = cx.global::<Settings>();
         self.grid
             .iter()
             .map(|look| {
                 let mut look = look.clone();
-                look.palette = look.palette.map(|_| s.palette.clone());
-                look.ramp = look.ramp.map(|_| s.ramp.clone());
+                let own = (look.own_palette.clone(), look.own_ramp.clone());
+                look.palette = look.palette.map(|_| own.0.unwrap_or(s.palette.clone()));
+                look.ramp = look.ramp.map(|_| own.1.unwrap_or(s.ramp.clone()));
                 look.spec(0, 0, 1.)
             })
             .collect()
@@ -326,12 +327,79 @@ impl Viewer {
         if self.view != View::Grid {
             return self.view.colors(self.by_kind());
         }
+        if let Some(i) = self.chosen_panel() {
+            let look = &self.grid[i];
+            return (look.palette.is_some(), look.ramp.is_some());
+        }
         self.grid.iter().fold((false, false), |has, look| {
             (
                 has.0 || look.palette.is_some(),
                 has.1 || look.ramp.is_some(),
             )
         })
+    }
+
+    /// The plot of the grid whose colours are chosen by themselves: the one the panel is about,
+    /// or the one that was taken out.
+    pub(super) fn colored_alone(&self) -> Option<usize> {
+        let taken = self.taken.filter(|i| {
+            let look = self.grid.get(*i);
+            look.is_some_and(|look| look.view == self.view)
+        });
+        self.chosen_panel().or(taken)
+    }
+
+    /// The letter ggrust gives a plot. An empty cell has none.
+    pub(super) fn letter_of(&self, i: usize) -> String {
+        let before = self.grid[..i].iter().filter(|l| l.view != View::Blank);
+        letter(before.count())
+    }
+
+    /// The colours of groups, or else of numbers, as they are chosen now. The second is whether
+    /// they are those of one plot alone.
+    pub(super) fn colors_now(&self, of_groups: bool, cx: &App) -> (String, bool) {
+        let s = cx.global::<Settings>();
+        let own = self.colored_alone().map(|i| &self.grid[i]);
+        let (own, all) = if of_groups {
+            (own.and_then(|l| l.own_palette.as_ref()), &s.palette)
+        } else {
+            (own.and_then(|l| l.own_ramp.as_ref()), &s.ramp)
+        };
+        (own.unwrap_or(all).clone(), own.is_some())
+    }
+
+    /// Colours the plot the panel is about, or else every plot. None gives one back the
+    /// colours of the others.
+    pub(super) fn choose_colors(
+        &mut self,
+        of_groups: bool,
+        key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        fn own(look: &mut Look, of_groups: bool) -> &mut Option<String> {
+            if of_groups {
+                &mut look.own_palette
+            } else {
+                &mut look.own_ramp
+            }
+        }
+        if let Some(i) = self.colored_alone() {
+            *own(&mut self.grid[i], of_groups) = key;
+        } else if let Some(key) = key {
+            if self.view == View::Grid {
+                for look in &mut self.grid {
+                    *own(look, of_groups) = None;
+                }
+            }
+            settings::change(cx, |s| {
+                *(if of_groups {
+                    &mut s.palette
+                } else {
+                    &mut s.ramp
+                }) = key
+            });
+        }
+        cx.notify();
     }
 
     // -- over the view ---------------------------------------------------------------
@@ -681,13 +749,11 @@ impl Viewer {
                 .child(sign)
         };
         // ggrust gives letters to the plots there are, and none to an empty cell.
-        let mut filled = 0;
         let rows = self.grid.iter().enumerate().map(|(i, look)| {
             let letter = if look.view == View::Blank {
                 "·".to_string()
             } else {
-                filled += 1;
-                letter(filled - 1)
+                self.letter_of(i)
             };
             let buttons = [
                 (format!("up-{i}"), "↑", "Earlier"),

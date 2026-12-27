@@ -815,6 +815,11 @@ pub struct Look {
     /// The colours of groups and of numbers, where the view has any to choose.
     pub palette: Option<String>,
     pub ramp: Option<String>,
+    /// Those chosen for this plot of a grid alone. Otherwise it has those of all plots.
+    #[serde(default)]
+    pub own_palette: Option<String>,
+    #[serde(default)]
+    pub own_ramp: Option<String>,
     /// What groups are compared by. None is the engine's usual one.
     #[serde(default)]
     pub test: Option<String>,
@@ -1349,6 +1354,8 @@ mod tests {
             arrows: false,
             palette: None,
             ramp: Some("brewer:Blues".into()),
+            own_palette: None,
+            own_ramp: None,
             lit: None,
             cutoffs: (None, None, None),
             dark: false,

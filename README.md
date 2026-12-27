@@ -45,6 +45,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Grids** of any of these together, up to sixteen: press “Add a plot” under a plot to
   put another beside it, or start a tab from an empty grid, such as 2 × 2, and fill its cells. Each takes as many columns and rows as you give it and keeps
   its own settings; the whole has letters, a title, gaps and shared legends.
+  The palette is that of all its plots, or of the one chosen at the right alone.
 - **Genes** are suggested most variable first: in the panel, when the search is
   opened with `⌘F`, and among the names that match what is typed.
 - **Colours** are ggrust's palettes, all of them: for groups the journals' (ggsci),
