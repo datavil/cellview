@@ -20,6 +20,7 @@ cache folder given as the first argument.
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
 import hashlib
 import inspect
@@ -211,7 +212,7 @@ def is_matrix_folder(path: Path) -> bool:
 
 def is_mixed(atlas) -> bool:
     """Whether surface proteins, peaks or the like are counted beside the genes."""
-    genes = atlas.genes.to_polars()
+    genes = atlas.features.to_polars()
     if "feature_type" not in genes.columns:
         return False
     kinds = set(genes["feature_type"].cast(str).to_list())
@@ -243,23 +244,9 @@ def layer_kind(atlas, name: str) -> str:
     return "log" if high < 20 else "normalized"
 
 
-def read_embeddings(path: Path) -> list[tuple[str, object]]:
-    """The cell embeddings an .h5ad stores, which Cytoplex 0.3 leaves in the file."""
-    import h5py
-    import numpy as np
-
-    found = []
-    with h5py.File(path, "r") as file:
-        for name, item in file.get("obsm", {}).items():
-            if not isinstance(item, h5py.Dataset) or item.ndim != 2 or item.shape[1] < 2:
-                continue
-            values = item[:]
-            if values.dtype.kind not in "fiu":
-                continue
-            values = values.astype(np.float32 if values.dtype == np.float32 else np.float64)
-            if np.isfinite(values).all():
-                found.append((name, np.ascontiguousarray(values)))
-    return found
+def is_store(path: Path) -> bool:
+    """Whether Cytoplex wrote this: one file, or a folder before its version 0.4."""
+    return (path / "schema.json").is_file() or (path.suffix.lower() == ".cpx" and path.is_file())
 
 
 class Dataset:
@@ -291,10 +278,8 @@ class Dataset:
         self.kinds = {}
         for layer in self.raw.schema()["layers"]:
             self.kinds[layer["name"]] = layer_kind(self.raw, layer["name"])
-        # What the analysis starts from, where that is not all of the file.
+        # The file without its velocities, which the analysis starts from.
         self.start = None
-        # The embeddings Cytoplex left in the file, which the script has to attach as well.
-        self.attached: list[str] = []
         self._name_layers()
         self.counts = self._first("counts", prefer=("counts", "raw_counts"))
         self.atlas = self.raw
@@ -310,14 +295,14 @@ class Dataset:
 
         path, suffix = self.path, self.path.suffix.lower()
         self.source = path
-        if (path / "schema.json").is_file():
+        if is_store(path):
             self.format = "Cytoplex"
             return cp.scan(path)
         if suffix == ".h5ad" or (path.is_dir() and not is_matrix_folder(path)):
             self.format = "Zarr" if path.is_dir() else "H5AD"
             self.scan_arguments = {"on_duplicate_ids": "suffix"}
             if path.is_dir():
-                # Cytoplex 0.3 reads no AnnData from a folder.
+                # As a file it is read like any other, X and the layers by their names.
                 report("Converting the folder")
                 return self._with_symbols(self._rewrite(Problem(
                     f"{path.name} is not a folder cellview can read. It opens .cpx, a .zarr "
@@ -335,7 +320,7 @@ class Dataset:
         elif suffix == ".h5" or suffix == ".mtx" or path.is_dir():
             self.format = "10x"
             store = self.home / "source.cpx"
-            if not (store / "schema.json").is_file():
+            if not is_store(store):
                 report("Converting the matrix")
                 cp.convert(path, store, on_duplicate_ids="suffix")
             self.source = store
@@ -343,10 +328,10 @@ class Dataset:
             if is_mixed(atlas):
                 # Their counts would weigh in every total, as if they were genes. Scanpy
                 # leaves them out as well.
-                everything = atlas.count_genes()
-                atlas = atlas.filter(cp.gene_col("feature_type") == "Gene Expression")
+                everything = atlas.count_features()
+                atlas = atlas.filter(cp.feature_col("feature_type") == "Gene Expression")
                 self.only_genes = True
-                self.notes.append(f"Only the genes are read: {everything - atlas.count_genes():,} "
+                self.notes.append(f"Only the genes are read: {everything - atlas.count_features():,} "
                                   "other features, such as surface proteins, are left out.")
             return atlas
         else:
@@ -391,8 +376,8 @@ class Dataset:
         """Read gene symbols from the column that holds them, where the IDs are Ensembl's."""
         import cytoplex as cp
 
-        genes = atlas.genes.to_polars()
-        ids = genes["gene_id"].head(200).to_list()
+        genes = atlas.features.to_polars()
+        ids = genes["feature_id"].head(200).to_list()
         ensembl = sum(str(i).startswith("ENS") for i in ids) > len(ids) / 2
         if "symbol" in genes.columns or not ensembl:
             return atlas
@@ -403,7 +388,7 @@ class Dataset:
         return atlas
 
     def _name_layers(self) -> None:
-        """Give an .h5ad's X a name that says what is in it, and attach its embeddings."""
+        """Give an .h5ad's X a name that says what is in it."""
         import cytoplex as cp
 
         if self.format not in ("H5AD", "Zarr"):
@@ -419,19 +404,32 @@ class Dataset:
                 self.scan_arguments["layer"] = "X"
                 self.raw = cp.scan(self.source, **self.scan_arguments)
                 self.kinds = {("X" if n == "counts" else n): k for n, k in self.kinds.items()}
-        have = {e["name"] for e in self.raw.schema()["embeddings"]}
-        # Velocities last: the analysis starts from what there is without them.
-        found = sorted(read_embeddings(self.source), key=lambda e: e[0].lower() in VELOCITIES)
-        for name, values in found:
-            if name.lower() in VELOCITIES and self.start is None:
-                self.start = self.raw
-            if name in have:
-                continue
-            try:
-                self.raw = self.raw.with_embedding(name, values)
-                self.attached.append(name)
-            except Exception as error:
-                self.notes.append(f"The embedding {name} was left out: {explain(error)}")
+
+    def velocities(self) -> list[str]:
+        """The velocities of an .h5ad, which go with the map in the file and no other."""
+        if self.format not in ("H5AD", "Zarr"):
+            return []
+        return [e["name"] for e in self.raw.schema()["embeddings"] if e["name"].lower() in VELOCITIES]
+
+    def _begin(self):
+        """What the analysis starts from. Cytoplex cannot leave an embedding out of a file, so
+        velocities are taken out of a copy of it."""
+        import cytoplex as cp
+
+        found = self.velocities()
+        if found and self.start is None:
+            import h5py
+
+            copy = self.home / "start.h5ad"
+            if not copy.is_file():
+                part = copy.with_suffix(".part.h5ad")
+                shutil.copyfile(self.source, part)
+                with h5py.File(part, "a") as file:
+                    for name in found:
+                        del file["obsm"][name]
+                os.replace(part, copy)
+            self.start = cp.scan(copy, **self.scan_arguments)
+        return self.start or self.raw
 
     def _first(self, kind: str, prefer=()) -> str | None:
         names = [name for name, k in self.kinds.items() if k == kind]
@@ -453,7 +451,7 @@ class Dataset:
         self.names = state.get("names", {})
         self.picked = state.get("picked", {})
         store = state.get("store")
-        if store and (self.home / store / "schema.json").is_file():
+        if store and is_store(self.home / store):
             try:
                 atlas = cp.scan(self.home / store)
                 if self.only_genes and is_mixed(atlas):
@@ -633,8 +631,8 @@ class Dataset:
         self._keep_picked(kept)
 
     def _read_genes(self) -> None:
-        table = self.atlas.genes.to_polars()
-        ids = table["gene_id"].to_list()
+        table = self.atlas.features.to_polars()
+        ids = table["feature_id"].to_list()
         if "symbol" in table.columns:
             symbols = [None if s is None else str(s) for s in table["symbol"].to_list()]
             counts: dict[str, int] = {}
@@ -684,11 +682,11 @@ class Dataset:
             try:
                 if self.counts in has:
                     plan = self.shown.hvg(layer=self.counts, flavor="seurat_v3", n_top_genes=most)
-                    table = plan.genes.to_polars()
+                    table = plan.features.to_polars()
                     self.by_variance, self.variable = self._by_variance(table)
                 elif self.by_variance is None:
                     plan = self.shown.hvg(layer=self.layer, n_top_genes=most)
-                    self.by_variance, self.variable = self._by_variance(plan.genes.to_polars())
+                    self.by_variance, self.variable = self._by_variance(plan.features.to_polars())
             except Exception as error:  # noqa: BLE001 (an order is no reason to fail)
                 print(f"the genes could not be ranked: {error}", file=sys.stderr)
             self.gene_rank = True
@@ -759,17 +757,17 @@ class Dataset:
 
     def mito(self):
         """The mitochondrial genes: MT- in people, mt- in mice."""
-        from cytoplex import gene_col
+        from cytoplex import feature_col
 
-        names = {c["name"] for c in self.raw.schema()["genes"]["columns"]}
-        column = gene_col("symbol" if "symbol" in names else "gene_id").str
+        names = {c["name"] for c in self.raw.schema()["features"]["columns"]}
+        column = feature_col("symbol" if "symbol" in names else "feature_id").str
         return column.starts_with("MT-") | column.starts_with("mt-") | column.starts_with("Mt-")
 
     def with_metrics(self):
         from cytoplex import qc
 
         return self.raw.with_default_layer(self.counts).with_cells(
-            n_genes_by_counts=qc.genes_detected(),
+            n_genes_by_counts=qc.features_detected(),
             total_counts=qc.total_counts(),
             pct_counts_mt=qc.percent_counts_in(self.mito()),
         )
@@ -884,7 +882,7 @@ class Dataset:
         if p["batch"]:
             self._samples(p["batch"])
         code = self.steps(p)
-        return self._planned(code, self.start or self.raw), p, code
+        return self._planned(code, self._begin()), p, code
 
     def _start_layer(self) -> str | None:
         return self._first("log", ("log1p", "lognorm", "X"))
@@ -893,9 +891,9 @@ class Dataset:
     def _planned(code: list[str], atlas):
         """The plan some code makes. It is this code that runs, so what is shown of an
         analysis cannot differ from what was done."""
-        from cytoplex import cell_col, gene_col, qc
+        from cytoplex import cell_col, feature_col, qc
 
-        names = {"atlas": atlas, "cell_col": cell_col, "gene_col": gene_col, "qc": qc}
+        names = {"atlas": atlas, "cell_col": cell_col, "feature_col": feature_col, "qc": qc}
         exec("\n".join(code), names)  # noqa: S102 (written by `steps`, from numbers and quoted names)
         return names["plan"]
 
@@ -906,14 +904,14 @@ class Dataset:
         out, plan = [], []
         if self.counts is not None:
             kept = self.passing(p)
-            symbol = "symbol" if "symbol" in self.raw.genes.names() else "gene_id"
-            name = f'gene_col("{symbol}").str.starts_with'
+            symbol = "symbol" if "symbol" in self.raw.features.columns else "feature_id"
+            name = f'feature_col("{symbol}").str.starts_with'
             out += ["mito = (", f'    {name}("MT-")', f'    | {name}("mt-")',
                     f'    | {name}("Mt-")', ")"]
             plan += [
                 f".with_default_layer({quoted(self.counts)})",
                 ".with_cells(",
-                "    n_genes_by_counts=qc.genes_detected(),",
+                "    n_genes_by_counts=qc.features_detected(),",
                 "    total_counts=qc.total_counts(),",
                 "    pct_counts_mt=qc.percent_counts_in(mito),",
                 ")",
@@ -1028,7 +1026,7 @@ class Dataset:
     def sketch(self) -> dict:
         """What there is in the data now, for a drawing of it: names, and a few words on each."""
         schema = self.atlas.schema()
-        cells, genes = schema["n_cells"], schema["n_genes"]
+        cells, genes = schema["n_cells"], schema["n_features"]
 
         def numbers(dtype: str) -> str:
             return "decimal numbers" if "float" in dtype.lower() else "whole numbers"
@@ -1063,7 +1061,7 @@ class Dataset:
         return {
             "cells": cells, "genes": genes, "layers": [layer(one) for one in layers],
             "of_cells": [column(c, cells) for c in schema["cells"]["columns"]],
-            "of_genes": [column(c, genes) for c in schema["genes"]["columns"]] + maps("genes"),
+            "of_genes": [column(c, genes) for c in schema["features"]["columns"]] + maps("features"),
             "maps": maps("cells"), "graphs": graphs("cells"),
         }
 
@@ -1078,7 +1076,7 @@ class Dataset:
         return "\n".join(self.steps(p))
 
     def raw_genes(self):
-        return self.raw.gene_ids()
+        return self.raw.feature_ids()
 
     def _run(self, plan, report, text: str) -> str:
         """Run a plan into a new store of the cache and show that from now on."""
@@ -1095,10 +1093,15 @@ class Dataset:
         store = f"analysis-{time.time_ns()}.cpx"
         plan.sink_zarr(self.home / store, progress=progress)
         self.atlas = cp.scan(self.home / store)
-        for folder in self.home.glob("analysis-*.cpx"):
-            if folder.name != store:
+        for old in self.home.glob("analysis-*.cpx"):
+            if old.name == store:
+                continue
+            if old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
+            else:
                 # On Windows a file still open stays until the next run.
-                shutil.rmtree(folder, ignore_errors=True)
+                with contextlib.suppress(OSError):
+                    old.unlink()
         return store
 
     def analyse(self, params: dict, report) -> dict:
@@ -1208,7 +1211,7 @@ class Dataset:
             import polars as pl
 
             table = self.shown.rank_genes_groups(
-                column, method=method, layer=self.layer, n_genes=count, groups=self.tested(column)
+                column, method=method, layer=self.layer, n_features=count, groups=self.tested(column)
             ).collect()
             out = []
             for group in table["group"].unique(maintain_order=True).to_list():
@@ -1217,7 +1220,7 @@ class Dataset:
                     "group": str(group),
                     "genes": [
                         {
-                            "gene": self.gene_names.get(r["gene_id"], r["gene_id"]),
+                            "gene": self.gene_names.get(r["feature_id"], r["feature_id"]),
                             "score": finite(r["statistic"]),
                             "change": finite(r["log_fold_change"]),
                             "p": finite(r["adjusted_p_value"]),
@@ -1988,11 +1991,12 @@ class Dataset:
         import polars as pl
 
         names = pl.DataFrame({
-            "gene_id": list(self.gene_names),
+            "feature_id": list(self.gene_names),
             "gene": list(self.gene_names.values()),
         })
         table = self.shown.rank_genes_groups(column, method=method, layer=self.layer).collect()
-        table = table.join(names, on="gene_id", how="left", maintain_order="left")
+        table = table.join(names, on="feature_id", how="left", maintain_order="left")
+        table = table.rename({"feature_id": "gene_id"})
         table.select("group", "gene", pl.exclude("group", "gene")).write_csv(path)
         return {"path": path}
 
@@ -2018,18 +2022,20 @@ class Dataset:
             told = self.between_of(spec)
             table = self.compared_samples(spec).select(
                 pl.lit(told["name"]).alias("group"), pl.lit(told["treated"]).alias("compared"),
-                pl.lit(told["control"]).alias("against"), pl.col("name").alias("gene"), pl.exclude("name"))
+                pl.lit(told["control"]).alias("against"), pl.col("name").alias("gene"),
+                pl.col("feature_id").alias("gene_id"), pl.exclude("name", "feature_id"))
             table.sort("p_value", nulls_last=True).write_csv(path)
             return {"path": path}
         chosen, against = self.compared(spec)
         options = {"groups": [chosen], **against["rank_genes_kwargs"]}
         names = pl.DataFrame({
-            "gene_id": list(self.gene_names),
+            "feature_id": list(self.gene_names),
             "gene": list(self.gene_names.values()),
         })
         table = self.shown.rank_genes_groups(spec["group"], layer=self.layer, **options).collect()
-        table = table.join(names, on="gene_id", how="left", maintain_order="left")
+        table = table.join(names, on="feature_id", how="left", maintain_order="left")
         table = table.with_columns(against=pl.lit(options.get("reference", "the rest")))
+        table = table.rename({"feature_id": "gene_id"})
         table.select("group", "against", "gene", pl.exclude("group", "against", "gene")).write_csv(path)
         return {"path": path}
 
@@ -2060,7 +2066,7 @@ class Dataset:
         out = list(tuning.IMPORTS) if typed else []
         out += ["import cellestial as cl", "import cytoplex as cp", "import ggrust",
                "import polars as pl"]
-        out += ["from cytoplex import cell_col, gene_col, qc", ""]
+        out += ["from cytoplex import cell_col, feature_col, qc", ""]
         if any(p["view"] == "markers" or (p["view"] in tuning.TABLES and not p.get("genes"))
                for p in plots):
             for one in (named, rank, best):
@@ -2081,13 +2087,13 @@ class Dataset:
             out.append(f'cp.convert({source}, {store}, on_duplicate_ids="suffix")')
             out.append(f"atlas = cp.scan({store})")
             if self.only_genes:
-                out.append('atlas = atlas.filter(gene_col("feature_type") == "Gene Expression")')
+                out.append('atlas = atlas.filter(feature_col("feature_type") == "Gene Expression")')
         else:
             if self.source != self.path:
                 copy = quoted(self.path.stem + "-rewritten.h5ad")
                 folder = self.format == "Zarr"
                 out += [
-                    "# Cytoplex 0.3 reads no AnnData folder, so it is saved as a file first."
+                    "# Saved as a file first, as cellview read it."
                     if folder else "# Written by an older anndata, so it is saved again first.",
                     "import anndata",
                     "from scipy.sparse import csr_matrix",
@@ -2098,15 +2104,16 @@ class Dataset:
                     f"data.write_h5ad({copy})",
                 ]
                 source = copy
+            left = self.velocities() if self.params is not None else []
+            if left:
+                copy = quoted(self.path.stem + "-start.h5ad")
+                out += ["# The velocities belong to the map in the file, not to the new one.",
+                        "import shutil", "import h5py", f"shutil.copyfile({source}, {copy})",
+                        f'with h5py.File({copy}, "a") as file:', f"    for name in {quoted(left)}:",
+                        '        del file["obsm"][name]']
+                source = copy
             options = "".join(f", {k}={quoted(v)}" for k, v in self.scan_arguments.items())
             out.append(f"atlas = cp.scan({source}{options})")
-            kept = [n for n in self.attached
-                    if self.params is None or n.lower() not in VELOCITIES]
-            if kept:
-                if self.source == self.path:
-                    out += ["import anndata", f'data = anndata.read_h5ad({source}, backed="r")']
-                out += [f"for name in {quoted(kept)}:",
-                        "    atlas = atlas.with_embedding(name, data.obsm[name].astype(float))"]
         if self.params is not None:
             store = quoted(self.path.stem + "-analysis.cpx")
             out += ["", *self.steps({**DEFAULTS, **self.params})]
@@ -2312,13 +2319,13 @@ def named(table, atlas):
     """A table of genes with the name of each."""
     import polars as pl
 
-    genes = atlas.genes.to_polars().with_columns(name=pl.col("gene_id").cast(pl.String))
+    genes = atlas.features.to_polars().with_columns(name=pl.col("feature_id").cast(pl.String))
     if "symbol" in genes.columns:
         # By its symbol, where that means this gene alone.
         symbol = pl.col("symbol").cast(pl.String)
         alone = symbol.is_unique() & (symbol != "") & ~symbol.is_in(genes["name"].implode())
         genes = genes.with_columns(name=pl.when(alone).then(symbol).otherwise("name"))
-    return table.join(genes.select("gene_id", "name"), on="gene_id", how="left", maintain_order="left")
+    return table.join(genes.select("feature_id", "name"), on="feature_id", how="left", maintain_order="left")
 
 
 def rank(atlas, by: str, test: str, groups: list[str] | None = None):

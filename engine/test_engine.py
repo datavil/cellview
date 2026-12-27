@@ -85,15 +85,16 @@ def listed(plot):
     return sum("under" not in o for s in plot["options"] for o in s["options"])
 
 
-# What PyDESeq2 0.7.0 finds between the conditions of `test_conditions_are_compared_by_sample`: how
-# many genes at 0.05, and of some the change and its standard error.
+# What there is between the conditions of `test_conditions_are_compared_by_sample`: how many genes at
+# 0.05, and of some the change and its standard error. By PyDESeq2 0.7.0, with the trend and the
+# prior of the dispersions estimated as DESeq2 does in R, where PyDESeq2 has its own way.
 REFERENCE = (
-    ({}, {"called": 60, "genes": (
-        ("RPS21", 1.7889, 0.1383), ("RPL41", 1.7033, 0.2043), ("SNHG8", 1.7056, 0.3167),
-        ("MIEN1", 1.6440, 0.4032))}),
+    ({}, {"called": 58, "genes": (
+        ("RPS21", 1.7889, 0.1385), ("RPL41", 1.7033, 0.2049), ("SNHG8", 1.7056, 0.3178),
+        ("MIEN1", 1.6440, 0.4050))}),
     ({"sample": "pair"}, {"called": 53, "genes": (
-        ("RPS21", 1.7912, 0.1667), ("RPL41", 1.6930, 0.2411), ("G3BP2", 1.9468, 0.4386),
-        ("RGCC", 1.2000, 0.3443))}),
+        ("RPS21", 1.7912, 0.1671), ("RPL41", 1.6930, 0.2430), ("G3BP2", 1.9470, 0.4435),
+        ("RGCC", 1.2000, 0.3482))}),
 )
 TUTORIAL = {"min_genes": 200, "max_genes": 2499, "max_mito": 5, "min_cells": 3}
 
@@ -245,7 +246,7 @@ class TestEngine(unittest.TestCase):
         self.assertIn("'reference': '2'", text)
         (folder / "s.py").write_text(text + """
 top = atlas.rank_genes_groups("leiden", groups=["0"], reference="2").collect()
-print(top["gene_id"][:20].to_list())
+print(top["feature_id"][:20].to_list())
 """)
         run = subprocess.run([sys.executable, "s.py"], cwd=folder, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -365,6 +366,13 @@ print(top["gene_id"][:20].to_list())
             self.engine.ask("save_data", data="v", path=to)
             saved = self.engine.ask("open", data=name, path=to)["embeddings"]
             self.assertEqual(sorted(saved), ["X_pca", "X_umap"])
+        script = Path(self.folder.name) / "velocity.py"
+        self.engine.ask("save_script", data="v", path=str(script), spec=one)
+        run = subprocess.run([sys.executable, str(script)], cwd=self.folder.name,
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        made = self.engine.ask("open", data="made", path=str(script.with_name("velocity-analysis.cpx")))
+        self.assertEqual(sorted(made["embeddings"]), ["X_pca", "X_umap"])
         # They come back with the file as it was, and are saved with that.
         self.assertIn("velocity_umap", self.engine.ask("forget", data="v")["embeddings"])
         to = str(Path(self.folder.name) / "before.cpx")
@@ -829,7 +837,7 @@ print(top["gene_id"][:20].to_list())
         self.assertIn("3 against 3 samples", plot["about"])
         self.assertIn("right: higher in stim", plot["about"])
         csv = Path(self.folder.name) / "between.csv"
-        # What PyDESeq2 0.7.0 finds in the same sums, by itself and with the pairs in its design.
+        # What another DESeq2 finds in the same sums, by itself and with the pairs in its design.
         for tune, usual in REFERENCE:
             ask("save_comparison", spec=of(**tune), path=str(csv))
             table = pl.read_csv(csv)
@@ -1121,7 +1129,7 @@ print(top["gene_id"][:20].to_list())
         self.assertIn("1 other features", info["notes"][0])
         script = Path(self.folder.name) / "cite.py"
         self.engine.ask("save_script", data="c", spec=spec("highest"), path=str(script))
-        self.assertIn('gene_col("feature_type") == "Gene Expression"', script.read_text("utf-8"))
+        self.assertIn('feature_col("feature_type") == "Gene Expression"', script.read_text("utf-8"))
 
     def test_an_analysis_of_log_values_comes_back(self):
         import anndata
@@ -1245,7 +1253,7 @@ print(top["gene_id"][:20].to_list())
             saved = Path(self.folder.name) / f"{flavor}.cpx"
             self.engine.ask("save_data", data="ways", path=str(saved))
             atlas = cp.scan(saved)
-            genes = atlas.genes.to_polars().filter("highly_variable")["gene_id"]
+            genes = atlas.features.to_polars().filter("highly_variable")["feature_id"]
             self.assertEqual(len(genes), 2000)
             found[flavor] = set(genes)
             # The distances kept are one less the cosine of the angle between two cells.

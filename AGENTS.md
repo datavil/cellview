@@ -107,9 +107,9 @@ later GPUI: read the source of 0.2.2 in `~/.cargo/registry/src`.
 uv pip compile engine/requirements.in --universal --python-version 3.12 -o engine/requirements.txt
 ```
 
-Cytoplex's repository has renamed genes to features (`gene_col` is `feature_col`, `gene_id`
-is `feature_id`) since the published 0.3.0. Cellestial 1.1.0 and this engine use the old
-names. Move all three together.
+Cytoplex calls genes features since 0.4.0 (`feature_col`, `feature_id`), and Cellestial reads that
+since 1.1.1. The window, and the tables it saves, say genes. A store is one `.cpx` file since then;
+folders of before are still read (`is_store`).
 
 ## Testing
 
