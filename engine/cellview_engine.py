@@ -62,6 +62,8 @@ SYMBOLS = ("feature_name", "gene_symbols", "gene_symbol", "gene_names", "gene_na
 # The column cluster names given in the window are kept in.
 NAMES = "annotation"
 # The column with the groups of cells drawn on a map, and what the cells in none are called.
+# What the column of the samples is likely called.
+SAMPLES = "sample|donor|patient|subject|individual|mouse|animal|replicate|batch|orig.?ident"
 PICKED, REST = "selection", "other cells"
 # An SVG longer than this, of some half a million cells, is not sent to the window.
 MOST_SHAPES = 40_000_000
@@ -1482,8 +1484,37 @@ class Dataset:
                 for k in (("min_genes", "max_genes") if view == "scatter"
                           else ("min_genes", "max_genes", "max_mito"))),
             "tune": spec.get("tune"),
+            **(self.samples_for(spec) if view == "shares" else {}),
             **more,
         })
+
+    def samples_for(self, spec: dict) -> dict:
+        """The columns that could say which sample a cell is from, the one to go by, and those
+        that are left for its condition."""
+        # Donors are often called by numbers, which elsewhere are something measured.
+        numbered = [
+            c["name"] for c in self.raw.schema()["cells"]["columns"]
+            if "Int" in c["dtype"] and re.search(SAMPLES, c["name"], re.IGNORECASE)
+            and 1 < self.column(c["name"]).n_unique() <= MAX_GROUPS
+        ]
+        columns = [c for c in (*self.batches(), *numbered) if c != spec.get("group")]
+        if not columns:
+            return {"samples": [], "sample": None, "conditions": []}
+        likely = [c for c in columns if re.search(SAMPLES, c, re.IGNORECASE)]
+        usual = (self.params or {}).get("batch")
+        usual = usual if usual in columns else (likely or columns)[0]
+        chosen = (spec.get("tune") or {}).get("sample")
+        chosen = chosen if chosen in columns else usual
+        return {"samples": columns, "sample": usual,
+                "conditions": [c for c in columns if c != chosen]}
+
+    def sample_of(self, spec: dict) -> str:
+        sample = self.tuned(spec).get("sample") or self.samples_for(spec)["sample"]
+        if sample is None:
+            raise Problem("This plot compares samples, and no column of this file says which "
+                          "sample a cell is from. Join the samples in one file, with a column "
+                          "that names them, such as donor.")
+        return sample
 
     def tuned(self, spec: dict) -> dict:
         """What was changed of this plot, as far as it can be."""
@@ -1702,6 +1733,9 @@ class Dataset:
                     "tooltips": layer_tooltips([group]).line("Cells|@..count.."), **more})
                 + colors + theme(legend_position="none") + labs(y="Cells")
             )
+        if view == "shares":
+            sample, split = self.sample_of(spec), tune.get("split")
+            return draw_shares(shares(atlas, sample, group, split), sample, group, **more) + colors
         if view == "volcano":
             chosen, against = self.compared(spec)
             return cl.volcano(atlas, chosen, group_by=group, **against, **more)
@@ -1918,6 +1952,10 @@ class Dataset:
             for one in (rank, best):
                 out += ["", *inspect.getsource(one).splitlines(), ""]
             out.append("")
+        if any(p["view"] == "shares" for p in plots):
+            for one in (shares, draw_shares):
+                out += ["", *inspect.getsource(one).splitlines(), ""]
+            out.append("")
         source = quoted(str(self.path))
         if self.format == "10x":
             store = quoted(self.path.stem + ".cpx")
@@ -2113,6 +2151,11 @@ class Dataset:
         if view == "sizes":
             return [f"plot = cl.bar(atlas, ggrust.aes(x={group!r}, fill={group!r}){more()}){fills}"
                     ' + ggrust.labs(y="Cells")']
+        if view == "shares":
+            sample, split = self.sample_of(spec), tune.get("split")
+            split = f", {split!r}" if split else ""
+            return [f"table = shares(atlas, {sample!r}, {group!r}{split})",
+                    f"plot = draw_shares(table, {sample!r}, {group!r}{more()}){fills}"]
         if view == "volcano":
             chosen, against = self.compared(spec)
             told_against = "".join(f", {k}={v!r}" for k, v in against.items())
@@ -2174,6 +2217,31 @@ def best(ranking, **which) -> dict[str, list[str]]:
         out[group] = [gene for gene in genes if gene not in seen]
         seen.update(genes)
     return out
+
+
+def shares(atlas, sample: str, group: str, split: str | None = None):
+    """How much of each sample each group is, in percent of the sample's cells. One that is
+    in several conditions is counted in each by itself."""
+    import polars as pl
+
+    keys = [c for c in (sample, split, group) if c]
+    table = pl.DataFrame({c: atlas.pull(c) for c in keys}).drop_nulls()
+    table = table.group_by(keys).agg(pl.len().alias("Cells")).sort(keys)
+    share = 100 * pl.col("Cells") / pl.col("Cells").sum().over(keys[:-1])
+    # A sample that is called by a number is still no number.
+    names = [str(v) for v in table[sample].unique().sort().to_list()]
+    return table.with_columns(
+        share.alias("Share of cells (%)"), pl.col(sample).cast(pl.String).cast(pl.Enum(names)))
+
+
+def draw_shares(table, sample: str, group: str, **more):
+    from ggrust import aes, geom_col, ggplot, layer_tooltips, theme_classic
+
+    share = "Share of cells (%)"
+    says = layer_tooltips([sample, group, "Cells"]).format(f"@{{{share}}}", ".1f")
+    says = says.line(f"{share}|@{{{share}}}")
+    return (ggplot(table, aes(x=sample, y=share, fill=group))
+            + geom_col(**{"tooltips": says, "size": 0.1, "width": 0.8, **more}) + theme_classic())
 
 
 def columns_for(panels: int) -> int:

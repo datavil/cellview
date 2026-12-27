@@ -35,6 +35,7 @@ icons!(
     "quality",
     "ridge",
     "scatter",
+    "shares",
     "sizes",
     "stacked",
     "tracks",

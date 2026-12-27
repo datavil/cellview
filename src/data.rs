@@ -398,6 +398,7 @@ pub enum View {
     Histogram,
     Stacked,
     Sizes,
+    Shares,
     Dots,
     Heatmap,
     Matrix,
@@ -442,6 +443,7 @@ pub const KINDS: [(&str, &[View]); 5] = [
             View::Histogram,
             View::Stacked,
             View::Sizes,
+            View::Shares,
         ],
     ),
     (
@@ -474,6 +476,7 @@ impl View {
             View::Histogram => "histogram",
             View::Stacked => "stacked",
             View::Sizes => "sizes",
+            View::Shares => "shares",
             View::Dots => "dotplot",
             View::Heatmap => "heatmap",
             View::Matrix => "matrix",
@@ -507,6 +510,7 @@ impl View {
             View::Histogram => "Histogram",
             View::Stacked => "Stacked violins",
             View::Sizes => "Group sizes",
+            View::Shares => "Shares of samples",
             View::Dots => "Dot plot",
             View::Heatmap => "Heatmap",
             View::Matrix => "Matrix",
@@ -534,6 +538,7 @@ impl View {
             View::Histogram => "How many cells have each value",
             View::Stacked => "Small violins of many genes",
             View::Sizes => "How many cells each group has",
+            View::Shares => "How much of each sample each group is",
             View::Dots => "Mean expression, and how many cells express",
             View::Heatmap => "Genes in every cell, the cells in groups",
             View::Matrix => "Mean expression of genes in each group",
@@ -595,7 +600,7 @@ impl View {
         match self {
             View::Embedding => (by == Some(Kind::Groups), by == Some(Kind::Numbers)),
             View::Heatmap => (true, true),
-            View::Sizes | View::Tracks => (true, false),
+            View::Sizes | View::Shares | View::Tracks => (true, false),
             View::Density
             | View::Genes
             | View::Scatter
@@ -1429,7 +1434,7 @@ mod tests {
     fn every_view_is_in_the_list_once() {
         let all: Vec<View> = View::all().collect();
         let keys: std::collections::HashSet<&str> = all.iter().map(|v| v.key()).collect();
-        assert_eq!((all.len(), keys.len()), (20, 20));
+        assert_eq!((all.len(), keys.len()), (21, 21));
         assert!(all.iter().all(|v| View::from_key(v.key()) == Some(*v)));
     }
 }

@@ -30,7 +30,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   The Cytoplex code is under “Code” in the Analysis tab, and shown while it runs. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
 - **Plots**, chosen from “Add a plot” in the middle of a new tab, by what they are for: dimensional reduction (UMAP, PCA,
   density, genes side by side, co-expression, elbow), distribution (violin, box, ridge,
-  histogram, stacked violins, group sizes), expression by group (dot plot, heatmap,
+  histogram, stacked violins, group sizes, shares of samples), expression by group (dot plot, heatmap,
   matrix, tracks), differential expression (volcano, of a group
   against the rest or against another; marker genes) and quality control.
   “Change plot” under a plot puts another in its place. Point at a
@@ -41,6 +41,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Pages**: whatever a map was coloured by stays a page of it. The dots under the plot stand
   for them, and the arrows, or `←` and `→`, turn from one to the next. A volcano plot has a
   page for each group.
+- **Shares of samples**: how much of each sample each group is, as bars. The Adjust panel says
+  which column holds the samples, and sets their conditions side by side.
 - **Select cells** by drawing around them on a map: press “Select cells” under it, or hold `⇧`
   and drag. A card says how many there are and which groups they are from. Kept as a group,
   they are in the column `selection`, for every plot, the markers and what is saved. A script

@@ -728,6 +728,61 @@ print(top["gene_id"][:20].to_list())
         ask("name", column="selection", names={"T cells": ""})
         self.assertIsNone(ask("name", column="selection", names={"Group 1": ""})["picked"])
 
+    def test_the_shares_of_samples_are_those_counted(self):
+        import cytoplex as cp
+        import polars as pl
+
+        plain = self.engine.wait(self.engine.post("plot", spec=spec("shares")))
+        self.assertIn("which sample a cell is from", plain["error"].replace("\n", " "))
+        # Each donor is in both conditions, and is called by a number. One has more cells.
+        atlas = cp.scan(str(SAMPLE))
+        ids = atlas.cell_ids()
+        size = len(ids)
+        more = pl.DataFrame({
+            "cell_id": ids, "treated": ["yes" if i % 2 else "no" for i in range(size)],
+            "donor": [1 if i < 1000 else 2 + i % 3 for i in range(size)]})
+        path = Path(self.folder.name) / "donors.h5ad"
+        atlas.join_cells(more, on="cell_id").sink_h5ad(path)
+        ask = functools.partial(self.engine.ask, data="donors")
+        ask("open", path=str(path))
+        ask("analyse", params=TUTORIAL)
+
+        def draw(**tune):
+            plot = ask("plot", spec=spec("shares", tune=tune))
+            said = []
+            for layer in plot["tooltips"]:
+                lines = {li["label"]: [li["values"][c] for c in li["codes"]] for li in layer["lines"]}
+                said += zip(*(lines[k] for k in ("donor", "leiden", "Cells", "Share of cells (%)")))
+            return plot, said
+
+        def counted(*keys):
+            table = ask("plot", spec=spec("embedding"))["tooltips"][0]["lines"]
+            cells = {li["label"]: [li["values"][c] for c in li["codes"]] for li in table}
+            found = pl.DataFrame({"cell_id": cells["Barcode"], "leiden": cells["leiden"]}).join(more, on="cell_id")
+            of = dict(found.group_by(pl.concat_str(keys)).len().iter_rows())
+            each = found.group_by(*keys, "leiden").len().iter_rows()
+            return sorted((str(k[0]), k[-2], str(k[-1]), f"{100 * k[-1] / of[''.join(map(str, k[:-2]))]:.1f}")
+                          for k in each)
+
+        plot, said = draw()
+        clean = lambda rows: sorted((a, b, c.replace(",", ""), d) for a, b, c, d in rows)  # noqa: E731
+        self.assertEqual(clean(said), counted("donor"))
+        listed = {o["key"]: o for s in plot["options"] for o in s["options"]}
+        self.assertEqual(listed["sample"]["default"], "donor")
+        _, said = draw(split="treated")
+        self.assertEqual(clean(said), counted("donor", "treated"))
+        for option in listed.values():
+            if option["key"] not in ("plot_width", "plot_height", "kwargs", "layers"):
+                with self.subTest(option=option["key"]):
+                    other = ask("plot", spec=spec("shares", tune={option["key"]: self.another(option)}))
+                    self.assertNotEqual(other["png"], plot["png"])
+        other = ask("plot", spec=spec("shares", palette="brewer:Dark2"))
+        self.assertNotEqual(other["png"], plot["png"])
+        script = Path(self.folder.name) / "shares.py"
+        ask("save_script", path=str(script), spec=spec("shares", tune={"split": "treated", "alpha": 0.5}))
+        run = subprocess.run([sys.executable, str(script)], cwd=self.folder.name, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_an_analysis_stops_when_asked(self):
         copy = Path(self.folder.name) / "other.h5ad"
         copy.write_bytes(SAMPLE.read_bytes())

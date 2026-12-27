@@ -332,6 +332,13 @@ def options(view: str, facts: dict) -> list[dict]:
             *([split] if columns else []),
         ],
         "sizes": [switch("counts", "Write the counts"), alpha],
+        "shares": [
+            *([choice("sample", "Samples", [(n, n) for n in facts["samples"]], facts["sample"])]
+              if facts.get("sample") else []),
+            *([choice("split", "Conditions", [(n, n) for n in facts["conditions"]],
+                      unset="Not shown")] if facts.get("conditions") else []),
+            alpha,
+        ],
         "dotplot": [
             number("size_scale", "Dot size", 1.0, 0.2, 3.0, 0.1),
             number("expression_threshold", "Expressed above", 0.0, 0.0, 1000.0, 0.5),
@@ -427,7 +434,7 @@ def options(view: str, facts: dict) -> list[dict]:
         scales.append(choice(f"{a}_trans", f"{name} scale", TRANSFORMS, unset="Linear"))
         if view != "quality":
             scales += [bound(f"{a}_from", f"{name} from"), bound(f"{a}_to", f"{name} to")]
-    if view in ("violin", "box", "histogram", "sizes"):
+    if view in ("violin", "box", "histogram", "sizes", "shares"):
         scales.append(switch("flip", "Swap the axes"))
     if view in RAMPS and (view != "embedding" or facts["by"] == "numbers"):
         scales += [
@@ -462,7 +469,7 @@ def options(view: str, facts: dict) -> list[dict]:
         look.append(choice("legend", "Legend", (
             ("right", "Right"), ("left", "Left"), ("top", "Top"), ("bottom", "Bottom"),
             ("none", "Hidden")), drawn.get("legend_position", "right") if known else None))
-    if view in ("violin", "box", "sizes", *TABLES):
+    if view in ("violin", "box", "sizes", "shares", *TABLES):
         look.append(choice("x_angle", "X text", ((0, "Level"), (45, "Slanted"), (90, "Upright")),
                            upright if known else None))
 
@@ -677,7 +684,7 @@ def _arguments(view: str, tune: dict) -> dict:
         out.pop("text_size", None)
     if tune.get("quantile_lines"):
         out["quantiles"] = [0.25, 0.5, 0.75]
-    if tune.get("split"):
+    if tune.get("split") and view != "shares":
         out["add_keys"] = [tune["split"]]
     if view == "embedding" and ("across" in tune or "up" in tune):
         out["xy"] = (tune.get("across", 1), tune.get("up", 2))
@@ -760,7 +767,10 @@ def additions(view: str, tune: dict, plot, colors) -> list[Call | Typed]:
                 **had(color=f"{line}_color", linetype=f"{line}_linetype", size=f"{line}_size")}))
 
     if tune.get("split"):
-        free = {"scales": "free_x"} if view in ("violin", "box") else {}
+        free = {"scales": "free_x"} if view in ("violin", "box", "shares") else {}
+        if view == "shares" and "split_ncol" not in tune:
+            # Beside each other, where the bars can be compared.
+            free["nrow"] = 1
         out.append(Call("facet_wrap", tune["split"], **free, **had(ncol="split_ncol")))
 
     for axis in "xy":
@@ -796,7 +806,7 @@ def additions(view: str, tune: dict, plot, colors) -> list[Call | Typed]:
 
     names = {"x": tune.get("x_label"), "y": tune.get("y_label")}
     if tune.get("legend_title"):
-        names["fill" if RAMPS.get(view) == "fill" else "color"] = tune["legend_title"]
+        names["fill" if RAMPS.get(view) == "fill" or view == "shares" else "color"] = tune["legend_title"]
     names = {k: v for k, v in names.items() if v}
     if names:
         out.append(Call("labs", **names))
