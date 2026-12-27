@@ -1761,10 +1761,13 @@ class Dataset:
         if not grouped:
             return plot if by is None else ramped(plot, spec, "color")
         groups = self.groups(by, spec.get("palette"))
+        lit = spec.get("lit")
+        hues = {g["name"]: g["color"] for g in groups}
         if known(spec.get("palette"), "groups"):
-            plot += scale_color_manual([g["color"] for g in groups])
-        if spec.get("lit") in {g["name"] for g in groups}:
-            plot += cl.highlight(spec["lit"])
+            # Only the lit group reaches the scale, which would give it the first colour.
+            plot += scale_color_manual({lit: hues[lit]} if lit in hues else list(hues.values()))
+        if lit in hues:
+            plot += cl.highlight(lit)
         return plot
 
     def scatter_figure(self, spec: dict):
@@ -2048,6 +2051,10 @@ class Dataset:
                 out = [f"plot = cl.dimensional(atlas, {by!r}, dimensions={quoted(name)}, "
                        f"embedding_key={quoted(name)}{options})"]
             grouped = self._groups_things(by)
+            if palette and grouped and spec.get("lit"):
+                hues = {g["name"]: g["color"] for g in self.groups(by, spec["palette"])}
+                hue = {k: v for k, v in hues.items() if k == spec["lit"]}
+                palette = f" + ggrust.scale_color_manual({hue!r})" if hue else palette
             out[0] += palette if grouped else ramp("color") if by else ""
             if grouped and spec.get("lit"):
                 out.append(f"plot += cl.highlight({spec['lit']!r})")

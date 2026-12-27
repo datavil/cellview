@@ -661,6 +661,19 @@ print(top["gene_id"][:20].to_list())
         plain = self.engine.ask("plot", spec=spec("embedding"))["png"]
         self.assertNotEqual(plain, self.engine.ask("plot", spec=spec("embedding", lit="2"))["png"])
         self.assertEqual(plain, self.engine.ask("plot", spec=spec("embedding", lit="no"))["png"])
+        # In its own colour, whatever the palette, here and in the script.
+        script = Path(self.folder.name) / "lit.py"
+        for palette in (None, *(p["key"] for p in self.info["palettes"]["groups"])):
+            for group in self.engine.ask("groups", column="leiden", palette=palette)["groups"][:4]:
+                with self.subTest(palette=palette, group=group["name"]):
+                    of = spec("embedding", lit=group["name"], palette=palette)
+                    layers = self.engine.ask("plot", spec=of)["tooltips"]
+                    drawn = {c.lower() for li in layers for c in li["marker"]["values"]}
+                    self.assertIn(group["color"].lower(), drawn)
+                    if palette not in (None, "cellestial") and group["name"] == "1":
+                        self.engine.ask("save_script", path=str(script), spec=of)
+                        said = f"scale_color_manual({ {'1': group['color']} !r})"
+                        self.assertIn(said, script.read_text("utf-8"))
 
     def test_naming_clusters_adds_a_column_and_outlives_the_window(self):
         first = self.engine.ask("groups", column="leiden")["groups"][0]

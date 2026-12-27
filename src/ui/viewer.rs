@@ -5088,7 +5088,7 @@ impl Viewer {
             drawn: self.drawn.iter().cloned().collect(),
             hues: self.groups.iter().map(|g| g.color.clone()).collect(),
             lit: self.lit.clone(),
-            inside: self.picked.as_ref().map(|p| p.len()),
+            inside: self.picked.as_ref().and_then(|p| p.told()),
             compared: (self.chosen.clone(), self.against.clone()),
             tune: json!(self.tunes.get(&self.view)),
             saved: self.saved.clone(),

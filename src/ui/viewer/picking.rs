@@ -36,8 +36,9 @@ const LISTED: usize = 6;
 
 #[cfg(test)]
 impl Picked {
-    pub(super) fn len(&self) -> usize {
-        self.cells.len()
+    /// How many there are, once the card says so.
+    pub(super) fn told(&self) -> Option<usize> {
+        self.about.as_ref().map(|_| self.cells.len())
     }
 }
 

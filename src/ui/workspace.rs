@@ -2329,20 +2329,12 @@ mod tests {
         assert_eq!(seen(&view, cx).inside, None);
         click(cx, "pick-cells");
         around(cx);
-        assert_eq!(seen(&view, cx).inside, map.cells);
-        until(&view, cx, "what they are", |s| s.inside.is_some());
+        let all = until(&view, cx, "what they are", |s| s.inside.is_some());
+        assert_eq!(all.inside, map.cells);
         cx.simulate_keystrokes("escape");
         assert_eq!(seen(&view, cx).inside, None);
         around(cx);
-        let start = std::time::Instant::now();
-        while cx.debug_bounds("keep-cells").is_none() {
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "no card is shown"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-            cx.run_until_parked();
-        }
+        until(&view, cx, "the card again", |s| s.inside.is_some());
         click(cx, "keep-cells");
         let kept = until(&view, cx, "the group", |s| s.groups == ["Group 1"]);
         assert_eq!(kept.by.as_deref(), Some("selection"));
