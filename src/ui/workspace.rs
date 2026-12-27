@@ -2215,6 +2215,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cells_are_scored_for_genes_and_the_cell_cycle(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("scored");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| !s.groups.is_empty());
+        click(cx, "tab-0");
+        click(cx, "part-scores");
+
+        // Nothing typed is said, and nothing is made of it.
+        click(cx, "score-genes");
+        until(&view, cx, "the answer", |s| s.scored.1.is_some());
+        click(cx, "score-set");
+        cx.simulate_input("cd3d, CD3E NOSUCH");
+        click(cx, "score-name");
+        cx.simulate_input("T cells");
+        cx.simulate_keystrokes("enter");
+        let made = until(&view, cx, "a score", |s| s.by.as_deref() == Some("T cells"));
+        assert_eq!(made.scored, (vec!["T cells".to_string()], None));
+        click(cx, "score-phases");
+        let made = until(&view, cx, "the phases", |s| {
+            s.by.as_deref() == Some("phase")
+        });
+        assert_eq!(made.groups, ["G1", "S", "G2M"]);
+        assert_eq!(made.scored.0, ["T cells", "Cell cycle"]);
+        click(cx, "score-0");
+        until(&view, cx, "its picture", |s| {
+            s.by.as_deref() == Some("T cells")
+        });
+
+        // Taken away, the cells are coloured by something that is there.
+        click(cx, "drop-score-0");
+        let left = until(&view, cx, "one score", |s| s.scored.0.len() == 1);
+        assert_eq!(left.by.as_deref(), Some("leiden"));
+        assert_eq!(left.error, None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn doublets_are_marked_and_then_removed(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

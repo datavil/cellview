@@ -50,6 +50,9 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   agree, and your data stay on your computer. A model gives cells of another tissue one of its own
   names all the same, so check them against the markers. Spots of a tissue get no names, as each
   holds several cells.
+- **Scores**: paste the genes of a set, such as those of a pathway, and each cell gets a score for
+  them, to colour a map by or compare between groups. **Cell cycle** tells the phase of each cell by 97
+  genes. Both are what scanpy gives. Where few cells divide, many are given a phase by chance.
 - **Tooltips** say what a mark is. Under “Tooltips” in the Adjust panel you turn them off, choose
   their lines and decimals, and on a map of cells add any column or gene, as `total_counts, CD3E`.
 - **Between conditions**: a volcano plot of the genes that change in one group of cells, between

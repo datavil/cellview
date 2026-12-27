@@ -36,6 +36,7 @@ mod closer;
 pub mod grid;
 mod pages;
 mod picking;
+mod scores;
 
 /// A column of the panel, where there is room for more than one.
 const COLUMN: f32 = 320.;
@@ -125,6 +126,7 @@ enum Part {
     /// Within the groups, those past the first `FEW`.
     AllGroups,
     Genes,
+    Scores,
     Columns,
 }
 
@@ -145,6 +147,15 @@ enum Editing {
     Knob(Knob),
     Group(String),
     Option(Box<Opt>),
+}
+
+/// The set of genes being typed, to score the cells for.
+struct Scoring {
+    genes: Entity<TextInput>,
+    name: Entity<TextInput>,
+    _typed: [Subscription; 2],
+    working: bool,
+    error: Option<SharedString>,
 }
 
 struct Drag {
@@ -221,6 +232,7 @@ pub struct Viewer {
     finding: bool,
     markers_error: Option<SharedString>,
     typing: Typing,
+    scoring: Scoring,
 
     picture: Option<Picture>,
     /// Pictures no longer shown, to be taken out of the window's memory.
@@ -301,6 +313,26 @@ impl Viewer {
             }
             _ => {}
         });
+        let fields = ["Genes, such as CD3D CD3E IL32", "Name, if you like"]
+            .map(|hint| cx.new(|cx| TextInput::new(hint, cx)));
+        let _typed = fields.each_ref().map(|field| {
+            cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
+                InputEvent::Submit => {
+                    this.score_typed(cx);
+                    window.focus(&this.focus);
+                }
+                InputEvent::Cancel => window.focus(&this.focus),
+                _ => {}
+            })
+        });
+        let [genes, name] = fields;
+        let scoring = Scoring {
+            genes,
+            name,
+            _typed,
+            working: false,
+            error: None,
+        };
         // Every tab follows the settings, whichever of them they are changed in.
         cx.observe_global::<Settings>(|_, cx| cx.notify()).detach();
         cx.observe(&set, |this, _, cx| this.follow(cx)).detach();
@@ -368,6 +400,7 @@ impl Viewer {
             finding: false,
             markers_error: None,
             typing: Typing::No,
+            scoring,
             picture: None,
             stale: Vec::new(),
             drawing: None,
@@ -470,6 +503,7 @@ impl Viewer {
             self.refused = None;
             self.markers = None;
             self.finding = false;
+            (self.scoring.working, self.scoring.error) = (false, None);
             self.markers_error = None;
             self.groups = Arc::default();
             self.editing = None;
@@ -1084,6 +1118,14 @@ impl Viewer {
             self.group_by(column, cx);
         }
         cx.notify();
+    }
+
+    /// Colours the cells by a column, on a map unless the plot shown takes it.
+    fn show_column(&mut self, column: String, cx: &mut Context<Self>) {
+        if self.view != View::Embedding && !self.view.is_spread() {
+            self.show(View::Embedding, cx);
+        }
+        self.color_by(column, cx)
     }
 
     fn group_by(&mut self, column: String, cx: &mut Context<Self>) {
@@ -1925,6 +1967,9 @@ impl Viewer {
                 if let Some(tissue) = what.strip_prefix("types:") {
                     this.suggest_types(tissue.into(), false, cx);
                 }
+                if what == "scores" {
+                    this.parts = HashSet::from([Part::Scores]);
+                }
                 if what == "tissues" {
                     this.open = Some(Dropdown::Tissue);
                 }
@@ -2760,6 +2805,7 @@ impl Viewer {
             out.push(self.group_part(info, cx));
         }
         out.push(self.gene_part(cx));
+        out.push(self.score_part(info, cx));
         if !info.columns.is_empty() {
             out.push(self.column_part(info, cx));
         }
@@ -3486,10 +3532,7 @@ impl Viewer {
                                 d.cursor_pointer()
                                     .hover(|s| s.bg(theme::sunken()))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.view != View::Embedding && !this.view.is_spread() {
-                                            this.show(View::Embedding, cx);
-                                        }
-                                        this.color_by(name.clone(), cx)
+                                        this.show_column(name.clone(), cx)
                                     }))
                             })
                             .child(clip(&c.name, 32))
@@ -5516,6 +5559,14 @@ impl Viewer {
             sharp: self.detail.as_ref().map(|d| d.scale),
             grid: self.grid.iter().map(grid::look_name).collect(),
             hits: self.hits.iter().map(|h| h.name().to_string()).collect(),
+            scored: (
+                self.info
+                    .iter()
+                    .flat_map(|i| &i.scores)
+                    .map(|s| s.name.clone())
+                    .collect(),
+                self.scoring.error.as_ref().map(|e| e.to_string()),
+            ),
         }
     }
 
@@ -5559,6 +5610,8 @@ pub struct Seen {
     pub sharp: Option<f32>,
     pub grid: Vec<String>,
     pub hits: Vec<String>,
+    /// The scores there are, and what was wrong with the last one asked for.
+    pub scored: (Vec<String>, Option<String>),
 }
 
 #[cfg(test)]

@@ -102,6 +102,20 @@ REFERENCE = (
         ("RGCC", 1.2000, 0.3482))}),
 )
 TUTORIAL = {"min_genes": 200, "max_genes": 2499, "max_mito": 5, "min_cells": 3}
+# The scores of scanpy 1.12.6, from the counts on and with genes left out after the cells: the
+# mean, the spread and three of the cells.
+SCORED = {
+    "found": 77,
+    "phase": {"G1": 1739, "S": 793, "G2M": 106},
+    "scores": {
+        "T cells": (-0.385551, 1.1364149, {
+            "AAACATACAACCAC-1": 0.096225, "ATGCACGAGTTCGA-1": 0.882508, "GGGTTAACGTGCAT-1": -0.870136}),
+        "S_score": (-0.0154773, 0.0502028, {
+            "AAACATACAACCAC-1": 0.069058, "ATGCACGAGTTCGA-1": -0.053069, "GGGTTAACGTGCAT-1": -0.078036}),
+        "G2M_score": (-0.086922, 0.0529232, {
+            "AAACATACAACCAC-1": -0.096365, "ATGCACGAGTTCGA-1": -0.114155, "GGGTTAACGTGCAT-1": -0.164989}),
+    },
+}
 
 
 class TestEngine(unittest.TestCase):
@@ -917,6 +931,74 @@ print(top["feature_id"][:20].to_list())
         self.assertIn("other cells", wrong["error"])
         ask("name", column="selection", names={"T cells": ""})
         self.assertIsNone(ask("name", column="selection", names={"Group 1": ""})["picked"])
+
+    def test_cells_are_scored_as_scanpy_scores_them(self):
+        import anndata
+        import numpy as np
+
+        copy = Path(self.folder.name) / "scored.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="scored")
+
+        def refused(why, name="", genes=()):
+            asked = self.engine.post("score", data="scored", name=name, genes=list(genes))
+            self.assertRegex(self.engine.wait(asked)["error"], why)
+
+        self.assertFalse(ask("open", path=str(copy))["can_score"])
+        refused("Run the analysis", "T cells", ["CD3E"])
+        self.assertTrue(ask("analyse", params=TUTORIAL)["can_score"])
+        # In small letters, twice, and one that is not there.
+        made = ask("score", name=" T cells ", genes=["cd3d", "CD3E", "CD3E", "IL32", "NOSUCH"])
+        self.assertEqual(made["scored"], ["T cells"])
+        self.assertEqual(made["scores"], [{"name": "T cells", "columns": ["T cells"], "found": 3,
+                                           "missing": ["NOSUCH"], "why": None}])
+        self.assertIn({"name": "T cells", "kind": "numbers"}, made["columns"])
+        made = ask("score", name="Cell cycle", genes=[])
+        self.assertEqual(made["scored"], ["S_score", "G2M_score", "phase"])
+        self.assertIn({"name": "phase", "kind": "groups", "groups": 3}, made["columns"])
+        found = {s["name"]: s["found"] for s in made["scores"]}["Cell cycle"]
+        refused("None of these genes", "x", ["NOSUCH"])
+        refused("Type the genes", "x")
+        refused("colon", "a:b", ["CD3E"])
+        refused("a gene called LYZ", "LYZ", ["CD3E"])
+        refused("a column called leiden", "leiden", ["CD3E"])
+        refused("Choose another", "Cell cycle", ["CD3E"])
+        self.assertEqual(ask("score", name="", genes=["LYZ"])["scored"], ["Score 1"])
+        self.assertEqual(len(ask("drop_score", name="Score 1")["scores"]), 2)
+
+        # What scanpy makes of the same cells, genes and seed.
+        saved = Path(self.folder.name) / "with-scores.h5ad"
+        ask("save_data", path=str(saved))
+        cells = anndata.read_h5ad(saved).obs
+        self.assertEqual(found, SCORED["found"])
+        self.assertEqual(cells["phase"].value_counts().to_dict(), SCORED["phase"])
+        for column, (mean, spread, some) in SCORED["scores"].items():
+            values = cells[column].to_numpy()
+            np.testing.assert_allclose([values.mean(), values.std()], [mean, spread], atol=1e-6)
+            np.testing.assert_allclose(cells.loc[list(some), column], list(some.values()), atol=1e-5)
+
+        # Every plot takes them, and the script makes them again.
+        for view, more in (("embedding", {"by": "T cells"}), ("violin", {"by": "T cells"}),
+                           ("sizes", {"group": "phase"})):
+            ask("plot", spec=spec(view, **more))
+        script = Path(self.folder.name) / "scored.py"
+        ask("save_script", path=str(script), spec=spec("embedding", by="T cells"))
+        script.write_text(script.read_text("utf-8") + '\natlas.select("T cells", "phase").write_csv("again.csv")\n',
+                          "utf-8")
+        run = subprocess.run([sys.executable, str(script)], cwd=self.folder.name, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        import polars as pl
+        again = pl.read_csv(Path(self.folder.name) / "again.csv")
+        np.testing.assert_allclose(again["T cells"], cells["T cells"], atol=1e-6)
+        self.assertEqual(again["phase"].to_list(), cells["phase"].to_list())
+
+        # They outlive the window and another analysis, and go with it.
+        kept = ask("open", path=str(copy))
+        self.assertEqual([s["name"] for s in kept["scores"]], ["T cells", "Cell cycle"])
+        other = ask("analyse", params={**TUTORIAL, "min_genes": 500})
+        self.assertEqual([len(s["columns"]) for s in other["scores"]], [1, 3])
+        bare = ask("forget")
+        self.assertEqual((bare["scores"], bare["can_score"]), ([], False))
 
     def test_the_shares_of_samples_are_those_counted(self):
         import cytoplex as cp

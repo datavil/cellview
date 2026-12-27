@@ -36,6 +36,9 @@ pub struct Info {
     /// The column with the groups of cells that were drawn on a map, if there are any.
     #[serde(default)]
     pub picked: Option<String>,
+    pub scores: Vec<Score>,
+    /// Whether there are the logarithms scores are made of.
+    pub can_score: bool,
     /// The plots drawn of this file, now or when it was open before, by `drawn_key`.
     pub drawn: Vec<String>,
     pub palettes: Palettes,
@@ -44,6 +47,18 @@ pub struct Info {
     /// The fewest genes of a cell to start from, less where only some were measured.
     pub least_genes: f64,
     pub notes: Vec<String>,
+}
+
+/// A set of genes the cells were scored for.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Score {
+    pub name: String,
+    /// What was made of it, the one to look at last. None if it cannot be made of the data now.
+    pub columns: Vec<String>,
+    pub found: usize,
+    pub missing: Vec<String>,
+    /// Why it cannot be made.
+    pub why: Option<String>,
 }
 
 /// A model that knows the cell types of a tissue.

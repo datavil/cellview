@@ -67,6 +67,21 @@ SYMBOLS = ("feature_name", "gene_symbols", "gene_symbol", "gene_names", "gene_na
 NAMES = "annotation"
 # The column with the groups of cells drawn on a map, and what the cells in none are called.
 PICKED, REST = "selection", "other cells"
+# The genes the phase of the cell cycle is told by (Tirosh et al. 2016, doi:10.1126/science.aad0501),
+# under the names of now. What three of them were called then is looked for where those are missing.
+# Seurat's list of 2019 has other genes in the place of MCM2, RPA2 and BRIP1, so it is not used.
+CYCLE = {
+    "s_genes": """MCM5 PCNA TYMS FEN1 MCM2 MCM4 RRM1 UNG GINS2 MCM6 CDCA7 DTL PRIM1 UHRF1 CENPU HELLS
+        RFC2 RPA2 NASP RAD51AP1 GMNN WDR76 SLBP CCNE2 UBR7 POLD3 MSH2 ATAD2 RAD51 RRM2 CDC45 CDC6
+        EXO1 TIPIN DSCC1 BLM CASP8AP2 USP1 CLSPN POLA1 CHAF1B BRIP1 E2F8""".split(),
+    "g2m_genes": """HMGB2 CDK1 NUSAP1 UBE2C BIRC5 TPX2 TOP2A NDC80 CKS2 NUF2 CKS1B MKI67 TMPO CENPF
+        TACC3 PIMREG SMC4 CCNB2 CKAP2L CKAP2 AURKB BUB1 KIF11 ANP32E TUBB4B GTSE1 KIF20B HJURP
+        CDCA3 JPT1 CDC20 TTK CDC25C KIF2C RANGAP1 NCAPD2 DLGAP5 CDCA2 CDCA8 ECT2 KIF23 HMMR AURKA
+        PSRC1 ANLN LBR CKAP5 CENPE CTCF NEK2 G2E3 GAS2L3 CBX5 CENPA""".split(),
+}
+ONCE = {"CENPU": "MLF1IP", "PIMREG": "FAM64A", "JPT1": "HN1"}
+# What the scores of the cell cycle are kept under, and the columns they make.
+PHASES, PHASED = "Cell cycle", ("S_score", "G2M_score", "phase")
 # What the column of the samples is likely called, that of their conditions, and the condition
 # the others are compared with.
 SAMPLES = "sample|donor|patient|subject|individual|mouse|animal|replicate|batch|orig.?ident"
@@ -281,6 +296,12 @@ class Dataset:
         # The cells of each group that was drawn on a map.
         self.picked: dict[str, list[str]] = {}
         self.picked_in: str | None = None
+        # The genes each score was asked for, by its name. Those of the cell cycle have none.
+        self.scores: dict[str, list[str]] = {}
+        self.scored: list[dict] = []
+        # The values of each score, by its code, and the analysis they are of.
+        self.score_values: dict[str, object] = {}
+        self.values_of = None
         self.columns_seen: dict[str, object] = {}
         self.scan_arguments: dict = {}
         self.only_genes = False
@@ -462,6 +483,7 @@ class Dataset:
             return
         self.names = state.get("names", {})
         self.picked = state.get("picked", {})
+        self.scores = state.get("scores", {})
         store = state.get("store")
         if store and is_store(self.home / store):
             try:
@@ -477,7 +499,7 @@ class Dataset:
 
     def _save(self, store: str | None) -> None:
         text = json.dumps({"store": store, "params": self.params, "names": self.names,
-                           "picked": self.picked}, indent=2)
+                           "picked": self.picked, "scores": self.scores}, indent=2)
         part = self._state().with_suffix(".part")
         part.write_text(text, "utf-8")
         os.replace(part, self._state())
@@ -531,6 +553,7 @@ class Dataset:
         self._apply_names()
         self._apply_picked()
         self._read_genes()
+        self._apply_scores()
         self.plots.clear()
         self.sounded.clear()
         self.themes.clear()
@@ -642,6 +665,124 @@ class Dataset:
             if name := names.get(old, old).strip():
                 kept.setdefault(name, []).extend(cells)
         self._keep_picked(kept)
+
+    def _found(self, wanted: list[str]) -> tuple[list[str], list[str]]:
+        """Which genes of a list are in the data, by the names they have there, and which are not.
+        Lists are often of the other species, or written in small letters."""
+        written = {gene.upper(): gene for gene in reversed(self.genes)}
+        ids = self.gene_names
+        found, missing = {}, []
+        for gene in wanted:
+            here = gene if gene in self.gene_set else ids.get(gene) or written.get(gene.upper())
+            here = here or written.get(ONCE.get(gene, ""))
+            if here:
+                found[here] = None
+            else:
+                missing.append(gene)
+        return list(found), missing
+
+    def _score_step(self, name: str, found: dict[str, list[str]]) -> str:
+        """The scoring as Python. It is this that runs, and that a saved script has."""
+        quoted = functools.partial(json.dumps, ensure_ascii=False)
+        ids = {gene: i for i, gene in self.gene_names.items()}
+        genes = [gene for some in found.values() for gene in some]
+        # By symbol where all of them have one that is theirs alone, which reads better.
+        by = "symbol" if all(ids[gene] != gene for gene in genes) else "id"
+        lists = {k: quoted([ids[g] if by == "id" else g for g in some]) for k, some in found.items()}
+        rest = f'by="{by}", layer={quoted(self.layer)}'
+        if name == PHASES:
+            return (f'atlas = atlas.score_genes_cell_cycle(s_genes={lists["s_genes"]}, '
+                    f'g2m_genes={lists["g2m_genes"]}, {rest}, seed=0)')
+        return f'atlas = atlas.score_genes({lists["genes"]}, {rest}, into={quoted(name)}, seed=0)'
+
+    def _score(self, name: str, wanted: list[str]) -> dict:
+        """What is known of a score, with its values as `cells`."""
+        from cytoplex.errors import PlanError
+
+        if self.layer_says != "log":
+            raise Problem("Scores are made of log-normalised values, and these data have none yet. "
+                          "Run the analysis first.")
+        lists = CYCLE if name == PHASES else {"genes": wanted}
+        looked = {k: self._found(genes) for k, genes in lists.items()}
+        found = {k: here for k, (here, _) in looked.items()}
+        missing = [gene for _, those in looked.values() for gene in those]
+        if name == PHASES:
+            for phase, k in (("S", "s_genes"), ("G2/M", "g2m_genes")):
+                if len(found[k]) < len(CYCLE[k]) / 2:
+                    raise Problem(f"Only {len(found[k])} of the {len(CYCLE[k])} genes that tell {phase} "
+                                  "phase are in these data, too few to go by.")
+        elif not found["genes"]:
+            raise Problem("None of these genes are in the data. Names are looked for as they are "
+                          "written in the file, such as CD3E.")
+        columns = list(PHASED) if name == PHASES else [name]
+        code = self._score_step(name, found)
+        if self.values_of is not self.atlas:
+            self.score_values, self.values_of = {}, self.atlas
+        if code not in self.score_values:
+            names = {"atlas": self.atlas}
+            try:
+                exec(code, names)  # noqa: S102 (written by `_score_step`, from quoted names)
+                self.score_values[code] = names["atlas"].select(*columns)
+            except PlanError as error:
+                raise Problem("A score compares the genes with others that are as high in the cells, and "
+                              "these data have too few genes for that.") from error
+        return {"name": name, "columns": columns, "code": code, "missing": missing,
+                "found": sum(map(len, found.values())), "cells": self.score_values[code]}
+
+    def _apply_scores(self) -> None:
+        """Makes columns of the scores that were asked for."""
+        self.scored = []
+        for name, wanted in self.scores.items():
+            try:
+                score = self._score(name, wanted)
+                there = {c["name"] for c in self.shown.schema()["cells"]["columns"]}
+                if taken := there.intersection(score["columns"]):
+                    raise Problem(f"There is a column called {min(taken)} now. Score the genes "
+                                  "again under another name.")
+            except Problem as problem:
+                # With other cutoffs its genes may be back.
+                self.scored.append({"name": name, "columns": [], "found": 0, "missing": [],
+                                    "why": str(problem)})
+                continue
+            self.shown = self.shown.join_cells(score["cells"], on="cell_id")
+            self.scored.append(score)
+
+    def score(self, name: str, genes: list[str]) -> dict:
+        """Scores each cell for a set of genes, or for the cell cycle by the name of that."""
+        name = name.strip()
+        if not name:
+            number = 1
+            while f"Score {number}" in self.scores:
+                number += 1
+            name = f"Score {number}"
+        if ":" in name:
+            raise Problem("A name cannot have a colon in it. Choose another.")
+        if name == PHASES and genes:
+            raise Problem(f"{PHASES} is the name of the scores of its phases. Choose another.")
+        if name != PHASES and not genes:
+            raise Problem("Type the genes of the set, with a space or a comma between them.")
+        own = {c for s in self.scored if s["name"] == name for c in s["columns"]}
+        there = {c["name"] for c in self.shown.schema()["cells"]["columns"]} - own
+        for column in PHASED if name == PHASES else (name,):
+            if column in there or column in self.gene_set:
+                what = "gene" if column in self.gene_set else "column"
+                raise Problem(f"There is a {what} called {column} already."
+                              + ("" if name == PHASES else " Choose another name."))
+        # Asked before anything is kept, so that what cannot be scored is said and not listed.
+        self._score(name, genes)
+        self.scores[name] = genes
+        self._settle()
+        self._save(getattr(self, "store", None) or self._stored())
+        return {**self.info(), "scored": self._columns_of(name)}
+
+    def _columns_of(self, name: str) -> list[str]:
+        return next(s["columns"] for s in self.scored if s["name"] == name)
+
+    def drop_score(self, name: str) -> dict:
+        self.scores.pop(name, None)
+        self._settle()
+        self._save(getattr(self, "store", None) or self._stored())
+        return self.info()
 
     def _read_genes(self) -> None:
         table = self.atlas.features.to_polars()
@@ -761,6 +902,9 @@ class Dataset:
             "params": self.params or {**DEFAULTS, "min_genes": self.least_genes()},
             "names": self.names,
             "picked": self.picked_in,
+            "scores": [{k: s.get(k) for k in ("name", "columns", "found", "missing", "why")}
+                       for s in self.scored],
+            "can_score": self.layer_says == "log",
             "drawn": self.drawn,
             "palettes": palettes(),
             "tissues": [
@@ -1191,6 +1335,7 @@ class Dataset:
     def forget(self) -> dict:
         """Go back to the file as it was opened."""
         self.atlas, self.params, self.names, self.picked = self.raw, None, {}, {}
+        self.scores = {}
         self.drawn = []
         self._write_drawn()
         self._settle()
@@ -2338,6 +2483,7 @@ class Dataset:
                 "})",
                 'atlas = atlas.join_cells(picked, on="cell_id")',
             ]
+        out += [score["code"] for score in self.scored if "code" in score]
         if spec["view"] == "grid":
             plot = self.script_grid(spec)
         else:
@@ -2936,6 +3082,10 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.pick(request["cells"], request.get("column"))
     if op == "keep_cells":
         return data.keep_cells(request["name"], request["cells"])
+    if op == "score":
+        return data.score(request["name"], request["genes"])
+    if op == "drop_score":
+        return data.drop_score(request["name"])
     if op == "forget":
         return data.forget()
     if op == "save_plot":
