@@ -186,12 +186,28 @@ def with_details(layers: list[dict], details: list[dict], tune: dict) -> list[di
 SIDES = {"plot_width": (160, 4000), "plot_height": (120, 4000)}
 
 
+# The small tabs of the panel, and the sections in each.
+SHELVES = {
+    "plot": ("Layout", "Place in the grid", "Comparison", "Layers", "Values"),
+    "scales": ("Scales",),
+    "labels": ("Labels", "Tooltips"),
+    "style": ("Size", "Theme"),
+    "code": ("Code",),
+}
+
+
+def section(title: str, options: list[dict]) -> dict:
+    """Options that belong together, on the shelf they are looked for."""
+    shelf = next(shelf for shelf, titles in SHELVES.items() if title in titles)
+    return {"title": title, "shelf": shelf, "options": options}
+
+
 def size_options(width: int, height: int) -> dict:
     """What a plot is laid out in. It fills the window where nothing is set."""
-    return {"title": "Size", "options": [
+    return section("Size", [
         number(key, label, None, *SIDES[key], 20, start=start)
         for key, label, start in (("plot_width", "Width", width), ("plot_height", "Height", height))
-    ]}
+    ])
 
 
 def sized(tune: dict | None, width: int, height: int) -> tuple[int, int]:
@@ -208,19 +224,19 @@ def sized(tune: dict | None, width: int, height: int) -> tuple[int, int]:
 def grid_options(count: int, columns: int, size: float = 1) -> list[dict]:
     """The sections for a grid of plots."""
     return [
-        {"title": "Layout", "options": [
+        section("Layout", [
             number("ncol", "Columns", None, 1, 12, 1, start=columns),
             number("text_size", "Size of text and marks", None, 0.4, 1.6, 0.1, start=size),
             switch("align", "Line up the panels"),
             switch("collect", "Share equal legends"),
             number("hspace", "Gap across", None, 0, 120, 4, start=8),
             number("vspace", "Gap down", None, 0, 120, 4, start=8),
-        ]},
-        {"title": "Labels", "options": [
+        ]),
+        section("Labels", [
             choice("tags", "Letters", (("A", "A, B, C"), ("a", "a, b, c"), ("1", "1, 2, 3"),
                                        ("I", "I, II, III")), unset="None"),
             text("title", "Title"), text("subtitle", "Subtitle"), text("caption", "Caption"),
-        ]},
+        ]),
     ]
 
 
@@ -229,20 +245,20 @@ def tip_options(labels: list[str], cells: bool, decimals: bool, trouble: str | N
     `cells` whether its marks are cells, of which anything known can be said, and `decimals`
     whether any of it has some."""
     also = {**code("tip_also", "Also show", "total_counts, CD3E"), "trouble": trouble}
-    return {"title": "Tooltips", "options": [
+    return section("Tooltips", [
         switch("tips", "Show on hover", True),
         *under("tips", *(switch(f"tip:{name}", name, True) for name in labels),
                *([number("tip_digits", "Decimals", None, 0, 6, 1, start=2)] if decimals else []),
                *([also] if cells else [])),
-    ]}
+    ])
 
 
 def place_options() -> dict:
     """How much of the grid one of its plots takes."""
-    return {"title": "Place in the grid", "options": [
+    return section("Place in the grid", [
         number("grid_cols", "Columns wide", 1, 1, 6, 1),
         number("grid_rows", "Rows tall", 1, 1, 6, 1),
-    ]}
+    ])
 
 
 def design(spans: list[tuple[int, int]], columns: int) -> str:
@@ -529,7 +545,7 @@ def options(view: str, facts: dict) -> list[dict]:
         and tune.get("names", True)):
         idle.add("legend_title")
     return [
-        {"title": title, "options": [o for o in items if o["key"] not in idle]}
+        section(title, [o for o in items if o["key"] not in idle])
         for title, items in found if items
     ]
 

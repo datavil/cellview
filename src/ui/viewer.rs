@@ -18,8 +18,8 @@ use serde_json::{json, Map, Value};
 
 use crate::data::{
     drawn_key, embedding_label, palette_key, search, suggest, thousands, Column, Group, Hit, Info,
-    Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Plan, Section, Sketch, Suggested, Tip, Tips,
-    View, FLAVORS, KINDS, METRICS, NAMED, TESTS,
+    Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Plan, Section, Shelf, Sketch, Suggested,
+    Tip, Tips, View, FLAVORS, KINDS, METRICS, NAMED, TESTS,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -215,6 +215,8 @@ pub struct Viewer {
     options: Option<(View, Arc<Vec<Section>>)>,
     /// The same of each plot of the grid.
     panel_options: Arc<Vec<Vec<Section>>>,
+    /// The small tab of the panel that was chosen.
+    shelf: Shelf,
     /// Whether this is the window's tab for the analysis, and not one for plots.
     pub analysing: bool,
     /// What is read of the analysis in the place of the plot.
@@ -395,6 +397,7 @@ impl Viewer {
             analysing: false,
             opened: false,
             reading: None,
+            shelf: Shelf::default(),
             filling: None,
             grid: Vec::new(),
             panel: None,
@@ -607,6 +610,7 @@ impl Viewer {
             "grid": self.grid,
             "lit": self.lit,
             "reading": self.reading.map(behind::Page::key),
+            "shelf": self.shelf.name(),
         })
     }
 
@@ -644,6 +648,9 @@ impl Viewer {
         }
         self.lit = text("lit");
         self.reading = text("reading").and_then(|key| behind::Page::from_key(&key));
+        self.shelf = text("shelf")
+            .and_then(|name| Shelf::from_name(&name))
+            .unwrap_or_default();
         cx.notify();
     }
 
@@ -2005,6 +2012,10 @@ impl Viewer {
                 }
                 if let Some(i) = what.strip_prefix("panel:") {
                     this.panel = i.parse().ok();
+                }
+                if let Some(shelf) = what.strip_prefix("adjust:").and_then(Shelf::from_name) {
+                    theme::set_sidebar(true);
+                    this.shelf = shelf;
                 }
                 if let Some(text) = what.strip_prefix("adding") {
                     this.start_adding(window, cx);
@@ -4243,18 +4254,38 @@ impl Viewer {
                 label("What can be changed is listed once the plot is drawn").into_any_element(),
             );
         }
-        for (i, section) in sections.iter().flat_map(|s| s.iter()).enumerate() {
+        let sections = sections.unwrap_or_default();
+        let shelves: Vec<Shelf> = Shelf::ALL
+            .into_iter()
+            .filter(|shelf| sections.iter().any(|s| s.shelf == *shelf))
+            .collect();
+        // One this plot has nothing on is chosen again with a plot that has.
+        let shelf = match shelves.contains(&self.shelf) {
+            true => self.shelf,
+            false => shelves.first().copied().unwrap_or_default(),
+        };
+        let tabs = shelves
+            .iter()
+            .map(|s| self.shelf_tab(*s, shelf, &sections, cx));
+        let tabs: Vec<_> = tabs.collect();
+        for (i, section) in sections.iter().enumerate() {
+            if section.shelf != shelf {
+                continue;
+            }
             parts.push(
                 div()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .pb(px(2.))
-                            .text_size(px(10.))
-                            .text_color(theme::muted())
-                            .child(section.title.clone()),
-                    )
+                    // The tab says it already where it is called the same.
+                    .when(section.title != shelf.name(), |d| {
+                        d.child(
+                            div()
+                                .pb(px(2.))
+                                .text_size(px(10.))
+                                .text_color(theme::muted())
+                                .child(section.title.clone()),
+                        )
+                    })
                     .children(
                         section
                             .options
@@ -4303,9 +4334,24 @@ impl Viewer {
                         )
                     }),
             )
+            .when(!tabs.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .gap(px(2.))
+                        .mx(px(16.))
+                        .mb(px(10.))
+                        .p(px(2.))
+                        .rounded(px(7.))
+                        .bg(theme::sunken())
+                        .children(tabs),
+                )
+            })
             .child(
                 div()
-                    .id("adjustments")
+                    // Each keeps the place it was scrolled to.
+                    .id(("adjustments", shelf as usize))
                     .debug_selector(|| "adjustments".into())
                     .flex_1()
                     .min_h_0()
@@ -4317,6 +4363,54 @@ impl Viewer {
                     .overflow_y_scroll()
                     .children(parts),
             )
+    }
+
+    /// A small tab of the panel, with a dot where something on it was changed.
+    fn shelf_tab(
+        &self,
+        shelf: Shelf,
+        chosen: Shelf,
+        sections: &[Section],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let on_it = || {
+            let of_shelf = sections.iter().filter(move |s| s.shelf == shelf);
+            of_shelf.flat_map(|s| &s.options)
+        };
+        let changed = on_it().any(|o| *self.tuned(o) != o.default);
+        let trouble = on_it().any(|o| o.trouble.is_some() && *self.tuned(o) != o.default);
+        let id = format!("shelf-{}", shelf.name());
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id)
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .h(px(21.))
+            .rounded(px(5.))
+            .text_size(px(10.5))
+            .text_color(theme::muted())
+            .cursor_pointer()
+            .when(shelf == chosen, |d| {
+                d.bg(theme::surface()).text_color(theme::ink()).shadow_sm()
+            })
+            .hover(|s| s.text_color(theme::ink()))
+            .child(shelf.name())
+            .when(changed, |d| {
+                d.child(div().size(px(4.)).rounded_full().bg(if trouble {
+                    theme::danger()
+                } else {
+                    theme::muted()
+                }))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.finish_editing(cx);
+                this.open = None;
+                this.shelf = shelf;
+                cx.notify();
+            }))
     }
 
     /// An option: its name, which puts it back where it was changed, and what sets it.
@@ -5627,6 +5721,20 @@ impl Viewer {
             ),
             unsplit: self.splitting.error.as_ref().map(|e| e.to_string()),
         }
+    }
+
+    /// The small tab to turn to for the option that something in the panel is about, as
+    /// `more-size`, unless it is there.
+    pub fn shelf_of(&self, what: &str) -> Option<Shelf> {
+        let of_view = self.options.as_ref().map(|(_, sections)| &**sections);
+        let sections = match self.chosen_panel() {
+            Some(i) => self.panel_options.get(i),
+            None => of_view,
+        };
+        let about = |key: &str| format!("{what}-").contains(&format!("-{key}-"));
+        let of = |s: &&Section| s.options.iter().any(|o| about(&o.key));
+        let shelf = sections?.iter().find(of)?.shelf;
+        (shelf != self.shelf).then_some(shelf)
     }
 
     /// Whether nothing more is on its way.

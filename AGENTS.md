@@ -76,6 +76,7 @@ Every file says at its head what it is for. Beyond that:
   or a `Call` in `additions`, which makes it in the plot and in the script alike. List
   none that would do nothing: a test changes each and compares the pictures. What belongs
   to a layer goes in `layer_details`: it is listed `under` its switch while that is on.
+  Its small tab follows from the title of its section, by `SHELVES`.
 - What is typed for a plot (`kwargs` and `layers` in its `tune`) becomes `Typed` in
   `cellview_options.py`: a value in the window, itself in the script. `sound` leaves out what does
   not work and says why, so draw through it. Names it may use are in `vocabulary`.
@@ -143,7 +144,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `more`, `test`, `tissues`, `scores`, `split`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `more`, `test`, `tissues`, `scores`, `split`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

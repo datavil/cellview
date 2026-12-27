@@ -729,7 +729,44 @@ pub fn embedding_label(name: &str) -> String {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Section {
     pub title: String,
+    pub shelf: Shelf,
     pub options: Vec<Opt>,
+}
+
+/// The small tabs of the panel that adjusts a plot, in their order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shelf {
+    #[default]
+    Plot,
+    Scales,
+    Labels,
+    Style,
+    Code,
+}
+
+impl Shelf {
+    pub const ALL: [Shelf; 5] = [
+        Shelf::Plot,
+        Shelf::Scales,
+        Shelf::Labels,
+        Shelf::Style,
+        Shelf::Code,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shelf::Plot => "Plot",
+            Shelf::Scales => "Scales",
+            Shelf::Labels => "Labels",
+            Shelf::Style => "Style",
+            Shelf::Code => "Code",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Shelf> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

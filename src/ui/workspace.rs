@@ -1712,9 +1712,20 @@ mod tests {
         cx.simulate_keystrokes("secondary-shift-d");
     }
 
-    /// Presses whatever an option of the panel is set by.
+    /// Presses something of the panel, on whichever of its small tabs it is.
     fn set(cx: &mut VisualTestContext, what: &str) {
-        click(cx, Box::leak(what.to_string().into_boxed_str()));
+        let what: &'static str = Box::leak(what.to_string().into_boxed_str());
+        let shelf = cx.update(|window, cx| {
+            let window = window.root::<Workspace>().unwrap().unwrap();
+            window.read(cx).active().read(cx).shelf_of(what)
+        });
+        if let Some(shelf) = shelf {
+            click(
+                cx,
+                Box::leak(format!("shelf-{}", shelf.name()).into_boxed_str()),
+            );
+        }
+        click(cx, what);
     }
 
     #[gpui::test]
@@ -1848,6 +1859,11 @@ mod tests {
         assert!(now.tune.get("layers").is_none());
         cx.simulate_keystrokes("secondary-l escape");
         assert!(seen(&view, cx).additions.is_none());
+
+        // The small tab chosen is kept with the rest.
+        click(cx, "shelf-Labels");
+        let session = view.read_with(cx, |w, cx| w.active().read(cx).session());
+        assert_eq!(session["shelf"], "Labels");
 
         // It belongs to this plot, and is there on coming back to it.
         click(cx, "view-quality");

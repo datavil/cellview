@@ -236,6 +236,7 @@ impl Viewer {
                 None => code,
             };
             self.tune(&option, json!(code), cx);
+            self.shelf = Shelf::Code;
             // What was added is listed in the panel, and what is wrong with it said.
             if !theme::sidebar() {
                 window.dispatch_action(Box::new(crate::ui::workspace::AdjustPlot), cx);

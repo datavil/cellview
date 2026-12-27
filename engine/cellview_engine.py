@@ -1804,7 +1804,7 @@ class Dataset:
         lines = [line for layer in told for line in layer["lines"]]
         decimals = any(has_decimals(v) for line in lines for v in line["values"])
         section = tuning.tip_options(labels, CELL in labels, decimals, trouble)
-        at = next((i for i, s in enumerate(options) if s["title"] == "Labels"), len(options))
+        at = next((i for i, s in enumerate(options, 1) if s["title"] == "Labels"), len(options))
         options.insert(at, section)
         tune = tuning.cleaned([section], spec.get("tune"))
         shown, digits = tune.get("tips", True), tune.get("tip_digits")

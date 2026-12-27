@@ -60,7 +60,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Scores**: paste the genes of a set, such as those of a pathway, and each cell gets a score for
   them, to colour a map by or compare between groups. **Cell cycle** tells the phase of each cell by 97
   genes. Both are what scanpy gives. Where few cells divide, many are given a phase by chance.
-- **Tooltips** say what a mark is. Under “Tooltips” in the Adjust panel you turn them off, choose
+- **Tooltips** say what a mark is. Under Labels in the Adjust panel you turn them off, choose
   their lines and decimals, and on a map of cells add any column or gene, as `total_counts, CD3E`.
 - **Between conditions**: a volcano plot of the genes that change in one group of cells, between
   samples that were treated and not, or the like. The counts of each sample are added up and
@@ -84,6 +84,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   tests, reference lines), the values it reads, its scales and limits, labels and theme.
   Every layer has settings of its own under it, such as the colour, size and shape of the
   mean, or the width of a box. Only what works for the plot shown is listed, and the exported script has it too.
+  They are on five small tabs, Plot, Scales, Labels, Style and Code; a dot marks those you changed.
 - **Size.** A plot fills the view, or has the size you give it: drag its lower right corner, or
   type a width and a height in the panel. Saved pictures and the script have that size.
 - **Type the rest.** Under “Code” in that panel, write any argument of the plot
