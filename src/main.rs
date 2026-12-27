@@ -134,7 +134,7 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
             traffic_light_position: Some(point(px(16.), px(15.))),
         }),
         // Linux asks the desktop for its own title bar; where it has none to give
-        // (GNOME on Wayland), the tab bar draws the window's buttons itself.
+        // (GNOME on Wayland), the title bar draws the window's buttons itself.
         #[cfg(target_os = "linux")]
         window_decorations: Some(frame::decorations()),
         app_id: Some("org.datavil.cellview".into()),

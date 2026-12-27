@@ -65,10 +65,14 @@ actions!(
 #[action(namespace = cellview, no_json)]
 pub struct ShowPlot(pub View);
 
-/// The tab bar, which is also the title bar.
-pub const TAB_BAR: f32 = 40.;
+/// The title bar, which has the menus.
+const TITLE_BAR: f32 = 40.;
+/// The tabs under it.
+const TAB_BAR: f32 = 36.;
+/// Both, which is where a tab's own part of the window begins.
+pub const TOP: f32 = TITLE_BAR + TAB_BAR;
 /// Room at its left for a Mac's window buttons.
-const LIGHTS: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
+const LIGHTS: f32 = if cfg!(target_os = "macos") { 88. } else { 12. };
 
 pub fn bind_keys(cx: &mut App) {
     use gpui::KeyBinding;
@@ -807,7 +811,7 @@ fn frame_within(kept: &Value, room: gpui::Size<Pixels>) -> Option<Bounds<Pixels>
     let held = bounds.origin.x > -bounds.size.width / 2.
         && bounds.center().x < room.width
         && bounds.origin.y >= px(0.)
-        && bounds.origin.y + px(TAB_BAR) < room.height
+        && bounds.origin.y + px(TITLE_BAR) < room.height
         && bounds.size.width >= px(100.)
         && bounds.size.height >= px(100.);
     held.then_some(bounds)
@@ -841,51 +845,25 @@ impl Focusable for Workspace {
 // ---------------------------------------------------------------------------
 
 impl Workspace {
-    fn tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The system's buttons are not there in full screen, nor is the room for them.
-        let left = if window.is_fullscreen() { 4. } else { LIGHTS };
+        let left = if window.is_fullscreen() { 12. } else { LIGHTS };
+        let menus = self
+            .active()
+            .update(cx, |tab, cx| tab.toolbar(cx).into_any_element());
         div()
-            .id("tab-bar")
+            .id("title-bar")
             .flex()
             .flex_none()
             .items_end()
             .gap(px(2.))
-            .h(px(TAB_BAR))
+            .h(px(TITLE_BAR))
             .pl(px(left))
             .pr(px(12.))
-            .relative()
             .bg(theme::bar())
-            // The bar is the title bar: dragging it moves the window.
+            // Dragging it moves the window.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-            // The hairline is drawn first, under the tabs, so the tab in front covers it
-            // and runs into the toolbar beneath.
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(theme::border()),
-            )
-            .child(self.analysis_button(cx))
-            .children(
-                self.tabs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, tab)| self.tab(i, tab, cx).into_any_element()),
-            )
-            .when(!self.analysis.read(cx).is_blank(), |d| {
-                d.child(self.add_button(cx))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .debug_selector(|| "window-drag".into())
-                    .window_control_area(gpui::WindowControlArea::Drag)
-                    .when(cfg!(windows), |d| d.occlude()),
-            )
+            .child(menus)
             .child(self.layout_button(cx))
             .child(self.sidebar_button(cx))
             .child(self.theme_button(cx))
@@ -901,6 +879,56 @@ impl Workspace {
             )
             .when(cfg!(not(target_os = "macos")), |d| {
                 d.children(window_buttons(window))
+            })
+    }
+
+    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // The tabs begin where their plots do, beside the panel.
+        const GAP: f32 = 2.;
+        const LEFT: f32 = 4.;
+        let before = if theme::vertical() {
+            0.
+        } else {
+            theme::side_width() - LEFT - GAP
+        };
+        div()
+            .id("tab-bar")
+            .flex()
+            .flex_none()
+            .items_end()
+            .gap(px(GAP))
+            .h(px(TAB_BAR))
+            .pl(px(LEFT))
+            .pr(px(12.))
+            .relative()
+            .bg(theme::bar())
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            // The hairline is drawn first, under the tabs, so the tab in front covers it
+            // and runs into its plot beneath.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(theme::border()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .min_w(px(before))
+                    .child(self.analysis_button(cx)),
+            )
+            .children(
+                self.tabs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tab)| self.tab(i, tab, cx).into_any_element()),
+            )
+            .when(!self.analysis.read(cx).is_blank(), |d| {
+                d.child(self.add_button(cx))
             })
     }
 
@@ -1069,7 +1097,7 @@ impl Workspace {
 }
 
 /// Minimise, maximise and close, where the system does not draw them: always
-/// on Windows, whose title bar the tab bar replaces, and on Linux when the
+/// on Windows, whose title bar ours replaces, and on Linux when the
 /// compositor leaves the frame to the app.
 fn window_buttons(window: &Window) -> Option<impl IntoElement> {
     let drawn_here = cfg!(windows)
@@ -1086,7 +1114,7 @@ fn window_buttons(window: &Window) -> Option<impl IntoElement> {
         div()
             .id(id)
             .w(px(40.))
-            .h(px(TAB_BAR))
+            .h(px(TITLE_BAR))
             .flex()
             .items_center()
             .justify_center()
@@ -1287,7 +1315,8 @@ impl Render for Workspace {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.open_paths(paths.paths().to_vec(), cx);
             }))
-            .child(self.tab_bar(window, cx))
+            .child(self.title_bar(window, cx))
+            .child(self.tab_bar(cx))
             .child(
                 div()
                     .flex_1()
@@ -2587,6 +2616,11 @@ mod tests {
         view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
         click(cx, "tab-0");
+        // They begin where the plots do, however wide the panel is.
+        assert_eq!(
+            cx.debug_bounds("tab-0").unwrap().left(),
+            px(theme::side_width())
+        );
 
         // The analysis is there in every tab, one of which is closed over it.
         cx.simulate_keystrokes("secondary-t");

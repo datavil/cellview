@@ -37,7 +37,6 @@ pub mod grid;
 mod pages;
 mod picking;
 
-pub const TOOLBAR: f32 = 36.;
 /// A column of the panel, where there is room for more than one.
 const COLUMN: f32 = 320.;
 /// The room left round a plot: above it for the hint, and below it for the pills.
@@ -1319,7 +1318,7 @@ impl Viewer {
     /// right.
     fn stage_size(&self, window: &Window) -> gpui::Size<Pixels> {
         let whole = window.viewport_size();
-        let top = crate::ui::workspace::TAB_BAR + TOOLBAR + self.shelves_height();
+        let top = crate::ui::workspace::TOP + self.shelves_height();
         let list = if self.has_sidebar() { SIDEBAR } else { 0. };
         if theme::vertical() {
             size(
@@ -1989,6 +1988,9 @@ impl Viewer {
         });
         div()
             .relative()
+            .flex_none()
+            // A press on a menu is not one on the title bar, which would move the window.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 tab(id, name, open)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(which, cx))),
@@ -1996,22 +1998,23 @@ impl Viewer {
             .children(list.map(|list| deferred(list).with_priority(2)))
     }
 
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The menus and what is open, which the window draws in its title bar.
+    pub fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let info = self.info.clone();
         let idle = self.busy.is_none();
         let roomy = theme::vertical() || theme::side_width() < 480.;
         div()
             .id("toolbar")
             .flex()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .items_center()
             .gap(px(2.))
-            .h(px(TOOLBAR))
-            .pl(px(12.))
-            .pr(px(16.))
-            .bg(theme::surface())
-            .border_b_1()
-            .border_color(theme::border())
+            .pr(px(10.))
+            // In line with the window's buttons on either side.
+            .pt(px(4.))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.shut = None))
             .child(self.tab_with_menu(Dropdown::Open, "open", "Open", cx, Self::open_menu))
             .when(info.is_some() && idle, |d| {
                 d.child(self.tab_with_menu(
@@ -2030,7 +2033,14 @@ impl Viewer {
                     Self::save_menu,
                 ))
             })
-            .child(div().flex_1())
+            .child(
+                div()
+                    .debug_selector(|| "window-drag".into())
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(gpui::WindowControlArea::Drag)
+                    .when(cfg!(windows), |d| d.occlude()),
+            )
             .when_some(info.filter(|_| roomy), |d, info| {
                 let name =
                     |n: &'static str| div().text_size(px(9.)).text_color(theme::faint()).child(n);
@@ -2045,6 +2055,8 @@ impl Viewer {
                 d.child(
                     div()
                         .flex()
+                        .min_w_0()
+                        .overflow_hidden()
                         .items_center()
                         .gap(px(5.))
                         .child(name("CELLS"))
@@ -2534,7 +2546,7 @@ impl Viewer {
             );
         div()
             .absolute()
-            .top(px(TOOLBAR + self.shelves_height()))
+            .top(px(self.shelves_height()))
             .left_0()
             .right_0()
             .flex()
@@ -4709,8 +4721,7 @@ impl Viewer {
         } else {
             theme::side_width() + 1.
         };
-        let top = crate::ui::workspace::TAB_BAR
-            + TOOLBAR
+        let top = crate::ui::workspace::TOP
             + self.shelves_height()
             + if theme::vertical() { MASTHEAD } else { 0. };
         let at = *at - point(px(left), px(top));
@@ -5120,7 +5131,6 @@ impl Render for Viewer {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .child(self.toolbar(cx))
             .child(
                 div()
                     .flex()
