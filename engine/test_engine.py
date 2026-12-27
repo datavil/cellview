@@ -85,6 +85,16 @@ def listed(plot):
     return sum("under" not in o for s in plot["options"] for o in s["options"])
 
 
+# What PyDESeq2 0.7.0 finds between the conditions of `test_conditions_are_compared_by_sample`: how
+# many genes at 0.05, and of some the change and its standard error.
+REFERENCE = (
+    ({}, {"called": 60, "genes": (
+        ("RPS21", 1.7889, 0.1383), ("RPL41", 1.7033, 0.2043), ("SNHG8", 1.7056, 0.3167),
+        ("MIEN1", 1.6440, 0.4032))}),
+    ({"sample": "pair"}, {"called": 53, "genes": (
+        ("RPS21", 1.7912, 0.1667), ("RPL41", 1.6930, 0.2411), ("G3BP2", 1.9468, 0.4386),
+        ("RGCC", 1.2000, 0.3443))}),
+)
 TUTORIAL = {"min_genes": 200, "max_genes": 2499, "max_mito": 5, "min_cells": 3}
 
 
@@ -732,8 +742,8 @@ print(top["gene_id"][:20].to_list())
         import cytoplex as cp
         import polars as pl
 
-        plain = self.engine.wait(self.engine.post("plot", spec=spec("shares")))
-        self.assertIn("which sample a cell is from", plain["error"].replace("\n", " "))
+        plain = self.engine.ask("plot", spec=spec("shares"))
+        self.assertIn("which sample a cell is from", plain["refused"])
         # Each donor is in both conditions, and is called by a number. One has more cells.
         atlas = cp.scan(str(SAMPLE))
         ids = atlas.cell_ids()
@@ -782,6 +792,81 @@ print(top["gene_id"][:20].to_list())
         ask("save_script", path=str(script), spec=spec("shares", tune={"split": "treated", "alpha": 0.5}))
         run = subprocess.run([sys.executable, str(script)], cwd=self.folder.name, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_conditions_are_compared_by_sample_and_not_by_cell(self):
+        import anndata
+        import numpy as np
+        import polars as pl
+        import scipy.sparse as sparse
+
+        # Six samples that differ a little, and 60 genes that three of them have less of.
+        data = anndata.read_h5ad(SAMPLE)
+        counts, some = sparse.coo_matrix(data.X), np.random.default_rng(0)
+        cells, genes = counts.shape
+        donor = some.integers(0, 6, cells)
+        most = np.argsort(-np.asarray(counts.sum(0)).ravel())[100:1500]
+        planted = some.choice(most, 60, replace=False)
+        kept = some.uniform(0.75, 1, (6, genes))
+        kept[np.ix_(range(3), planted)] *= 0.3
+        left = some.binomial(counts.data.astype(int), kept[donor[counts.row], counts.col])
+        made = anndata.AnnData(
+            sparse.csr_matrix((left.astype("f4"), (counts.row, counts.col)), shape=counts.shape),
+            obs=data.obs[[]].copy(), var=data.var[[]].copy())
+        made.obs["donor"] = [f"d{i + 1}" for i in donor]
+        made.obs["pair"] = [f"p{i % 3 + 1}" for i in donor]
+        made.obs["condition"] = np.where(donor < 3, "ctrl", "stim")
+        made.obs["kind"] = np.where(some.random(cells) < 0.7, "T", "B")
+        path = Path(self.folder.name) / "six.h5ad"
+        made.write_h5ad(path)
+        ask = functools.partial(self.engine.ask, data="six")
+        ask("open", path=str(path))
+        ask("analyse", params={"min_genes": 0, "min_cells": 0})
+
+        def of(group="kind", chosen="T", **tune):
+            return spec("conditions", group=group, chosen=chosen, tune=tune)
+
+        plot = ask("plot", spec=of())
+        self.assertIn("3 against 3 samples", plot["about"])
+        self.assertIn("right: higher in stim", plot["about"])
+        csv = Path(self.folder.name) / "between.csv"
+        # What PyDESeq2 0.7.0 finds in the same sums, by itself and with the pairs in its design.
+        for tune, usual in REFERENCE:
+            ask("save_comparison", spec=of(**tune), path=str(csv))
+            table = pl.read_csv(csv)
+            called = table.filter(pl.col("adjusted_p_value") < 0.05)
+            true = {made.var_names[i] for i in planted}
+            self.assertEqual(called.height, usual["called"])
+            self.assertGreater(len(true & set(called["gene"])), 50)
+            for gene, change, error in usual["genes"]:
+                row = table.row(by_predicate=pl.col("gene") == gene, named=True)
+                self.assertAlmostEqual(row["log2_fold_change"], change, 3)
+                self.assertAlmostEqual(row["log2_fold_change_se"], error, 2)
+        paired = ask("plot", spec=of(sample="pair"))
+        self.assertIn("3 against 3 samples, paired", paired["about"])
+        # Turned over, what was higher is lower.
+        ask("save_comparison", spec=of(treated="ctrl", control="stim"), path=str(csv))
+        self.assertLess(pl.read_csv(csv)["log2_fold_change"][0], -1)
+
+        listed = {o["key"]: o for s in plot["options"] for o in s["options"]}
+        self.assertNotIn("paired", listed)
+        for key in ("sample", "logfoldchange_threshold", "top_n", "size", "title"):
+            other = ask("plot", spec=of(**{key: self.another(listed[key])}))
+            self.assertNotEqual(other.get("png"), plot["png"], key)
+        self.assertNotEqual(ask("plot", spec=of(sample="pair", paired=False))["png"], paired["png"])
+        # Where there is too little to compare it says so, with what can be changed.
+        few = ask("plot", spec=of(least_cells=400))
+        self.assertIn("two samples or more", few["refused"])
+        self.assertEqual(few["options"][0]["title"], "Comparison")
+        none = self.engine.ask("plot", spec=spec("conditions"))
+        self.assertIn("which sample a cell is from", none["refused"])
+        script = Path(self.folder.name) / "between.py"
+        both = {"view": "grid", "width": 900, "height": 500, "scale": 1,
+                "panels": [of(), spec("markers", group="kind")]}
+        for one in (of(sample="pair"), both):
+            ask("save_script", path=str(script), spec=one)
+            run = subprocess.run([sys.executable, str(script)], cwd=self.folder.name,
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
 
     def test_an_analysis_stops_when_asked(self):
         copy = Path(self.folder.name) / "other.h5ad"

@@ -77,6 +77,8 @@ struct Picture {
     tips: Tips,
     /// The cells of a grid that are empty.
     blanks: Vec<grid::Empty>,
+    /// What has to be known to read it, if there is anything.
+    about: Option<String>,
     key: String,
 }
 
@@ -406,6 +408,11 @@ impl Viewer {
         let analysed = |info: &Option<Arc<Info>>| info.as_ref().is_some_and(|i| i.analysed);
         if analysed(&known.info) && !analysed(&self.info) {
             self.parts.extend([Part::Groups, Part::Genes]);
+            // Nothing in groups is shown yet that would change under the user, who wants the
+            // clusters now.
+            if self.is_empty() || self.view == View::Quality {
+                (self.by, self.grouping) = (None, None);
+            }
             // Only the cells' quality could be shown until now.
             if self.view == View::Quality {
                 self.view = View::Embedding;
@@ -1417,6 +1424,17 @@ impl Viewer {
             let result = loop {
                 match answers.next().await {
                     Some(Answer::Progress { .. }) => {}
+                    Some(Answer::Done(mut value)) if value["refused"].is_string() => {
+                        let why = value["refused"].as_str().unwrap_or_default().to_string();
+                        let options = serde_json::from_value(value["options"].take());
+                        let _ = this.update(cx, |this, _| {
+                            // What it compares may be the reason, and can be changed.
+                            if this.data == data {
+                                this.options = options.ok().map(|o| (view, Arc::new(o)));
+                            }
+                        });
+                        break Err((why, false));
+                    }
                     Some(Answer::Done(value)) => {
                         // Unpacking a large picture takes longer than a frame.
                         break cx
@@ -1905,6 +1923,7 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
             tips,
             blanks: serde_json::from_value::<Option<_>>(value["blanks"].take())?
                 .unwrap_or_default(),
+            about: value["about"].as_str().map(String::from),
             key: String::new(),
         },
         options: serde_json::from_value(value["options"].take())?,
@@ -2298,7 +2317,7 @@ impl Viewer {
                 )
             })
             .when(
-                self.view == View::Volcano && self.can_show(self.view),
+                matches!(self.view, View::Volcano | View::Conditions) && self.picture.is_some(),
                 |d| {
                     d.child(
                         item("save-comparison", "This comparison (CSV)…", false)
@@ -2900,13 +2919,13 @@ impl Viewer {
     ) -> gpui::AnyElement {
         let on_map = self.view == View::Embedding;
         let marked = match self.view {
-            View::Volcano => &self.chosen,
+            View::Volcano | View::Conditions => &self.chosen,
             View::Embedding => &self.lit,
             _ => &None,
         };
         let chosen = marked.as_ref() == Some(&g.name);
         let does = match self.view {
-            View::Volcano => "click to compare it · ",
+            View::Volcano | View::Conditions => "click to compare it · ",
             View::Embedding => "click to light it up · ",
             _ => "",
         };
@@ -4387,12 +4406,17 @@ impl Viewer {
                 },
             ));
         }
-        if self.view == View::Volcano {
+        if matches!(self.view, View::Volcano | View::Conditions) {
             let now = self.chosen.clone().unwrap_or_default();
+            let what = if self.view == View::Volcano {
+                "Compare"
+            } else {
+                "Cells of"
+            };
             pills.push(self.pill_with_menu(
                 Dropdown::Chosen,
                 "chosen",
-                format!("Compare: {} ▾", clip(&now, 20)),
+                format!("{what}: {} ▾", clip(&now, 20)),
                 cx,
                 |this, cx| {
                     this.groups
@@ -4996,6 +5020,10 @@ impl Viewer {
                                     clip(self.against.as_deref().unwrap_or("the rest"), 20),
                                 ),
                                 _ if self.is_empty() => String::new(),
+                                (View::Conditions, _) => {
+                                    let about = self.picture.as_ref().and_then(|p| p.about.clone());
+                                    about.unwrap_or_default()
+                                }
                                 _ if self.picking && self.can_pick() => {
                                     "draw around cells to select them · Escape when done".into()
                                 }

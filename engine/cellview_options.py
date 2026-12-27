@@ -20,7 +20,7 @@ ACCENT, INK = "#e4572e", "#1f1f1f"
 # The axes that are numbers. Of an embedding they mean nothing, and are left alone.
 AXES = {
     "violin": "y", "box": "y", "ridge": "x", "histogram": "xy", "sizes": "y",
-    "volcano": "xy", "elbow": "xy", "scatter": "xy", "quality": "y", "highest": "y",
+    "volcano": "xy", "conditions": "xy", "elbow": "xy", "scatter": "xy", "quality": "y", "highest": "y",
 }
 MAPS = ("embedding", "density", "genes", "blend")
 SPREADS = ("violin", "box", "ridge", "histogram")
@@ -40,6 +40,8 @@ SHAPES = ((21, "Circle"), (22, "Square"), (23, "Diamond"), (24, "Triangle"), (4,
 # The colours at hand for a layer. Any other is typed.
 COLORS = ("#1f1f1f", "#6b6b6b", "#bfbfbf", "#ffffff", "#e4572e", "#c61c71", "#8e44ad", "#2f6fe8",
           "#17a2b8", "#00b3a1", "#42a85f", "#ffbd00")
+# The counts of fewer cells than this say little of a sample.
+LEAST_CELLS = 10
 # As many plots as a grid takes.
 PANELS = 16
 
@@ -254,6 +256,25 @@ def design(spans: list[tuple[int, int]], columns: int) -> str:
     return "\n".join("".join(row) for row in rows)
 
 
+def comparison(facts: dict) -> list[dict]:
+    """What is compared with what, where samples of two conditions are."""
+    if not facts.get("condition"):
+        return []
+
+    def among(key, label, names, now):
+        return choice(key, label, [(n, n) for n in names], now)
+
+    levels = facts["levels"]
+    return [
+        among("sample", "Samples", facts["samples"], facts["sample"]),
+        among("condition", "Conditions", facts["conditions"], facts["condition"]),
+        *([among("treated", "Compare", [n for n in levels if n != facts["control_now"]], facts["treated"]),
+           among("control", "Against", levels, facts["control"])] if len(levels) > 1 else []),
+        *([switch("paired", "Paired by sample", facts["paired"])] if facts["pairs"] else []),
+        number("least_cells", "Cells a sample needs", LEAST_CELLS, 1, 1000, 5),
+    ]
+
+
 def options(view: str, facts: dict) -> list[dict]:
     """The sections for a plot.
 
@@ -398,7 +419,7 @@ def options(view: str, facts: dict) -> list[dict]:
             switch("rug", "Ticks at the edges"),
         ],
         "highest": [number("n", "Genes", 20, 2, 60, 1)],
-    }[view]
+    }["volcano" if view == "conditions" else view]
     if view in TABLES and not genes:
         layers = [number("n_genes", "Genes a group", 3, 1, 20, 1), *layers,
                   switch("key_labels", "Name the groups", True)]
@@ -481,7 +502,7 @@ def options(view: str, facts: dict) -> list[dict]:
         code("layers", "Layers to add", "stream()" if view in MAPS else "geom_rug() + theme_bw()"),
     ]
     typed = [{**o, "trouble": trouble.get(o["key"])} for o in typed]
-    found = (("Layers", layers), ("Code", typed), ("Values", values), ("Scales", scales),
+    found = (("Comparison", comparison(facts)), ("Layers", layers), ("Code", typed), ("Values", values), ("Scales", scales),
              ("Labels", labels), ("Theme", look))
     idle = set()
     if tune.get("legend") == "none" or (

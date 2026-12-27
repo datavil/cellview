@@ -25,6 +25,7 @@ pub(super) fn look_name(look: &Look) -> String {
             (Some(one), Some(other)) => Some(format!("{one} against {other}")),
             _ => look.chosen.clone(),
         },
+        View::Conditions => look.chosen.clone(),
         _ => None,
     };
     match of {

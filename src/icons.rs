@@ -19,6 +19,7 @@ macro_rules! icons {
 icons!(
     "blend",
     "box",
+    "conditions",
     "density",
     "dotplot",
     "elbow",

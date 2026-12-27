@@ -62,9 +62,12 @@ SYMBOLS = ("feature_name", "gene_symbols", "gene_symbol", "gene_names", "gene_na
 # The column cluster names given in the window are kept in.
 NAMES = "annotation"
 # The column with the groups of cells drawn on a map, and what the cells in none are called.
-# What the column of the samples is likely called.
-SAMPLES = "sample|donor|patient|subject|individual|mouse|animal|replicate|batch|orig.?ident"
 PICKED, REST = "selection", "other cells"
+# What the column of the samples is likely called, that of their conditions, and the condition
+# the others are compared with.
+SAMPLES = "sample|donor|patient|subject|individual|mouse|animal|replicate|batch|orig.?ident"
+CONDITIONS = "condition|treat|stim|disease|status|diagnosis|genotype|group|dose|time|sex"
+CONTROLS = r"^(ctrl|control|untreated|unstim|vehicle|healthy|normal|wt|wild|baseline|mock|before|pre|no$|none|false|0)"
 # An SVG longer than this, of some half a million cells, is not sent to the window.
 MOST_SHAPES = 40_000_000
 # What tables of genes call how variable a gene is, and whether more of it is more variable.
@@ -1236,7 +1239,13 @@ class Dataset:
         faults: dict[int, str] = {}
         if spec["view"] == "grid":
             sound, faults = self.drawable(sound)
-        plot = self.figure(sound) + ggsize(width, height)
+        try:
+            plot = self.figure(sound) + ggsize(width, height)
+        except Exception as error:  # noqa: BLE001 (whatever is wrong is said)
+            if spec["view"] not in ("shares", "conditions"):
+                raise
+            # What is compared can be the reason, and has to be there to be changed.
+            return {"refused": explain(error), "options": self.options(spec, trouble=trouble)}
         if spec["view"] == "grid":
             said = {**self.grid_options(spec), "blanks": self.blanks(sound, faults, width, height)}
         else:
@@ -1258,6 +1267,7 @@ class Dataset:
             "width": width,
             "height": height,
             "tooltips": self.told(layers),
+            "about": self.about(spec),
             **said,
         }
 
@@ -1485,6 +1495,7 @@ class Dataset:
                           else ("min_genes", "max_genes", "max_mito"))),
             "tune": spec.get("tune"),
             **(self.samples_for(spec) if view == "shares" else {}),
+            **(self.conditions_for(spec) if view == "conditions" else {}),
             **more,
         })
 
@@ -1515,6 +1526,99 @@ class Dataset:
                           "sample a cell is from. Join the samples in one file, with a column "
                           "that names them, such as donor.")
         return sample
+
+    def conditions_for(self, spec: dict) -> dict:
+        """What the samples of a group are compared by: the columns, the two conditions, how
+        many samples each has, and whether they are in pairs."""
+        import polars as pl
+
+        facts, tune = self.samples_for(spec), spec.get("tune") or {}
+        columns = facts["conditions"]
+        if not columns:
+            return facts
+        likely = [c for c in columns if re.search(CONDITIONS, c, re.IGNORECASE)]
+        usual = (likely or columns)[0]
+        now = tune.get("condition") if tune.get("condition") in columns else usual
+        sample = tune.get("sample") if tune.get("sample") in facts["samples"] else facts["sample"]
+        levels = [g["name"] for g in self.groups(now)]
+        control = next((n for n in levels if re.search(CONTROLS, n, re.IGNORECASE)), levels[0])
+        against = tune.get("control") if tune.get("control") in levels else control
+        others = [n for n in levels if n != against]
+        treated = next(iter(others), None)
+        chosen = tune.get("treated") if tune.get("treated") in others else treated
+        least = tune.get("least_cells")
+        least = least if isinstance(least, (int, float)) else tuning.LEAST_CELLS
+        # Each sample of a condition, with the cells it has of the group.
+        text = {"group": spec["group"], "sample": sample, "condition": now}
+        cells = pl.DataFrame({k: self.column(c).cast(pl.String) for k, c in text.items()})
+        cells = cells.filter(pl.col("group") == self.group_of(spec), pl.col("condition").is_in([chosen, against]))
+        found = cells.drop_nulls().group_by("sample", "condition").len()
+        units = found.filter(pl.col("len") >= least)
+        has = {n: set(units.filter(pl.col("condition") == n)["sample"]) for n in (chosen, against) if n}
+        both = set.intersection(*has.values()) if len(has) == 2 else set()
+        either = set().union(*has.values())
+        # A pair takes the difference between its samples out, which costs one of them each.
+        pairs = len(both) > 1 and units.height > len(either) + 1
+        paired = pairs and both == either
+        return {
+            **facts, "condition": usual, "levels": levels, "control": control, "control_now": against,
+            "treated": treated, "pairs": pairs, "paired": paired,
+            "now": {"sample": sample, "condition": now, "treated": chosen, "control": against,
+                    "least": int(least), "paired": pairs and bool(tune.get("paired", paired))},
+            "has": {name: len(names) for name, names in has.items()}, "both": len(both),
+            "small": found.height - units.height,
+        }
+
+    def group_of(self, spec: dict) -> str:
+        """The group a comparison is about."""
+        names = [g["name"] for g in self.groups(spec["group"])]
+        return spec["chosen"] if spec.get("chosen") in names else names[0]
+
+    def between_of(self, spec: dict) -> dict:
+        """What `between` is told for a plot, or why it cannot be asked."""
+        if self.counts is None:
+            raise Problem("Comparing conditions needs raw counts, and this file has none.")
+        self.sample_of(spec)
+        facts = self.conditions_for(spec)
+        if not facts["conditions"]:
+            raise Problem("This plot compares conditions, and besides that of the samples no column "
+                          "of this file says which condition a cell is from, such as treated or not.")
+        now, group = facts["now"], self.group_of(spec)
+        if now["treated"] is None:
+            raise Problem(f"All cells are of one {now['condition']}. Choose another column under "
+                          "Conditions, in the panel at the right.")
+        few = {name: count for name, count in facts["has"].items() if count < 2}
+        if few:
+            has = " and ".join(f"{name} has {count}" for name, count in facts["has"].items())
+            raise Problem(f"Each condition needs two samples or more, better three, with "
+                          f"{now['least']} cells of {group} or more. By {now['sample']}, {has}.")
+        return {"layer": self.counts, "group": spec["group"], "name": group, **now}
+
+    def compared_samples(self, spec: dict):
+        """The genes of a comparison between conditions. Kept, as a ranking is."""
+        told = self.between_of(spec)
+        key = ("between", *told.values())
+        if key not in self.ranked:
+            self.ranked[key] = between(self.shown, **told)
+        return self.ranked[key]
+
+    def about(self, spec: dict) -> str | None:
+        """What has to be known to read a plot, in a line over it."""
+        if spec["view"] != "conditions":
+            return None
+        facts, table = self.conditions_for(spec), self.compared_samples(spec)
+        now, has = facts["now"], facts["has"]
+        said = [f"right: higher in {now['treated']}", f"left: higher in {now['control']}",
+                f"{has[now['treated']]} against {has[now['control']]} samples"]
+        if now["paired"]:
+            said[-1] += ", paired"
+        elif facts["both"]:
+            said[-1] += f", {facts['both']} of them the same but not paired"
+        if facts["small"]:
+            said.append(f"{facts['small']} more left out, with fewer than {now['least']} cells")
+        if unsure := table["adjusted_p_value"].null_count():
+            said.append(f"{unsure:,} of {table.height:,} genes too rare to judge")
+        return " · ".join(said)
 
     def tuned(self, spec: dict) -> dict:
         """What was changed of this plot, as far as it can be."""
@@ -1739,6 +1843,9 @@ class Dataset:
         if view == "volcano":
             chosen, against = self.compared(spec)
             return cl.volcano(atlas, chosen, group_by=group, **against, **more)
+        if view == "conditions":
+            treated = self.between_of(spec)["treated"]
+            return draw_between(self.compared_samples(spec), treated, **more)
         if view == "markers":
             return cl.markers(self.ranking(spec), **{"n_genes": 10, **more})
 
@@ -1907,6 +2014,13 @@ class Dataset:
         """Every gene of a volcano plot, as it was compared for it."""
         import polars as pl
 
+        if spec["view"] == "conditions":
+            told = self.between_of(spec)
+            table = self.compared_samples(spec).select(
+                pl.lit(told["name"]).alias("group"), pl.lit(told["treated"]).alias("compared"),
+                pl.lit(told["control"]).alias("against"), pl.col("name").alias("gene"), pl.exclude("name"))
+            table.sort("p_value", nulls_last=True).write_csv(path)
+            return {"path": path}
         chosen, against = self.compared(spec)
         options = {"groups": [chosen], **against["rank_genes_kwargs"]}
         names = pl.DataFrame({
@@ -1949,11 +2063,16 @@ class Dataset:
         out += ["from cytoplex import cell_col, gene_col, qc", ""]
         if any(p["view"] == "markers" or (p["view"] in tuning.TABLES and not p.get("genes"))
                for p in plots):
-            for one in (rank, best):
+            for one in (named, rank, best):
                 out += ["", *inspect.getsource(one).splitlines(), ""]
             out.append("")
         if any(p["view"] == "shares" for p in plots):
             for one in (shares, draw_shares):
+                out += ["", *inspect.getsource(one).splitlines(), ""]
+            out.append("")
+        if any(p["view"] == "conditions" for p in plots):
+            for one in (between, draw_between) if "def named(table, atlas):" in out else (
+                    named, between, draw_between):
                 out += ["", *inspect.getsource(one).splitlines(), ""]
             out.append("")
         source = quoted(str(self.path))
@@ -2160,6 +2279,11 @@ class Dataset:
             chosen, against = self.compared(spec)
             told_against = "".join(f", {k}={v!r}" for k, v in against.items())
             return [f"plot = cl.volcano(atlas, {chosen!r}, group_by={group!r}{told_against}{more()})"]
+        if view == "conditions":
+            asked = self.between_of(spec)
+            asked = "".join(f"\n    {k}={v!r}," for k, v in asked.items())
+            return [f"table = between(\n    atlas,{asked}\n)",
+                    f"plot = draw_between(table, {self.between_of(spec)['treated']!r}{more()})"]
         if view == "markers":
             return [self.script_ranking(spec), f"plot = cl.markers(ranking{more(n_genes=10)})"]
         draw = {"dotplot": "dotplot", "heatmap": "heatmap", "matrix": "matrixplot",
@@ -2184,6 +2308,19 @@ WHICH = ("n_genes", "groups")
 
 
 # The saved script has these two as well, as they are written here.
+def named(table, atlas):
+    """A table of genes with the name of each."""
+    import polars as pl
+
+    genes = atlas.genes.to_polars().with_columns(name=pl.col("gene_id").cast(pl.String))
+    if "symbol" in genes.columns:
+        # By its symbol, where that means this gene alone.
+        symbol = pl.col("symbol").cast(pl.String)
+        alone = symbol.is_unique() & (symbol != "") & ~symbol.is_in(genes["name"].implode())
+        genes = genes.with_columns(name=pl.when(alone).then(symbol).otherwise("name"))
+    return table.join(genes.select("gene_id", "name"), on="gene_id", how="left", maintain_order="left")
+
+
 def rank(atlas, by: str, test: str, groups: list[str] | None = None):
     """The genes of each group, the best markers first, as Cellestial reads a ranking."""
     import anndata
@@ -2191,14 +2328,7 @@ def rank(atlas, by: str, test: str, groups: list[str] | None = None):
     import polars as pl
 
     table = atlas.rank_genes_groups(by, method=test, groups=groups).collect()
-    genes = atlas.genes.to_polars().with_columns(name=pl.col("gene_id").cast(pl.String))
-    if "symbol" in genes.columns:
-        # By its symbol, where that means this gene alone.
-        symbol = pl.col("symbol").cast(pl.String)
-        alone = symbol.is_unique() & (symbol != "") & ~symbol.is_in(genes["name"].implode())
-        genes = genes.with_columns(name=pl.when(alone).then(symbol).otherwise("name"))
-    table = table.with_columns(pl.col("group").cast(pl.String)).join(
-        genes.select("gene_id", "name"), on="gene_id", how="left", maintain_order="left")
+    table = named(table.with_columns(pl.col("group").cast(pl.String)), atlas)
     found = {"params": {"groupby": by, "method": test}}
     parts = table.partition_by("group", maintain_order=True)
     for field, column, kind in (("names", "name", object), ("scores", "statistic", float)):
@@ -2217,6 +2347,42 @@ def best(ranking, **which) -> dict[str, list[str]]:
         out[group] = [gene for gene in genes if gene not in seen]
         seen.update(genes)
     return out
+
+
+def between(atlas, layer: str, group: str, name: str, sample: str, condition: str,
+            treated: str, control: str, least: int = 10, paired: bool = False):
+    """The genes that differ between two conditions in one group of cells. The counts of each
+    sample are added up and compared by DESeq2, so a sample counts once and not as its cells."""
+    import polars as pl
+    from cytoplex import cell_col
+
+    columns = {"of_group": group, "of_sample": sample, "of_condition": condition}
+    cells = pl.DataFrame({k: atlas.pull(c).cast(pl.String) for k, c in columns.items()})
+    cells = cells.with_columns(cell_id=pl.Series(atlas.cell_ids()))
+    ours = (pl.col("of_group") == name) & pl.col("of_condition").is_in([treated, control])
+    cells = cells.with_columns(
+        pl.when(ours).then(pl.col(k)).alias(k) for k in ("of_sample", "of_condition"))
+    cells = cells.select("cell_id", "of_sample", "of_condition")
+    samples = atlas.join_cells(cells, on="cell_id").aggregate(["of_sample", "of_condition"], layer=layer)
+    samples = samples.filter(cell_col("n_cells") >= least)
+    table = samples.differential_expression(
+        "of_condition", test=treated, reference=control, covariates=["of_sample"] if paired else [])
+    return named(table.collect(), atlas)
+
+
+def draw_between(table, treated: str, **more):
+    """The volcano plot of a comparison, without the genes that could not be judged."""
+    import anndata
+    import cellestial as cl
+    import numpy as np
+
+    table = table.drop_nulls("adjusted_p_value")
+    found = {"params": {"groupby": "condition", "method": "deseq2"}}
+    for field, column, kind in (
+            ("names", "name", object), ("scores", "statistic", float), ("pvals", "p_value", float),
+            ("pvals_adj", "adjusted_p_value", float), ("logfoldchanges", "log2_fold_change", float)):
+        found[field] = np.rec.fromarrays([table[column].to_numpy().astype(kind)], dtype=[(treated, kind)])
+    return cl.volcano(anndata.AnnData(uns={"rank_genes_groups": found}), treated, **more)
 
 
 def shares(atlas, sample: str, group: str, split: str | None = None):

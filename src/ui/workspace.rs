@@ -2405,6 +2405,53 @@ mod tests {
     }
 
     #[gpui::test]
+    fn conditions_are_compared_and_what_is_compared_can_be_changed(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("conditions");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        // Four donors, two of each condition. By the lab one of them is alone.
+        let made = std::process::Command::new(std::env::var("CELLVIEW_PYTHON").unwrap())
+            .arg("-c")
+            .arg(
+                "import sys, anndata; d = anndata.read_h5ad('samples/pbmc3k.h5ad'); \
+                 of = [i % 4 for i in range(d.n_obs)]; \
+                 d.obs['donor'] = ['abcd'[i] for i in of]; \
+                 d.obs['condition'] = ['ctrl' if i < 2 else 'stim' for i in of]; \
+                 d.obs['lab'] = ['x' if i < 1 else 'y' for i in of]; d.write_h5ad(sys.argv[1])",
+            )
+            .arg(&data)
+            .status();
+        assert!(made.unwrap().success());
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(1200.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 4);
+        click(cx, "tab-0");
+        click(cx, "view-conditions");
+        let first = until(&view, cx, "the comparison", |s| s.view == View::Conditions);
+        assert_eq!(first.error, None);
+        // Another group of cells is a page away.
+        click(cx, "page-on");
+        let next = until(&view, cx, "another group", |s| s.picture != first.picture);
+        assert_eq!(next.error, None);
+        // What cannot be compared says so, and the way back is still there.
+        click(cx, "option-condition");
+        click(cx, "choice-condition-1");
+        let refused = until(&view, cx, "a refusal", |s| s.error.is_some());
+        assert!(refused.error.unwrap().contains("two samples or more"));
+        click(cx, "option-condition");
+        click(cx, "choice-condition-0");
+        let back = until(&view, cx, "it back", |s| s.picture.is_some());
+        assert_eq!((back.error, back.picture), (None, next.picture));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn cells_are_selected_by_drawing_around_them(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

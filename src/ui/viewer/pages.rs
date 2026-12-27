@@ -1,5 +1,5 @@
 //! The pages of a plot: a map has one for each thing it was coloured by, and a volcano plot
-//! one for each group. A dot stands for each under the plot, between arrows to turn them.
+//! one for each group, as that of two conditions has. A dot stands for each under the plot, between arrows to turn them.
 
 use super::*;
 
@@ -24,7 +24,7 @@ impl Viewer {
     fn paged(&self) -> (Vec<String>, Option<usize>) {
         let (pages, now) = match self.view {
             View::Embedding => (self.pages.clone(), &self.by),
-            View::Volcano => {
+            View::Volcano | View::Conditions => {
                 let names = self.groups.iter().map(|g| g.name.clone());
                 (names.collect(), &self.chosen)
             }
@@ -44,11 +44,11 @@ impl Viewer {
     }
 
     fn turn_to(&mut self, page: &str, cx: &mut Context<Self>) {
-        if self.view == View::Volcano {
+        if self.view == View::Embedding {
+            self.color_by(page.to_string(), cx);
+        } else {
             self.compare(page.to_string());
             cx.notify();
-        } else {
-            self.color_by(page.to_string(), cx);
         }
     }
 

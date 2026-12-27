@@ -405,6 +405,7 @@ pub enum View {
     Tracks,
     Volcano,
     Markers,
+    Conditions,
     Quality,
     Scatter,
     Highest,
@@ -450,7 +451,10 @@ pub const KINDS: [(&str, &[View]); 5] = [
         "Expression by group",
         &[View::Dots, View::Heatmap, View::Matrix, View::Tracks],
     ),
-    ("Differential expression", &[View::Volcano, View::Markers]),
+    (
+        "Differential expression",
+        &[View::Volcano, View::Markers, View::Conditions],
+    ),
     (
         "Quality control",
         &[View::Quality, View::Scatter, View::Highest],
@@ -482,6 +486,7 @@ impl View {
             View::Matrix => "matrix",
             View::Tracks => "tracks",
             View::Volcano => "volcano",
+            View::Conditions => "conditions",
             View::Markers => "markers",
             View::Quality => "quality",
             View::Scatter => "scatter",
@@ -516,6 +521,7 @@ impl View {
             View::Matrix => "Matrix",
             View::Tracks => "Tracks",
             View::Volcano => "Volcano",
+            View::Conditions => "Between conditions",
             View::Markers => "Marker genes",
             View::Quality => "Cell quality",
             View::Scatter => "Counts and genes",
@@ -544,6 +550,7 @@ impl View {
             View::Matrix => "Mean expression of genes in each group",
             View::Tracks => "Genes in every cell, as the height of a line",
             View::Volcano => "One group against the rest",
+            View::Conditions => "What changes in one group, each sample counted once",
             View::Markers => "The genes that set each group apart",
             View::Quality => "Genes, counts and mitochondrial share of each cell",
             View::Scatter => "Cells by their counts and genes",
@@ -899,6 +906,9 @@ impl Look {
                 };
                 if ranks {
                     put("test", json!(self.test));
+                }
+                if self.view == View::Conditions {
+                    put("chosen", json!(self.chosen));
                 }
                 if self.view == View::Volcano {
                     put("chosen", json!(self.chosen));
@@ -1434,7 +1444,7 @@ mod tests {
     fn every_view_is_in_the_list_once() {
         let all: Vec<View> = View::all().collect();
         let keys: std::collections::HashSet<&str> = all.iter().map(|v| v.key()).collect();
-        assert_eq!((all.len(), keys.len()), (21, 21));
+        assert_eq!((all.len(), keys.len()), (22, 22));
         assert!(all.iter().all(|v| View::from_key(v.key()) == Some(*v)));
     }
 }

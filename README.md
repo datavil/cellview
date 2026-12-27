@@ -43,6 +43,11 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   page for each group.
 - **Shares of samples**: how much of each sample each group is, as bars. The Adjust panel says
   which column holds the samples, and sets their conditions side by side.
+- **Between conditions**: a volcano plot of the genes that change in one group of cells, between
+  samples that were treated and not, or the like. The counts of each sample are added up and
+  compared by DESeq2, so a sample counts once and not as thousands of cells. It takes two samples
+  of each condition or more, better three. Donors that are in both are compared in pairs. What is
+  compared is chosen in the Adjust panel, and all genes are saved as a table from Save.
 - **Select cells** by drawing around them on a map: press “Select cells” under it, or hold `⇧`
   and drag. A card says how many there are and which groups they are from. Kept as a group,
   they are in the column `selection`, for every plot, the markers and what is saved. A script
