@@ -113,12 +113,17 @@ impl Viewer {
         Some(self.grid.len() - 1)
     }
 
-    /// Makes the tab a grid with nothing in its cells yet.
-    fn start_grid(&mut self, rows: usize, columns: usize, cx: &mut Context<Self>) {
+    /// A cell of a grid with no plot in it.
+    fn blank(&self, cx: &App) -> Look {
         let mut blank = self.look_at(View::Blank, cx);
         (blank.palette, blank.ramp) = (None, None);
         blank.tune.clear();
-        self.grid = vec![blank; rows * columns];
+        blank
+    }
+
+    /// Makes the tab a grid with nothing in its cells yet.
+    fn start_grid(&mut self, rows: usize, columns: usize, cx: &mut Context<Self>) {
+        self.grid = vec![self.blank(cx); rows * columns];
         self.panel = None;
         let tune = self.tunes.entry(View::Grid).or_default();
         tune.insert("ncol".into(), json!(columns));
@@ -286,8 +291,20 @@ impl Viewer {
         }
     }
 
+    /// Takes a plot out, which leaves its cell empty for another, or an empty cell away.
     fn remove_panel(&mut self, i: usize, cx: &mut Context<Self>) {
         self.editing = None;
+        if self.grid[i].view != View::Blank {
+            let mut blank = self.blank(cx);
+            for key in PLACE {
+                if let Some(cells) = self.grid[i].tune.get(key) {
+                    blank.tune.insert(key.into(), cells.clone());
+                }
+            }
+            self.grid[i] = blank;
+            self.taken = None;
+            return cx.notify();
+        }
         self.grid.remove(i);
         self.taken = None;
         self.panel = match self.panel {
@@ -755,10 +772,15 @@ impl Viewer {
             } else {
                 self.letter_of(i)
             };
+            let takes = if look.view == View::Blank {
+                "Take the empty cell away"
+            } else {
+                "Take it out, and leave its cell empty"
+            };
             let buttons = [
                 (format!("up-{i}"), "↑", "Earlier"),
                 (format!("down-{i}"), "↓", "Later"),
-                (format!("remove-{i}"), "×", "Take it out of the grid"),
+                (format!("remove-{i}"), "×", takes),
             ];
             let buttons = buttons
                 .into_iter()

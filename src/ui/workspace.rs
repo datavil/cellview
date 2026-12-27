@@ -1861,9 +1861,14 @@ mod tests {
         view.update_in(cx, |w, window, cx| w.bring_back(&session, window, cx));
         let again = until(&view, cx, "the same", |s| s.picture.is_some());
         assert_eq!((&again.grid, &again.tune), (&named.grid, &named.tune));
+        // The cell of a plot that is taken out waits for another, until it is taken out too.
         click(cx, "remove-2");
-        let less = until(&view, cx, "two plots", |s| s.picture != again.picture);
-        assert_eq!((less.grid.len(), less.error), (2, None));
+        let less = until(&view, cx, "an empty cell", |s| s.picture != again.picture);
+        assert_eq!((less.grid[2].as_str(), less.error), ("Empty", None));
+        assert!(cx.debug_bounds("cell-2").is_some());
+        click(cx, "remove-2");
+        let less = until(&view, cx, "two plots", |s| s.grid.len() == 2);
+        assert_eq!(less.error, None);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -2491,6 +2496,14 @@ mod tests {
         let two = until(&view, cx, "another", |s| s.picture != one.picture);
         assert_eq!(two.grid.len(), 4);
         assert!(two.grid[0].starts_with("Highest") && two.grid[3] == one.grid[3]);
+        // One that is taken out leaves its cell where it is, to be filled again.
+        click(cx, "remove-0");
+        let out = until(&view, cx, "it gone", |s| s.picture != two.picture);
+        assert_eq!((&out.grid[0], &out.grid[3]), (&one.grid[0], &one.grid[3]));
+        click(cx, "cell-0");
+        click(cx, "view-highest");
+        let back = until(&view, cx, "it back", |s| s.picture != out.picture);
+        assert_eq!((back.grid, back.error), (two.grid, None));
         let _ = std::fs::remove_dir_all(&folder);
     }
 
