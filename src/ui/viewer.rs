@@ -2175,7 +2175,7 @@ impl Viewer {
         }
         if self.view.on_cells() {
             first.push(
-                item("menu-arrows", "Short axes", arrows)
+                item("menu-arrows", "Arrow axes", arrows)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_settings(cx, |s| s.arrows = !arrows)
                     }))
@@ -4381,7 +4381,7 @@ impl Viewer {
         if self.view.on_cells() {
             let arrows = cx.global::<Settings>().arrows;
             pills.push(
-                pill("arrows", "Short axes", arrows)
+                pill("arrows", "Arrow axes", arrows)
                     .debug_selector(|| "arrows".into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_settings(cx, |s| s.arrows = !arrows)
