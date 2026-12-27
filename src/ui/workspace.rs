@@ -1807,6 +1807,16 @@ mod tests {
         };
         cx.simulate_keystrokes("secondary-l");
         assert!(listed(cx).len() > 100);
+        // The wheel over it moves the list, not the plot.
+        let row = |cx: &mut VisualTestContext| cx.debug_bounds("addition-3").unwrap();
+        let (before, zoom) = (row(cx), seen(&view, cx).zoom);
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: before.center(),
+            delta: gpui::ScrollDelta::Lines(point(0., -3.)),
+            ..Default::default()
+        });
+        assert!(row(cx).top() < before.top());
+        assert_eq!(seen(&view, cx).zoom, zoom);
         cx.simulate_input("horizontal ref");
         assert_eq!(listed(cx)[0], "geom_hline");
         cx.simulate_keystrokes("enter");

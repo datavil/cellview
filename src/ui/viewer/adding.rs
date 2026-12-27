@@ -365,6 +365,8 @@ impl Viewer {
             .shadow_lg()
             .flex()
             .flex_col()
+            // The wheel over it is for the list, and not for the plot behind.
+            .occlude()
             .on_mouse_down(MouseButton::Left, swallow)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.adding = None;
