@@ -90,6 +90,10 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   (`size=2, alpha=0.4`) and any layer of ggrust or Cellestial to add to it, such as
   `stream()` for the RNA velocities in a file, or `geom_rug() + theme_bw()`. A slip leaves the
   plot as it was and says what is wrong.
+- **Find what to add** with `⌘L`, or the + beside that field: a bar with every layer, statistic,
+  scale and theme of ggrust and Cellestial for the plot, by name or by what it does, as `horizontal`.
+  Those worth a look for the plot come first. `↵` adds one, after you have changed its value if it
+  has one. What was added is listed in the panel, each with a × that takes it away.
 - **Marker genes** of each group; press one to see it on the cells. Double-click a
   cluster to name it.
 - **Saves** the plot (PNG, SVG, PDF), the data (h5ad, cpx), the markers (CSV), and the
@@ -122,6 +126,7 @@ samples to download do.
 | `⌘T` `⌘W` | new tab for plots, close it |
 | `⌘1`, `⌘2` to `⌘8`, `⌘9` | the analysis, the tabs after it, the last tab |
 | `⌘F` | search genes and columns (`Ctrl F` works on a Mac too) |
+| `⌘L` | add a layer, a scale or a theme to the plot |
 | `⌘R` | run the analysis |
 | `⌘S` `⇧⌘S` | save the plot, save the data |
 | `⌥⌘1` to `⌥⌘9`, `⌥⌘0` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality; add a plot |

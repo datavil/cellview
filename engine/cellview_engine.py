@@ -188,6 +188,8 @@ def explain_typed(error: BaseException) -> str:
         return "That is not a layer, or anything else to add to a plot."
     if isinstance(error, NameError) and getattr(error, "name", None):
         return f"There is nothing called {error.name}."
+    if "nodes limit reached" in str(error):
+        return "That draws more than a picture can hold."
     return explain(error)
 
 
@@ -2238,6 +2240,8 @@ class Dataset:
     def sound(self, spec: dict) -> tuple[dict, dict[str, str]]:
         """The plot without what was typed for it that does not work, and why it does not. So
         a slip leaves the plot in sight, with what is wrong beside where it was typed."""
+        from ggrust.export import to_png_with_tooltips
+
         tune = spec.get("tune") or {}
         typed = [key for key in ("kwargs", "layers") if tune.get(key)]
         if not typed or spec["view"] == "grid":
@@ -2257,7 +2261,7 @@ class Dataset:
                 self._refuse_old_velocities(one)
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always")
-                    self.figure(one).to_svg()
+                    to_png_with_tooltips(self.figure(one), scale=0.1)
                 heard.extend(caught)
             except Exception as error:  # noqa: BLE001 (whatever typed code may do)
                 return explain_typed(error)
@@ -2283,6 +2287,26 @@ class Dataset:
         while len(self.sounded) > 64:
             self.sounded.popitem(last=False)
         return out
+
+    def additions(self, spec: dict) -> dict:
+        """What there is to add to a plot, with values from the plot to start from."""
+        view, group = spec["view"], spec.get("group")
+        if view == "embedding" and spec.get("by") and self._groups_things(spec["by"]):
+            group = spec["by"]
+        groups = self.groups(group, spec.get("palette")) if group else []
+        try:
+            plot = self.figure(self.sound(spec)[0])
+            layers = [layer for one in getattr(plot, "figures", [plot]) if one is not None
+                      for layer in one.layers]
+            shown = {name for layer in layers for name in (layer.as_dict().get("mapping") or {})}
+        except Exception:  # noqa: BLE001 (a plot that cannot be drawn can still be added to)
+            shown = None
+        return {"additions": tuning.to_add(view, shown, {
+            "group": group or "column",
+            "groups": repr(groups[0]["name"]) if groups else "'group'",
+            "label": "variable" if view in ("volcano", "markers", "highest") else group or "column",
+            "colors": ", ".join(repr(g["color"]) for g in groups) or "'#4c78a8', '#e4572e'",
+        })}
 
     def _refuse_old_velocities(self, spec: dict) -> None:
         """Velocities point where the cells of the file's own embedding go. The analysis puts
@@ -3263,6 +3287,8 @@ def perform(request: dict, worker: Worker, report) -> dict:
         raise Problem("Nothing is open.")
     if op == "plot":
         return data.plot(request["spec"])
+    if op == "additions":
+        return data.additions(request["spec"])
     if op == "shapes":
         return data.shapes(request["spec"])
     if op == "rank_genes":

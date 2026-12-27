@@ -756,10 +756,15 @@ impl TextInput {
         cx.emit(InputEvent::Down);
     }
 
+    /// Select a part, so typing replaces it.
+    pub fn select(&mut self, part: Range<usize>, cx: &mut Context<Self>) {
+        self.move_to(part.start, cx);
+        self.select_to(part.end, cx)
+    }
+
     /// Select everything, so typing replaces the value.
     pub fn select_everything(&mut self, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
-        self.select_to(self.content.len(), cx)
+        self.select(0..self.content.len(), cx)
     }
 }
 

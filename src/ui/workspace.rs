@@ -47,6 +47,7 @@ actions!(
         SaveData,
         Analyse,
         Find,
+        AddToPlot,
         ResetView,
         ZoomIn,
         ZoomOut,
@@ -101,6 +102,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-shift-s", SaveData, None),
         KeyBinding::new("secondary-r", Analyse, None),
         KeyBinding::new("secondary-f", Find, None),
+        KeyBinding::new("secondary-l", AddToPlot, None),
         // On a Mac too, where the line above is ⌘F.
         KeyBinding::new("ctrl-f", Find, None),
         KeyBinding::new("secondary-0", ResetView, None),
@@ -175,6 +177,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
                 MenuItem::separator(),
                 MenuItem::action("Find a Gene", Find),
+                MenuItem::action("Add to the Plot…", AddToPlot),
             ],
         },
         Menu {
@@ -1266,6 +1269,10 @@ impl Render for Workspace {
             // Without data these have nothing to act on, and the menu bar shows them grey.
             .when(self.active().read(cx).is_ready(), |d| {
                 d.on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+                    .on_action(cx.listener(|this, _: &AddToPlot, window, cx| {
+                        this.active()
+                            .update(cx, |tab, cx| tab.start_adding(window, cx))
+                    }))
                     .on_action(cx.listener(|this, _: &SavePlot, _, cx| {
                         this.active()
                             .update(cx, |tab, cx| tab.save_plot("plot.png", cx))
@@ -1785,6 +1792,44 @@ mod tests {
         cx.simulate_keystrokes("backspace enter");
         let now = changed(cx, "nothing typed");
         assert!(now.tune.get("layers").is_none());
+
+        // There is a bar for finding what to add, and what needs a value waits for it.
+        let listed = |cx: &mut VisualTestContext| {
+            for _ in 0..600 {
+                if let Some(all) = seen(&view, cx).additions.filter(|a| !a.is_empty()) {
+                    return all;
+                }
+                cx.executor().allow_parking();
+                std::thread::sleep(Duration::from_millis(50));
+                cx.run_until_parked();
+            }
+            panic!("nothing to add")
+        };
+        cx.simulate_keystrokes("secondary-l");
+        assert!(listed(cx).len() > 100);
+        cx.simulate_input("horizontal ref");
+        assert_eq!(listed(cx)[0], "geom_hline");
+        cx.simulate_keystrokes("enter");
+        assert!(seen(&view, cx).additions.is_some());
+        cx.simulate_input("500");
+        cx.simulate_keystrokes("enter");
+        let now = changed(cx, "a line");
+        assert_eq!(now.tune["layers"], "geom_hline(yintercept=500)");
+        assert!(now.additions.is_none());
+        click(cx, "start-adding");
+        listed(cx);
+        cx.simulate_input("theme_bw");
+        cx.simulate_keystrokes("enter");
+        let both = changed(cx, "a theme").tune["layers"].clone();
+        assert_eq!(both, "geom_hline(yintercept=500) + theme_bw()");
+        // Each is taken away by itself, and the bar left without adding.
+        click(cx, "take-away-0");
+        assert_eq!(changed(cx, "the theme").tune["layers"], "theme_bw()");
+        click(cx, "take-away-0");
+        let now = changed(cx, "neither");
+        assert!(now.tune.get("layers").is_none());
+        cx.simulate_keystrokes("secondary-l escape");
+        assert!(seen(&view, cx).additions.is_none());
 
         // It belongs to this plot, and is there on coming back to it.
         click(cx, "view-quality");

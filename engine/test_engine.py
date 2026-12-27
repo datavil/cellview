@@ -527,6 +527,85 @@ print(top["feature_id"][:20].to_list())
         panels = self.engine.ask("plot", spec=grid)["panels"]
         self.assertEqual([list(self.troubles({"options": p})) for p in panels], [[], ["layers"]])
 
+    def added(self, view, **more):
+        """What there is to add to a plot, with the code each starts from."""
+        one = spec(view, genes=["CST3"] if view in ("genes", "violin", "box", "ridge", "histogram") else
+                   ["CST3", "NKG7"] if view in ("blend", "dotplot", "heatmap", "matrix", "stacked") else [], **more)
+        listed = self.engine.ask("additions", spec=one)["additions"]
+        return one, {a["name"]: {**a, "code": a["before"] + a["value"] + a["after"]} for a in listed}
+
+    def test_what_there_is_to_add_is_listed(self):
+        one, listed = self.added("embedding")
+        self.assertEqual(list(dict.fromkeys(a["kind"] for a in listed.values())), [
+            "Cellestial", "Layers", "Statistics", "Scales", "Themes", "Axes and labels"])
+        self.assertIn("orizontal", listed["geom_hline"]["about"])
+        self.assertTrue(all(a["about"] for a in listed.values()))
+        # One spelling of each, a scale only for what is shown, and nothing without what it needs.
+        self.assertIn("scale_colour_hue", listed["scale_color_hue"]["also"])
+        for name in ("scale_colour_hue", "scale_fill_hue", "scale_alpha_continuous", "geom_imshow", "element_text"):
+            self.assertNotIn(name, listed)
+        self.assertIn("scale_fill_hue", self.added("violin")[1])
+        # The value is of this plot, and what is before and after it is left as it is.
+        first = self.engine.ask("groups", column="leiden")["groups"][0]["name"]
+        self.assertEqual(listed["highlight"]["code"], f"highlight(['{first}'])")
+        self.assertEqual((listed["geom_hline"]["before"], listed["geom_hline"]["value"]), ("geom_hline(yintercept=", "0"))
+        # What was added is told one by one, to be taken away again.
+        text = "theme_bw(), labs(title='A + B') + geom_rug()"
+        out = self.engine.ask("plot", spec=spec("embedding", tune={"layers": text}))
+        pieces = [o["pieces"] for s in out["options"] for o in s["options"] if o["key"] == "layers"]
+        self.assertEqual(pieces, [{text: ["theme_bw()", "labs(title='A + B')", "geom_rug()"]}])
+
+    def test_what_is_offered_first_works(self):
+        for view in ("embedding", "genes", "density", "blend", "violin", "box", "ridge", "histogram", "dotplot",
+                     "heatmap", "matrix", "stacked", "volcano", "sizes", "scatter", "quality", "elbow", "markers",
+                     "tracks", "highest"):
+            one, listed = self.added(view)
+            plain = self.engine.ask("plot", spec=one)["png"]
+            offered = [a for a in listed.values() if a["first"]]
+            self.assertGreater(len(offered), 2, view)
+            for a in offered:
+                with self.subTest(view=view, code=a["code"]):
+                    out = self.engine.ask("plot", spec={**one, "tune": {"layers": a["code"]}})
+                    self.assertEqual(self.troubles(out), {})
+                    self.assertNotEqual(out["png"], plain)
+
+    def works_somewhere(self, *kinds, part=lambda name: True):
+        worked, failed = {"stream"}, {}
+        for view in ("embedding", "sizes", "box", "histogram", "scatter", "dotplot"):
+            one, listed = self.added(view)
+            for a in listed.values():
+                if a["kind"] in kinds and part(a["name"]) and a["name"] not in worked:
+                    out = self.engine.ask("plot", spec={**one, "tune": {"layers": a["code"]}})
+                    code = [o for s in out["options"] for o in s["options"] if o["key"] == "layers"]
+                    self.assertEqual(len(code[0]["pieces"]), 1)
+                    if trouble := self.troubles(out):
+                        failed[a["name"]] = trouble["layers"]
+                    else:
+                        worked.add(a["name"])
+            # What does not work must not be left out without a word.
+            wrong = self.engine.ask("plot", spec={**one, "tune": {"layers": "geom_point(aes(x='nope'))"}})
+            self.assertIn("nope", self.troubles(wrong)["layers"])
+        self.assertEqual({k: v for k, v in failed.items() if k not in worked}, {})
+
+    # In parts, which can run beside each other.
+    def test_layers_that_are_listed_work(self):
+        self.works_somewhere("Cellestial", "Layers", part=lambda name: name < "geom_q")
+
+    def test_the_other_layers_that_are_listed_work(self):
+        self.works_somewhere("Layers", part=lambda name: name >= "geom_q")
+
+    def test_statistics_and_themes_that_are_listed_work(self):
+        self.works_somewhere("Statistics", "Themes", "Axes and labels")
+
+    def test_scales_that_are_listed_work(self):
+        self.works_somewhere("Scales")
+
+    def test_a_layer_too_large_to_draw_is_left_out(self):
+        one = spec("embedding", tune={"layers": "geom_pwc()"})
+        out = self.engine.ask("plot", spec=one)
+        self.assertIn("more than a picture can hold", self.troubles(out)["layers"])
+        self.assertEqual(out["png"], self.engine.ask("plot", spec=spec("embedding"))["png"])
+
     def test_streams_are_drawn_where_the_velocities_belong(self):
         import anndata
         import numpy as np

@@ -31,6 +31,7 @@ use crate::ui::parts::{
     primary, secondary, spaced, swallow, swatch, tab, tip, toggle, Standing,
 };
 
+mod adding;
 pub mod behind;
 mod closer;
 pub mod grid;
@@ -276,6 +277,7 @@ pub struct Viewer {
     hits: Vec<Hit>,
     highlight: usize,
     listing: bool,
+    adding: Option<adding::Adding>,
     mark: [Arc<gpui::Image>; 2],
     dialog: Option<Task<()>>,
 }
@@ -432,6 +434,7 @@ impl Viewer {
             hits: Vec::new(),
             highlight: 0,
             listing: false,
+            adding: None,
             mark: [
                 mark(include_bytes!("../../assets/mark.png")),
                 mark(include_bytes!("../../assets/mark-dark.png")),
@@ -2002,6 +2005,20 @@ impl Viewer {
                 }
                 if let Some(i) = what.strip_prefix("panel:") {
                     this.panel = i.parse().ok();
+                }
+                if let Some(text) = what.strip_prefix("adding") {
+                    this.start_adding(window, cx);
+                    // With a ! after it, the first found is chosen.
+                    let (text, choose) = (text.trim_start_matches(':'), text.ends_with('!'));
+                    this.type_addition(text.trim_end_matches('!').into(), cx);
+                    if choose {
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(2)).await;
+                            let _ = this
+                                .update_in(cx, |this, window, cx| this.submit_addition(window, cx));
+                        })
+                        .detach();
+                    }
                 }
                 if let Some(text) = what.strip_prefix("find:") {
                     this.focus_input(window, cx);
@@ -4509,8 +4526,29 @@ impl Viewer {
                         d.text_color(theme::ink())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
-                    .child(o.label.clone()),
+                    .flex()
+                    .justify_between()
+                    .child(o.label.clone())
+                    .when(o.key == "layers", |d| {
+                        d.child(
+                            div()
+                                .id("start-adding")
+                                .debug_selector(|| "start-adding".into())
+                                .px(px(5.))
+                                .rounded(px(4.))
+                                .text_color(theme::muted())
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                                .child("+")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.start_adding(window, cx)
+                                    }),
+                                ),
+                        )
+                    }),
             )
+            .children(self.added(o, cx))
             .child(field)
             .children(trouble.map(|why| {
                 let id = format!("trouble-{}", o.key);
@@ -5441,6 +5479,9 @@ impl Render for Viewer {
         let mut focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         // With data the field is there only while the search is open. Keys pressed in one
         // that is not drawn would go nowhere, and a search left by its tab is over.
+        if self.adding.as_ref().is_some_and(|a| !a.focused(window, cx)) {
+            self.adding = None;
+        }
         if self.info.is_some() && focused != self.listing {
             self.listing = false;
             if focused {
@@ -5527,6 +5568,10 @@ impl Render for Viewer {
                     .overflow_hidden()
                     .children(parts),
             )
+            .children(
+                self.adding_card(cx)
+                    .map(|card| deferred(card).with_priority(3)),
+            )
             .when(self.listing, |d| {
                 d.child(deferred(self.search_card(cx)).with_priority(3))
             })
@@ -5558,6 +5603,7 @@ impl Viewer {
             markers: self.markers.is_some(),
             menu: self.open.is_some(),
             listing: self.listing,
+            additions: self.additions(),
             drawn: self.drawn.iter().cloned().collect(),
             hues: self.groups.iter().map(|g| g.color.clone()).collect(),
             lit: self.lit.clone(),
@@ -5608,6 +5654,8 @@ pub struct Seen {
     pub markers: bool,
     pub menu: bool,
     pub listing: bool,
+    /// What the bar lists that adds to a plot, while it is open.
+    pub additions: Option<Vec<String>>,
     pub drawn: std::collections::BTreeSet<String>,
     pub hues: Vec<String>,
     pub lit: Option<String>,

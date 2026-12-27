@@ -515,6 +515,12 @@ def options(view: str, facts: dict) -> list[dict]:
         code("layers", "Layers to add", "stream()" if view in MAPS else "geom_rug() + theme_bw()"),
     ]
     typed = [{**o, "trouble": trouble.get(o["key"])} for o in typed]
+    if layers_typed := tune.get("layers"):
+        # Each on its own, by the text they were read from, so that one can be taken away.
+        try:
+            typed[1]["pieces"] = {layers_typed: [one.text for one in typed_layers(layers_typed)]}
+        except ValueError:
+            pass
     found = (("Comparison", comparison(facts)), ("Layers", layers), ("Code", typed), ("Values", values), ("Scales", scales),
              ("Labels", labels), ("Theme", look))
     idle = set()
@@ -651,6 +657,107 @@ def vocabulary() -> dict:
     }
 
 
+# The kinds of things there are to add, by how their names begin.
+KINDS = (("Layers", ("geom_",)), ("Statistics", ("stat_",)), ("Scales", ("scale_",)),
+         ("Themes", ("theme", "flavor_")),
+         ("Axes and labels", ("coord_", "facet_", "guides", "labs", "lims", "xlim", "ylim", "xlab", "ylab",
+                              "ggtitle", "expand_limits", "annotat")))
+# What a call needs, or does nothing without, to start from. What is between the marks is what
+# there is to change, and is selected in the field.
+STARTS = {
+    "annotate": "'text', x=0, y=0, label='«Text»'", "cluster_outlines": "[«{groups}»]",
+    "expand_limits": "y=«0»", "facet_grid": "x='«{group}»'", "facet_wrap": "'«{group}»'", "geom_abline": "intercept=0, slope=«1»",
+    "geom_band": "ymin=«0, ymax=1», alpha=0.2", "geom_function": "fun=lambda x: «x»",
+    "geom_hline": "yintercept=«0»", "geom_label": "aes(label='«{label}»')",
+    "geom_label_repel": "aes(label='«{label}»')", "geom_text": "aes(label='«{label}»')",
+    "geom_text_repel": "aes(label='«{label}»')", "geom_rect": "xmin=«0, xmax=1, ymin=0, ymax=1», alpha=0.2",
+    "geom_segment": "x=«0, y=0, xend=1, yend=1»", "geom_curve": "x=«0, y=0, xend=1, yend=1»",
+    "geom_vline": "xintercept=«0»", "ggtitle": "'«Title»'", "guides": "color='«none»', fill='none'",
+    "highlight": "[«{groups}»]", "labs": "title='«Title»'", "lims": "x=(«0, 10»), y=(0, 10)",
+    "scale_color_gradientn": "colors=[«'#ffffff', '#e4572e'»]", "scale_fill_gradientn": "colors=[«'#ffffff', '#e4572e'»]",
+    "scale_color_stepsn": "colors=[«'#ffffff', '#e4572e'»]", "scale_fill_stepsn": "colors=[«'#ffffff', '#e4572e'»]",
+    "scale_color_manual": "values=[«{colors}»]", "scale_fill_manual": "values=[«{colors}»]",
+    "scale_size_manual": "values=[«1, 2, 3»]", "scale_x_continuous": "breaks=[«0, 5, 10»]",
+    "scale_y_continuous": "breaks=[«0, 5, 10»]", "theme": "legend_position='«bottom»'",
+    "xlab": "'«Name»'", "ylab": "'«Name»'", "xlim": "«0, 10»", "ylim": "«0, 10»",
+}
+# Not listed, for they work on none of the plots here, or change none: they want columns that
+# the data of a plot has not, or a package that is not here. They can be typed.
+UNLISTED = {
+    "coord_3d", "facet_null", "flavor_standard", "geom_blank", "geom_bracket", "geom_bracket_dodge",
+    "geom_contour", "geom_contour_filled", "geom_contourf", "geom_crossbar", "geom_errorbar",
+    "geom_linerange", "geom_pointrange", "geom_qq", "geom_qq_line", "geom_ribbon", "geom_streamline",
+    "geom_surface", "scale_color_cmapmpl", "scale_fill_cmapmpl", "stat_qq", "stat_qq_line",
+    "stat_streamline", "stat_summary_2d", "theme_defaults",
+}
+# Those worth a look for a kind of plot, which are offered before anything is typed. No colours
+# of groups: the palette of the window changes them in the panel too.
+_ON_MAP = ("geom_density_2d", "geom_rug", "theme_void", "coord_equal")
+_ON_TABLE = ("scale_fill_viridis", "scale_fill_distiller", "coord_flip", "theme_minimal")
+FIRST = {
+    "embedding": ("cluster_outlines", "highlight", "geom_mark_hull", *_ON_MAP),
+    "genes": (*_ON_MAP, "scale_color_viridis"), "density": (*_ON_MAP, "scale_color_viridis"), "blend": _ON_MAP,
+    **dict.fromkeys(("violin", "box"), ("bracket", "stat_summary", "stat_compare_means", "geom_hline",
+                                        "scale_y_sqrt", "coord_flip")),
+    **dict.fromkeys(("ridge", "histogram"), ("geom_vline", "geom_rug", "scale_x_sqrt")),
+    **dict.fromkeys(("dotplot", "heatmap", "matrix", "stacked"), _ON_TABLE),
+    "volcano": ("geom_hline", "geom_vline", "geom_rug", "annotate", "theme_classic"),
+    "sizes": ("geom_hline", "scale_y_log10", "coord_flip", "coord_polar"),
+    "shares": ("coord_flip", "theme_classic"),
+    "scatter": ("geom_density_2d", "geom_smooth", "stat_cor", "geom_hline", "geom_vline", "scale_x_log10",
+                "scale_y_log10"),
+    "quality": ("geom_hline", "stat_summary", "scale_y_log10", "coord_flip"),
+    "elbow": ("geom_vline", "geom_area", "scale_y_log10", "theme_classic"),
+    "conditions": ("geom_hline", "geom_vline", "geom_rug", "annotate", "theme_classic"),
+}
+
+
+@functools.cache
+def catalogue() -> list[dict]:
+    """What there is to add to a plot: ggrust's and Cellestial's own names, and what they say of them."""
+    import inspect
+
+    names: dict[int, list[str]] = {}
+    for name, made in vocabulary().items():
+        if callable(made) and not name.startswith("__"):
+            names.setdefault(id(made), []).append(name)
+    out = []
+    for same in names.values():
+        # Written in several ways, it is listed once, by the longest and as ggrust spells colour.
+        name, *others = sorted(same, key=lambda n: ("colour" in n, -len(n), n))
+        kind = "Cellestial" if name in LAYERS else next((k for k, starts in KINDS if name.startswith(starts)), None)
+        if kind is None or name in UNLISTED:
+            continue
+        needed = (p for p in inspect.signature(vocabulary()[name]).parameters.values()
+                  if p.default is p.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD))
+        if name not in STARTS and any(needed):
+            continue
+        first = " ".join((inspect.getdoc(vocabulary()[name]) or "").split("\n\n")[0].split())
+        out.append({"name": name, "kind": kind, "also": others, "about": first.replace("`", "")})
+    order = ["Cellestial", *(kind for kind, _ in KINDS)]
+    return sorted(out, key=lambda one: (order.index(one["kind"]), one["name"]))
+
+
+def to_add(view: str, shown: set[str] | None, facts: dict[str, str]) -> list[dict]:
+    """The catalogue for one plot, with the code each starts from: what is before the value to
+    change, the value, and what is after. `shown` is what its layers show things by, as colour
+    or size: a scale of anything else would do nothing. `facts` fill in the marks of `STARTS`."""
+    out = []
+    for one in catalogue():
+        name = one["name"]
+        scale = re.match("scale_([a-z]+)_", name)
+        if scale and shown is not None and scale[1] not in shown | {"x", "y"}:
+            continue
+        if name == "geom_pwc" and view in (*MAPS, "scatter", "volcano", "elbow", "markers"):
+            # It compares each two of what is along x, which are groups in other plots.
+            continue
+        before, _, rest = STARTS.get(name, "").format(**facts).partition("«")
+        value, _, after = rest.partition("»")
+        out.append({**one, "first": name in FIRST.get(view, ("theme_classic", "theme_minimal", "labs")),
+                    "before": f"{name}({before}", "value": value, "after": f"{after})"})
+    return out
+
+
 class Typed:
     """A piece of typed code: a value in the window, and itself in the script."""
 
@@ -693,13 +800,15 @@ def typed_layers(text: str) -> list[Typed]:
         raise ValueError(
             "Write layers as they are added to a plot: stream() + theme_bw()"
         ) from error
-    if isinstance(node, ast.Tuple):
-        return [Typed(one) for one in node.elts]
     out = []
-    while isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        out.insert(0, Typed(node.right))
-        node = node.left
-    return [Typed(node), *out]
+    # With commas between them they are as good, and one more may follow with a +.
+    for one in node.elts if isinstance(node, ast.Tuple) else [node]:
+        added = []
+        while isinstance(one, ast.BinOp) and isinstance(one.op, ast.Add):
+            added.insert(0, Typed(one.right))
+            one = one.left
+        out += [Typed(one), *added]
+    return out
 
 
 def arguments(view: str, tune: dict, write: bool = False) -> dict:
@@ -744,6 +853,8 @@ def additions(view: str, tune: dict, plot, colors) -> list[Call | Typed]:
 
     `colors` gives the colours of its scale of numbers, and that scale's name.
     """
+    import cellestial as cl
+
     def across(**more) -> Call:
         return Call("aes", x=Column("x"), y=Column("y"), **more)
 
@@ -878,7 +989,13 @@ def additions(view: str, tune: dict, plot, colors) -> list[Call | Typed]:
     if look:
         out.append(Call("theme", **look))
     # Last, so that what is typed has the last word.
-    return out + (typed_layers(tune["layers"]) if "layers" in tune else [])
+    typed = typed_layers(tune["layers"]) if "layers" in tune else []
+    if any(re.match(r"(geom|stat)_", one.text) for one in typed):
+        # The plots keep their axes to their own layers. Those typed are of the same.
+        axes = [axis for axis in "xy" if axis in cl.get_mapping(plot) and axis not in plot.mapping]
+        if axes:
+            out.append(Call("aes", **{axis: Column(axis) for axis in axes}))
+    return out + typed
 
 
 def titles(tune: dict) -> list[Call]:

@@ -1,6 +1,6 @@
 //! What the engine says about a dataset, and what it is asked to draw.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -753,9 +753,28 @@ pub struct Opt {
     pub unset: Option<String>,
     /// The option of the layer this one is about.
     pub under: Option<String>,
+    /// What was added to the plot, one by one, by the text it was read from.
+    #[serde(default)]
+    pub pieces: HashMap<String, Vec<String>>,
     /// Whether it is about one plot of a grid, and not the plot shown.
     #[serde(skip)]
     pub of_panel: bool,
+}
+
+/// Something there is to add to a plot, as the engine lists it.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Addition {
+    pub name: String,
+    pub kind: String,
+    /// Other ways to write its name.
+    pub also: Vec<String>,
+    pub about: String,
+    /// Whether it is worth a look for the plot shown.
+    pub first: bool,
+    /// The code to start from: what is before the value to change, the value, and the rest.
+    pub before: String,
+    pub value: String,
+    pub after: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
