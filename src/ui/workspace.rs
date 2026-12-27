@@ -2173,7 +2173,8 @@ mod tests {
         assert!(cx.debug_bounds("group-12").is_some());
 
         // The model is not here, and is not fetched unasked.
-        click(cx, "suggest-types");
+        click(cx, "tissue");
+        click(cx, "tissue-0");
         until(&view, cx, "the question", |_| true);
         let models = settings::home().join("models");
         let model = models.join("Immune_All_Low.pkl");
@@ -2186,7 +2187,8 @@ mod tests {
         click(cx, "no-model");
         std::fs::create_dir_all(&models).unwrap();
         std::fs::copy("engine/test_model.pkl", &model).unwrap();
-        click(cx, "suggest-types");
+        click(cx, "tissue");
+        click(cx, "tissue-0");
         while cx.debug_bounds("type-0").is_none() {
             assert!(start.elapsed() < Duration::from_secs(25), "no types");
             until(&view, cx, "the types", |_| true);

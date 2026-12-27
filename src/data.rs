@@ -39,7 +39,22 @@ pub struct Info {
     /// The plots drawn of this file, now or when it was open before, by `drawn_key`.
     pub drawn: Vec<String>,
     pub palettes: Palettes,
+    /// The tissues cell types can be suggested for.
+    pub tissues: Vec<Tissue>,
+    /// The fewest genes of a cell to start from, less where only some were measured.
+    pub least_genes: f64,
     pub notes: Vec<String>,
+}
+
+/// A model that knows the cell types of a tissue.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Tissue {
+    pub key: String,
+    pub name: String,
+    /// What the model was made of.
+    pub of: String,
+    pub types: usize,
+    pub megabytes: f32,
 }
 
 /// The colours there are to choose from, as the engine has them of ggrust.

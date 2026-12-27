@@ -51,12 +51,8 @@ _LOCK = threading.Lock()
 
 CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / ".cellview" / "cache"
 
-# What cell types are suggested with: CellTypist's model of human immune cells.
-MODEL = CACHE.parent / "models" / "Immune_All_Low.pkl"
-MODEL_FROM = (
-    "https://celltypist.cog.sanger.ac.uk/models/Pan_Immune_CellTypist/v2/Immune_All_Low.pkl",
-    "290874d35dac039d4c9218c343fde4aac1077709b72a331ce7266f6828c36502",
-)
+# The models of CellTypist cell types are suggested with, once they are downloaded.
+MODELS = CACHE.parent / "models"
 
 # A cached file nobody has opened for this long, nor analysed, is dropped at the start.
 KEEP_DAYS = 60
@@ -92,6 +88,9 @@ SPREADS = {"violin": "violins", "box": "boxes", "ridge": "ridges", "histogram": 
 CELL = "Barcode"
 # What ggrust tells of a box, in its order.
 BOX = ("Upper whisker", "Upper quartile", "Median", "Lower quartile", "Lower whisker")
+
+# Fewer genes than this in a file are a panel of chosen ones.
+PANEL = 5_000
 
 DEFAULTS = {
     "min_genes": 200,
@@ -272,8 +271,8 @@ class Dataset:
         # What `sound` found, by the plot.
         self.sounded: OrderedDict[str, tuple[dict, dict]] = OrderedDict()
         self.ranked: dict[tuple, object] = {}
-        # The type each cell of the file looks like, once that was asked for.
-        self.cell_types = None
+        # The type each cell of the file looks like, by the model that says so.
+        self.cell_types: dict[str, object] = {}
         # What tooltips say besides, by cell.
         self.told_of: dict[tuple, dict] = {}
         self.metrics = None
@@ -759,11 +758,18 @@ class Dataset:
             "batches": self.batches(),
             "doublets": self.doublets_found(),
             "has_graph": any(g["name"] == "connectivities" for g in self.schema["graphs"]),
-            "params": self.params or DEFAULTS,
+            "params": self.params or {**DEFAULTS, "min_genes": self.least_genes()},
             "names": self.names,
             "picked": self.picked_in,
             "drawn": self.drawn,
             "palettes": palettes(),
+            "tissues": [
+                {"key": key, "name": name if species == "human" else f"{name}, {species}",
+                 "types": types, "megabytes": size, "of": of}
+                for key, name, species, types, size, _, _, of in samples.TISSUES
+                if self.species() in (None, species)
+            ],
+            "least_genes": self.least_genes(),
             "notes": self.notes,
         }
 
@@ -815,6 +821,20 @@ class Dataset:
             # Data without mitochondrial genes has nothing to cut.
             "max_mito": round(max(share, 1.0), 1) if mito.max() > 0 else None,
         }
+
+    def least_genes(self) -> int:
+        """The fewest genes of a cell to start from. The usual number is for all genes of a
+        species. Where only some hundreds were measured it would take most cells away, so there
+        a cell may stray from the median as far as `suggest` lets it upwards."""
+        import numpy as np
+
+        usual = DEFAULTS["min_genes"]
+        if self.counts is None or len(self.raw_genes()) >= PANEL:
+            return usual
+        genes = np.log1p(self.quality()["n_genes_by_counts"].to_numpy().astype(float))
+        median = float(np.median(genes))
+        spread = float(np.median(np.abs(genes - median)))
+        return min(usual, max(1, math.floor(math.expm1(median - 5 * spread))))
 
     def passing(self, params: dict):
         return self.quality().filter(self.passes(params)).height
@@ -1201,23 +1221,29 @@ class Dataset:
             if name in sizes
         ]
 
-    def suggest_types(self, column: str, fetch: bool) -> dict:
+    def suggest_types(self, column: str, tissue: str, fetch: bool) -> dict:
         """What the cells of each group look like, the commonest first, as shares of them. Without the
-        model that is only said, for the user to agree to the download."""
+        model that is only said, for the user to agree to the download. The tissue is the user's to
+        say: a model knows the types of its own alone, and is as sure of the cells of another."""
         import polars as pl
 
-        if not MODEL.is_file():
+        if self.has_spots():
+            raise Problem("Cell types are told of single cells. These are spots of a tissue, each of which "
+                          "holds several, and the names would be wrong.")
+        name, *_, folder, md5, _ = next(t for t in samples.TISSUES if t[0] == tissue)
+        model = MODELS / f"{name}.pkl"
+        if not model.is_file():
             if not fetch:
                 return {"missing": True}
             try:
-                samples.fetch_model(*MODEL_FROM, MODEL)
+                samples.fetch_model(f"{samples.MODELS}/{folder}/{name}.pkl", md5, model)
             except samples.Failed as error:
                 raise Problem(str(error)) from error
-        if self.cell_types is None:
-            self.cell_types = self._cell_types()
+        if tissue not in self.cell_types:
+            self.cell_types[tissue] = self._cell_types(model)
         cells = pl.DataFrame({
             "cell_id": self.shown.cell_ids(), "group": self.column(column).cast(pl.String),
-        }).drop_nulls().join(self.cell_types, on="cell_id")
+        }).drop_nulls().join(self.cell_types[tissue], on="cell_id")
         counted = cells.group_by("group", "label").len().sort("len", "label", descending=[True, False])
         totals = dict(cells.group_by("group").len().iter_rows())
         types = {group: [] for group in totals}
@@ -1226,7 +1252,34 @@ class Dataset:
                 types[group].append([label, count / totals[group]])
         return {"types": types}
 
-    def _cell_types(self):
+    def has_spots(self) -> bool:
+        """Whether a tissue was measured in spots and not cell by cell: spots lie as far apart as
+        they were printed, and cells do not."""
+        import numpy as np
+
+        found = [e["name"] for e in self.raw.schema()["embeddings"] if e["name"].lower() in TISSUE]
+        if not found or self.raw.count_cells() < 50:
+            return False
+        at = self.raw.embedding(found[0]).to_numpy()[:, :2].astype(float)
+        some = at[np.linspace(0, len(at) - 1, 500).astype(int)]
+        apart = np.hypot(*(some[:, None] - at[None]).transpose(2, 0, 1))
+        nearest = np.partition(apart, 1, axis=1)[:, 1]
+        usual = np.median(nearest)
+        return bool((np.abs(nearest - usual) <= 0.1 * usual).mean() > 0.9)
+
+    def species(self) -> str | None:
+        """Human or mouse, as the genes of one are written CD3E and those of the other Cd3e. None
+        where neither is most of them."""
+        genes = self.raw.features.to_polars()
+        ids = [str(g) for g in genes["feature_id"].to_list()]
+        names = [str(g) for g in genes["symbol"].to_list()] if "symbol" in genes.columns else ids
+        for species, form in (("mouse", r"ENSMUSG\d|[A-Z][a-z]"),
+                              ("human", r"ENSG\d|(?!ENS)[A-Z][A-Z0-9]+(-|\.|$)")):
+            if sum(re.match(form, n) is not None for n in names) > len(names) / 2:
+                return species
+        return None
+
+    def _cell_types(self, model: Path):
         """The label of the model for each cell of the file. It was made for the logarithms of
         counts brought to 10,000 a cell over all genes, so those are made of the file itself."""
         import numpy as np
@@ -1246,17 +1299,17 @@ class Dataset:
                 raise Problem("Cell types are told from values normalised to 10,000 a cell over all genes. "
                               f"The cells of this file have {each:,.0f}, and it has no counts to do it from.")
         by = "symbol" if "symbol" in atlas.features.columns else "id"
-        human = ("The cell types are of human immune cells, and too few of their genes are in this file "
-                 "by name{}. They cannot be suggested for other species, or where genes were left out.")
+        few = ("Too few of the genes this model goes by are in this file{}. Choose a tissue of the same "
+               "species. Files where genes were left out cannot be used.")
         try:
-            plan = atlas.annotate_cell_types(MODEL, by=by, layer=layer, prefix="type_")
+            plan = atlas.annotate_cell_types(model, by=by, layer=layer, prefix="type_")
         except PlanError as error:
             if "is a feature of the plan" in str(error):
-                raise Problem(human.format("")) from error
+                raise Problem(few.format("")) from error
             raise
         here, of = map(int, re.search(r"features=(\d+)/(\d+)", str(plan)).groups())
         if here < of / 2:
-            raise Problem(human.format(f": {here:,} of {of:,}"))
+            raise Problem(few.format(f": {here:,} of {of:,}"))
         found = plan.select("type_predicted_labels")
         return found.select("cell_id", label=pl.col("type_predicted_labels").cast(pl.String))
 
@@ -2863,7 +2916,7 @@ def perform(request: dict, worker: Worker, report) -> dict:
     if op == "markers":
         return {"markers": data.markers(request["column"], request.get("test") or TEST)}
     if op == "suggest_types":
-        return data.suggest_types(request["column"], bool(request.get("fetch")))
+        return data.suggest_types(request["column"], request["tissue"], bool(request.get("fetch")))
     if op == "suggest":
         return data.suggest()
     if op == "passing":

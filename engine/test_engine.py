@@ -307,10 +307,10 @@ print(top["feature_id"][:20].to_list())
         model = Path(self.folder.name) / "models" / "Immune_All_Low.pkl"
         model.unlink(missing_ok=True)
         ask = self.engine.ask
-        self.assertEqual(ask("suggest_types", column="leiden"), {"missing": True})
+        self.assertEqual(ask("suggest_types", tissue="Immune_All_Low", column="leiden"), {"missing": True})
         model.parent.mkdir(exist_ok=True)
         shutil.copy(MODEL, model)
-        types = ask("suggest_types", column="leiden")["types"]
+        types = ask("suggest_types", tissue="Immune_All_Low", column="leiden")["types"]
 
         # The model is small enough to be worked out by hand: a type is as likely as its genes
         # are high, and the last one is what a cell without any of them is.
@@ -342,16 +342,66 @@ print(top["feature_id"][:20].to_list())
         half.X = csr_matrix(np.log1p(np.expm1(logs) * 5))
         mouse = logged.copy()
         mouse.var_names = [f"{g.capitalize()}-m" for g in mouse.var_names]
-        for file, why in ((logged, None), (half, "50,000"), (mouse, "other species")):
+        for file, why in ((logged, None), (half, "50,000"), (mouse, "same species")):
             path = Path(self.folder.name) / "logged.h5ad"
             file.write_h5ad(path)
             ask("open", data="typed", path=str(path))
             if why is None:
-                found = ask("suggest_types", data="typed", column="group")["types"]
+                found = ask("suggest_types", data="typed", tissue="Immune_All_Low", column="group")["types"]
                 self.assertEqual(found, {name: [[name, 1.0]] for name in set(names)})
             else:
                 with self.assertRaisesRegex(AssertionError, why):
-                    ask("suggest_types", data="typed", column="group")
+                    ask("suggest_types", data="typed", tissue="Immune_All_Low", column="group")
+
+    def test_spots_are_not_given_cell_types(self):
+        import anndata
+        import numpy as np
+
+        self.assertEqual({t["key"].split("_")[0] == "Mouse" for t in self.opened["tissues"]}, {False})
+        data = anndata.read_h5ad(SAMPLE)[:900].copy()
+        data.obs["group"] = np.where(np.arange(900) % 2, "a", "b")
+        side = np.arange(30.0) * 100
+        grid = np.stack(np.meshgrid(side, side), -1).reshape(-1, 2)
+        scattered = np.random.default_rng(0).uniform(0, 3000, (900, 2))
+        model = Path(self.folder.name) / "models" / "Immune_All_Low.pkl"
+        model.parent.mkdir(exist_ok=True)
+        shutil.copy(MODEL, model)
+        path = Path(self.folder.name) / "tissue.h5ad"
+        for at, spots in ((grid, True), (scattered, False)):
+            data.obsm["spatial"] = at
+            data.write_h5ad(path)
+            self.engine.ask("open", data="tissue", path=str(path))
+            asked = {"data": "tissue", "column": "group", "tissue": "Immune_All_Low"}
+            if spots:
+                with self.assertRaisesRegex(AssertionError, "spots of a tissue"):
+                    self.engine.ask("suggest_types", **asked)
+            else:
+                self.assertEqual(set(self.engine.ask("suggest_types", **asked)["types"]), {"a", "b"})
+        # A mouse is offered the tissues of a mouse, by its genes.
+        del data.obsm["spatial"]
+        for names in ([g.capitalize() for g in data.var_names], [f"ENSMUSG{i:011}" for i in range(data.n_vars)]):
+            data.var_names = names
+            data.var_names_make_unique()
+            data.write_h5ad(path)
+            tissues = self.engine.ask("open", data="tissue", path=str(path))["tissues"]
+            self.assertTrue(tissues and all(t["name"].endswith(", mouse") for t in tissues), tissues)
+
+    def test_a_panel_of_genes_keeps_its_cells(self):
+        import anndata
+
+        self.assertEqual(self.opened["params"]["min_genes"], 200)
+        self.assertEqual(self.opened["least_genes"], 200)
+        # The 300 genes most cells have: none of them has 200.
+        data = anndata.read_h5ad(SAMPLE)
+        found = (data.X > 0).sum(0).A1 if hasattr((data.X > 0).sum(0), "A1") else (data.X > 0).sum(0)
+        panel = data[:, found.argsort()[-300:]].copy()
+        path = Path(self.folder.name) / "panel.h5ad"
+        panel.write_h5ad(path)
+        opened = self.engine.ask("open", data="panel", path=str(path))
+        params = opened["params"]
+        self.assertTrue(0 < params["min_genes"] < 200, params)
+        kept = self.engine.ask("passing", data="panel", params=params)["cells"]
+        self.assertGreater(kept, 0.95 * opened["cells"])
 
     def test_only_the_model_expected_is_kept(self):
         sys.path.insert(0, str(HERE))
@@ -360,9 +410,9 @@ print(top["feature_id"][:20].to_list())
 
         target = Path(self.folder.name) / "fetched" / "model.pkl"
         with self.assertRaisesRegex(samples.Failed, "not the one expected"):
-            samples.fetch_model(MODEL.as_uri(), "0" * 64, target)
+            samples.fetch_model(MODEL.as_uri(), "0" * 32, target)
         self.assertFalse(target.exists())
-        samples.fetch_model(MODEL.as_uri(), hashlib.sha256(MODEL.read_bytes()).hexdigest(), target)
+        samples.fetch_model(MODEL.as_uri(), hashlib.md5(MODEL.read_bytes()).hexdigest(), target)
         self.assertEqual(target.read_bytes(), MODEL.read_bytes())
 
     def test_what_tooltips_say_can_be_changed(self):

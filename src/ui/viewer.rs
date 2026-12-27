@@ -103,6 +103,8 @@ enum Dropdown {
     DoubletBatch,
     Batch,
     Test,
+    /// The tissues cell types are suggested for.
+    Tissue,
     Flavor,
     Metric,
     /// The choices of an option, by its section and its place there.
@@ -130,11 +132,11 @@ enum Part {
 #[derive(Clone, Debug, PartialEq)]
 enum Typing {
     No,
-    /// The model is not here, and may be downloaded or not.
-    Asking,
+    /// The model of this tissue is not here, and may be downloaded or not.
+    Asking(String),
     Working,
-    /// By column and group, what its cells look like and what share of them.
-    Found(String, Arc<HashMap<String, Vec<(String, f32)>>>),
+    /// By a tissue, column and group, what its cells look like and what share of them.
+    Found(String, String, Arc<HashMap<String, Vec<(String, f32)>>>),
     Failed(SharedString),
 }
 
@@ -923,22 +925,23 @@ impl Viewer {
         named.filter(|_| shown == NAMED).cloned().or(Some(shown))
     }
 
-    /// Asks what cell types the groups look like. The model is downloaded only when `fetch`.
-    fn suggest_types(&mut self, fetch: bool, cx: &mut Context<Self>) {
+    /// Asks what cell types of a tissue the groups look like. Its model is downloaded only
+    /// when `fetch`.
+    fn suggest_types(&mut self, tissue: String, fetch: bool, cx: &mut Context<Self>) {
         let Some(column) = self.clusters().filter(|_| self.typing != Typing::Working) else {
             return;
         };
         self.typing = Typing::Working;
-        let with = json!({ "column": column, "fetch": fetch });
+        let with = json!({ "column": column, "tissue": tissue, "fetch": fetch });
         self.ask_soon("suggest_types", with, cx, move |this, value, _| {
             // The clusters may be others by now.
             if this.typing != Typing::Working {
                 return;
             }
             this.typing = match value {
-                Ok(v) if v["missing"] == true => Typing::Asking,
+                Ok(v) if v["missing"] == true => Typing::Asking(tissue),
                 Ok(mut v) => match serde_json::from_value(v["types"].take()) {
-                    Ok(types) => Typing::Found(column, Arc::new(types)),
+                    Ok(types) => Typing::Found(tissue, column, Arc::new(types)),
                     Err(e) => {
                         Typing::Failed(format!("The engine said something unexpected: {e}").into())
                     }
@@ -952,7 +955,7 @@ impl Viewer {
     /// What the cells of a group look like, while that is shown.
     fn types_of(&self, group: &str) -> Option<&[(String, f32)]> {
         match &self.typing {
-            Typing::Found(column, types) if self.clusters().as_ref() == Some(column) => types
+            Typing::Found(_, column, types) if self.clusters().as_ref() == Some(column) => types
                 .get(group)
                 .map(Vec::as_slice)
                 .filter(|t| !t.is_empty()),
@@ -1919,8 +1922,11 @@ impl Viewer {
                     this.parts = HashSet::from([Part::Groups]);
                     this.open = Some(Dropdown::Test);
                 }
-                if what == "types" {
-                    this.suggest_types(false, cx);
+                if let Some(tissue) = what.strip_prefix("types:") {
+                    this.suggest_types(tissue.into(), false, cx);
+                }
+                if what == "tissues" {
+                    this.open = Some(Dropdown::Tissue);
                 }
                 if what == "full" {
                     window.toggle_fullscreen();
@@ -2232,7 +2238,10 @@ impl Viewer {
                 item("menu-defaults", "Put the settings back", false).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.open = None;
-                        this.set_params(Params::default(), cx);
+                        let least = this.info.as_ref().map(|i| i.least_genes);
+                        let usual = Params::default();
+                        let min_genes = least.or(usual.min_genes);
+                        this.set_params(Params { min_genes, ..usual }, cx);
                     },
                 )),
             )
@@ -3055,25 +3064,31 @@ impl Viewer {
             .is_none_or(|c| c == NAMED || info.is_some_and(|i| i.picked.as_ref() == Some(&c)));
         let shown = self.groups.iter().any(|g| self.types_of(&g.name).is_some());
         let mut about = None;
+        let tissues = info.map_or(&[][..], |i| &i.tissues);
+        let of = |key: &String| tissues.iter().find(|t| t.key == *key);
         match &self.typing {
             _ if fixed => {}
             Typing::Working => asks = asks.child(label("Looking at the cells…")),
-            Typing::Asking => {
+            Typing::Asking(key) => {
+                let says = of(key).map_or(String::new(), |t| {
+                    format!(
+                        "For this tissue CellTypist has a model of {} types: {}. It is a \
+                         download of {} MB. Your data stay on this computer.",
+                        t.types, t.of, t.megabytes
+                    )
+                });
+                let key = key.clone();
                 about = Some(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(6.))
-                        .child(small(
-                            "This needs CellTypist's model of human immune cells, a download of 2.8 MB. \
-                             Your data stay on this computer."
-                                .into(),
-                        ))
+                        .child(small(says.into()))
                         .child(
                             row()
-                                .child(secondary("get-model", "Download it").on_click(
-                                    cx.listener(|this, _, _, cx| this.suggest_types(true, cx)),
-                                ))
+                                .child(secondary("get-model", "Download it").on_click(cx.listener(
+                                    move |this, _, _, cx| this.suggest_types(key.clone(), true, cx),
+                                )))
                                 .child(secondary("no-model", "Not now").on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.typing = Typing::No;
@@ -3083,7 +3098,9 @@ impl Viewer {
                         ),
                 )
             }
-            Typing::Found(..) if shown => {
+            Typing::Found(key, ..) if shown => {
+                let tissue = of(key);
+                asks = asks.child(self.tissue_choices(tissue.map(|t| &t.name), cx));
                 let likely = self.likely_types().len();
                 if likely > 0 {
                     asks = asks.child(
@@ -3101,17 +3118,20 @@ impl Viewer {
                         cx.notify();
                     },
                 )));
-                about = Some(small(
-                    "By CellTypist's model of human immune cells, with the share of a group's cells \
-                     that agree. Press one to use it. Groups given one name become one."
+                about = tissue.map(|t| {
+                    small(
+                        format!(
+                            "The share is how many cells of a group agree. CellTypist's model of {} \
+                             knows {} types, and gives cells of another tissue one of them all the \
+                             same. Press one to use it. Groups given one name become one.",
+                            t.name.to_lowercase(), t.types
+                        )
                         .into(),
-                ));
+                    )
+                });
             }
             other => {
-                asks = asks.child(
-                    secondary("suggest-types", "Suggest cell types")
-                        .on_click(cx.listener(|this, _, _, cx| this.suggest_types(false, cx))),
-                );
+                asks = asks.child(self.tissue_choices(None, cx));
                 if let Typing::Failed(why) = other {
                     about = Some(small(why.clone()).text_color(theme::danger()));
                 }
@@ -3124,6 +3144,28 @@ impl Viewer {
             .pt(px(6.))
             .child(asks)
             .children(about)
+    }
+
+    /// The tissue the cells are from, which only the user knows.
+    fn tissue_choices(&self, chosen: Option<&String>, cx: &mut Context<Self>) -> impl IntoElement {
+        let tissues = self.info.as_ref().map_or(&[][..], |i| &i.tissues);
+        let names: Vec<_> = tissues.iter().map(|t| t.name.clone()).collect();
+        let now = names.iter().position(|n| Some(n) == chosen);
+        let shown = chosen.map_or("Suggest cell types of".into(), String::clone);
+        self.small_menu(
+            Dropdown::Tissue,
+            "tissue",
+            shown,
+            names,
+            now,
+            cx,
+            |this, i, cx| {
+                let info = this.info.clone();
+                if let Some(tissue) = info.as_ref().and_then(|known| known.tissues.get(i)) {
+                    this.suggest_types(tissue.key.clone(), false, cx)
+                }
+            },
+        )
     }
 
     fn group_row(
