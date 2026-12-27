@@ -36,6 +36,10 @@ pub struct Info {
     /// The column with the groups of cells that were drawn on a map, if there are any.
     #[serde(default)]
     pub picked: Option<String>,
+    /// The columns with groups that were split further.
+    pub splits: BTreeMap<String, Split>,
+    /// Whether it is known which cells are neighbours.
+    pub has_graph: bool,
     pub scores: Vec<Score>,
     /// Whether there are the logarithms scores are made of.
     pub can_score: bool,
@@ -47,6 +51,13 @@ pub struct Info {
     /// The fewest genes of a cell to start from, less where only some were measured.
     pub least_genes: f64,
     pub notes: Vec<String>,
+}
+
+/// A column in which groups of another were split further.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Split {
+    /// The group each part was split from.
+    pub from: BTreeMap<String, String>,
 }
 
 /// A set of genes the cells were scored for.

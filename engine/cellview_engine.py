@@ -296,11 +296,16 @@ class Dataset:
         # The cells of each group that was drawn on a map.
         self.picked: dict[str, list[str]] = {}
         self.picked_in: str | None = None
+        # How groups of a column were split further, by that column: which `steps` were taken, the
+        # `names` given to what they made, and how many `cells` each group had then.
+        self.splits: dict[str, dict] = {}
+        # What was made of that, by the name of the column it is in.
+        self.split: dict[str, dict] = {}
         # The genes each score was asked for, by its name. Those of the cell cycle have none.
         self.scores: dict[str, list[str]] = {}
         self.scored: list[dict] = []
-        # The values of each score, by its code, and the analysis they are of.
-        self.score_values: dict[str, object] = {}
+        # The columns made by some code, by that code, and the analysis they are of.
+        self.made: dict[str, object] = {}
         self.values_of = None
         self.columns_seen: dict[str, object] = {}
         self.scan_arguments: dict = {}
@@ -485,6 +490,8 @@ class Dataset:
         self.picked = state.get("picked", {})
         self.scores = state.get("scores", {})
         store = state.get("store")
+        # Those of an analysis that is gone do not fit the clusters of the file.
+        self.splits = {} if store else state.get("splits", {})
         if store and is_store(self.home / store):
             try:
                 atlas = cp.scan(self.home / store)
@@ -494,12 +501,14 @@ class Dataset:
                     return
                 self.atlas = atlas
                 self.params = state.get("params")
+                self.splits = state.get("splits", {})
             except Exception as error:
                 self.notes.append(f"The last analysis could not be reopened: {explain(error)}")
 
     def _save(self, store: str | None) -> None:
         text = json.dumps({"store": store, "params": self.params, "names": self.names,
-                           "picked": self.picked, "scores": self.scores}, indent=2)
+                           "picked": self.picked, "splits": self.splits, "scores": self.scores},
+                          indent=2)
         part = self._state().with_suffix(".part")
         part.write_text(text, "utf-8")
         os.replace(part, self._state())
@@ -552,6 +561,7 @@ class Dataset:
         self.shown = self.atlas.with_default_layer(self.layer) if self.layer else self.atlas
         self._apply_names()
         self._apply_picked()
+        self._apply_splits()
         self._read_genes()
         self._apply_scores()
         self.plots.clear()
@@ -582,13 +592,13 @@ class Dataset:
             })
             self.shown = self.shown.join_cells(frame, on="cell_id")
 
-    def _picked_column(self) -> str:
-        """What the column of drawn groups is called: a file saved with one has the name."""
+    def _free_name(self, wanted: str) -> str:
+        """What a column made here is called: a file saved with one has the name."""
         columns = {c["name"] for c in self.schema["cells"]["columns"]}
-        number, name = 1, PICKED
+        number, name = 1, wanted
         while name in columns:
             number += 1
-            name = f"{PICKED}_{number}"
+            name = f"{wanted}_{number}"
         return name
 
     def _apply_picked(self) -> None:
@@ -604,7 +614,7 @@ class Dataset:
         there = set(values)
         if there == {REST}:
             return
-        self.picked_in = self._picked_column()
+        self.picked_in = self._free_name(PICKED)
         order = [name for name in (*self.picked, REST) if name in there]
         frame = pl.DataFrame({
             "cell_id": ids, self.picked_in: pl.Series(values, dtype=pl.Enum(order)),
@@ -666,6 +676,202 @@ class Dataset:
                 kept.setdefault(name, []).extend(cells)
         self._keep_picked(kept)
 
+    # Smaller groups are looked for within one with Leiden, on the graph of the analysis and
+    # between the cells of that group alone, as scanpy's `restrict_to` does. Variable genes, PCA and
+    # neighbours are not made anew for those cells: that is another method, with other groups.
+
+    @staticmethod
+    def _split_step(base: str, column: str, number: int, step: dict) -> str:
+        """One split as Python. It is this that runs, and that a saved script has. The first
+        starts from the groups as they were, and each other from what the one before made."""
+        quoted = functools.partial(json.dumps, ensure_ascii=False)
+        return (f"atlas = atlas.leiden(restrict_to=({quoted(column if number else base)}, "
+                f"{quoted(step['groups'])}), into={quoted(column)}, "
+                f"resolution={float(step['resolution'])}, seed=0)")
+
+    def _split_labels(self, base: str, steps: list[dict]):
+        """The groups after some splits, by the names Leiden gives them, as 0,1 of 0."""
+        column = self._free_name(f"{base}_split")
+        code = "\n".join(self._split_step(base, column, i, s) for i, s in enumerate(steps))
+        return column, code, self._made(code, column)[column]
+
+    def _split_names(self, base: str, labels: list[str]) -> dict[str, str]:
+        """What each group is called: the name given to it, or else that of the group it is of
+        with its number, or that of the column it was in from the start."""
+        kept, before = self.splits[base], self.names.get(base, {})
+        made = {label: step for step in kept["steps"] for label in step["made"]}
+
+        def called(label: str) -> str:
+            if name := kept["names"].get(label):
+                return name
+            if step := made.get(label):
+                return called(step["groups"][0]) + "," + label.rpartition(",")[2]
+            return before.get(label) or label
+
+        return {label: called(label) for label in labels}
+
+    def _apply_splits(self) -> None:
+        """Makes a column of each that was split, beside the one it was split from."""
+        import polars as pl
+        from cytoplex.errors import CytoplexError
+
+        self.split = {}
+        columns = {c["name"] for c in self.schema["cells"]["columns"]}
+        for base, kept in list(self.splits.items()):
+            if base not in columns or not self.has_graph():
+                continue
+            try:
+                column, code, values = self._split_labels(base, kept["steps"])
+                cells = dict(values.drop_nulls().cast(pl.String).value_counts().iter_rows())
+            except CytoplexError as error:
+                print(f"a split could not be made again: {error}", file=sys.stderr)
+                cells = None
+            if cells != kept["cells"]:
+                # Another version of Leiden may find others, which the names were not given to.
+                del self.splits[base]
+                self.notes.append(f"The groups of {base} that were split are whole again, as this version "
+                                  "of cellview splits them otherwise. Split them again.")
+                continue
+            names = self._split_names(base, values.dtype.categories.to_list())
+            if any(label != name for label, name in names.items()):
+                quoted = functools.partial(json.dumps, ensure_ascii=False)
+                changed = {label: name for label, name in names.items() if label != name}
+                # Groups given one name become one, at the place of the first.
+                order = quoted(list(dict.fromkeys(names.values())))
+                code += "\n" + "\n".join([
+                    "names = pl.DataFrame({",
+                    '    "cell_id": atlas.cell_ids(),',
+                    f"    {quoted(column)}: atlas.pull({quoted(column)}).cast(pl.String)",
+                    f"        .replace({quoted(changed)}).cast(pl.Enum({order})),",
+                    "})",
+                    'atlas = atlas.join_cells(names, on="cell_id")',
+                ])
+            self.shown = self.shown.join_cells(self._made(code, column), on="cell_id")
+            self.split[column] = {"base": base, "names": names, "code": code}
+
+    def has_graph(self) -> bool:
+        return any(g["name"] == "connectivities" for g in self.schema["graphs"])
+
+    @staticmethod
+    def _without(kept: dict, groups: set[str]) -> dict:
+        """Splits without those of some groups, nor those of what they were split into."""
+        steps, gone = [], set()
+        for step in kept["steps"]:
+            if (groups | gone).intersection(step["groups"]):
+                gone.update(step["made"])
+            else:
+                steps.append(step)
+        names = {label: name for label, name in kept["names"].items() if label not in gone}
+        return {"steps": steps, "names": names, "cells": {}}
+
+    def split_group(self, column: str, group: str, resolution: float) -> dict:
+        """Looks for smaller groups within one, and leaves all the others as they are."""
+        import polars as pl
+
+        if not self.has_graph():
+            raise Problem("Groups are split by which cells are neighbours, and these data do not say. Run "
+                          "the analysis first.")
+        if column == self.picked_in:
+            raise Problem("Groups drawn on a map are not split. Split the clusters instead.")
+        there = {c["name"]: c["dtype"] for c in self.schema["cells"]["columns"]}
+        base, groups = column, [group]
+        if column in self.split:
+            # Under the names they are shown by, several may be one.
+            base, names = self.split[column]["base"], self.split[column]["names"]
+            groups = [label for label, name in names.items() if name == group]
+        elif column == NAMES and column not in there:
+            # The names given to clusters, which are split as the clusters they are.
+            base = next(iter(self.names))
+            given = self.names[base]
+            labels = self.atlas.pull(base).cast(pl.String).unique(maintain_order=True).drop_nulls()
+            groups = [label for label in labels if (given.get(label) or label) == group]
+        elif column not in there:
+            raise Problem(f"The groups in {column} were made of a score, and only clusters and groups that "
+                          "came with the file are split.")
+        if there[base] not in ("Enum", "Categorical", "String"):
+            raise Problem(f"{base} says yes or no of each cell, and only groups with names are split.")
+        before = self.splits.get(base, {"steps": [], "names": {}, "cells": {}})
+        kept = self._without(before, set(groups))
+        old = (set(self._split_labels(base, kept["steps"])[2].cast(pl.String)) if kept["steps"]
+               else set(self.atlas.pull(base).cast(pl.String)))
+        step = {"groups": groups, "resolution": float(resolution)}
+        labels = self._split_labels(base, [*kept["steps"], step])[2].drop_nulls()
+        order = [label for label in labels.dtype.categories.to_list() if label not in old]
+        if len(order) < 2:
+            raise Problem(f"No smaller groups were found in {group} at {resolution:g}. A higher number "
+                          "looks for smaller ones.")
+        cells = dict(labels.cast(pl.String).value_counts().iter_rows())
+        if len(cells) > MAX_GROUPS:
+            raise Problem(f"That makes {len(cells)} groups, more than the {MAX_GROUPS} that can be shown. "
+                          "Choose a lower number.")
+        kept["steps"].append({**step, "made": order})
+        self.splits[base] = {**kept, "cells": cells}
+        self._settle()
+        self._save(getattr(self, "store", None) or self._stored())
+        made = next(name for name, one in self.split.items() if one["base"] == base)
+        return {**self.info(), "column": made, "chosen": self.split[made]["names"][order[0]],
+                "lone": sum(cells[label] == 1 for label in order)}
+
+    def join_again(self, column: str, group: str) -> dict:
+        """Undoes the split a group came from, and any made of its parts since."""
+        import polars as pl
+
+        base, names = self.split[column]["base"], self.split[column]["names"]
+        kept = self.splits[base]
+        labels = {label for label, name in names.items() if name == group}
+        step = next((s for s in reversed(kept["steps"]) if labels.intersection(s["made"])), None)
+        if step is None:
+            raise Problem(f"{group} was not split from another group.")
+        kept = self._without(kept, set(step["groups"]))
+        if kept["steps"]:
+            labels = self._split_labels(base, kept["steps"])[2].drop_nulls().cast(pl.String)
+            self.splits[base] = {**kept, "cells": dict(labels.value_counts().iter_rows())}
+        else:
+            del self.splits[base]
+        self._settle()
+        self._save(getattr(self, "store", None) or self._stored())
+        whole = step["groups"][0]
+        if column in self.split:
+            return {**self.info(), "column": column, "chosen": self.split[column]["names"][whole]}
+        given = self.names.get(base, {})
+        named = any(c["name"] == NAMES for c in self.columns()) and any(given.values())
+        return {**self.info(), "column": NAMES if named else base, "chosen": given.get(whole) or whole}
+
+    def _rename_split(self, column: str, names: dict[str, str]) -> None:
+        """Gives groups that were split other names, or without one those they had."""
+        kept = self.splits[self.split[column]["base"]]["names"]
+        for label, now in self.split[column]["names"].items():
+            if (name := names.get(now)) is None:
+                continue
+            kept.pop(label, None)
+            if name.strip():
+                kept[label] = name.strip()
+        self._settle()
+        self._save(getattr(self, "store", None) or self._stored())
+
+    def _split_of(self, column: str) -> dict:
+        """For the window: the groups that were split from another, and which that was."""
+        base, names = self.split[column]["base"], self.split[column]["names"]
+        out = {}
+        for step in self.splits[base]["steps"]:
+            before = self._split_names(base, step["groups"])
+            for label in step["made"]:
+                if label in names:
+                    out[names[label]] = before[step["groups"][0]]
+        return {"from": out}
+
+    def _made(self, code: str, *columns: str):
+        """The columns some code makes of the atlas, with the cells they are of."""
+        import polars as pl
+
+        if self.values_of is not self.atlas:
+            self.made, self.values_of = {}, self.atlas
+        if code not in self.made:
+            names = {"atlas": self.atlas, "pl": pl}
+            exec(code, names)  # noqa: S102 (written here, from numbers and quoted names)
+            self.made[code] = names["atlas"].select(*columns)
+        return self.made[code]
+
     def _found(self, wanted: list[str]) -> tuple[list[str], list[str]]:
         """Which genes of a list are in the data, by the names they have there, and which are not.
         Lists are often of the other species, or written in small letters."""
@@ -716,18 +922,13 @@ class Dataset:
                           "written in the file, such as CD3E.")
         columns = list(PHASED) if name == PHASES else [name]
         code = self._score_step(name, found)
-        if self.values_of is not self.atlas:
-            self.score_values, self.values_of = {}, self.atlas
-        if code not in self.score_values:
-            names = {"atlas": self.atlas}
-            try:
-                exec(code, names)  # noqa: S102 (written by `_score_step`, from quoted names)
-                self.score_values[code] = names["atlas"].select(*columns)
-            except PlanError as error:
-                raise Problem("A score compares the genes with others that are as high in the cells, and "
-                              "these data have too few genes for that.") from error
+        try:
+            cells = self._made(code, *columns)
+        except PlanError as error:
+            raise Problem("A score compares the genes with others that are as high in the cells, and "
+                          "these data have too few genes for that.") from error
         return {"name": name, "columns": columns, "code": code, "missing": missing,
-                "found": sum(map(len, found.values())), "cells": self.score_values[code]}
+                "found": sum(map(len, found.values())), "cells": cells}
 
     def _apply_scores(self) -> None:
         """Makes columns of the scores that were asked for."""
@@ -898,10 +1099,11 @@ class Dataset:
             "has_counts": self.counts is not None,
             "batches": self.batches(),
             "doublets": self.doublets_found(),
-            "has_graph": any(g["name"] == "connectivities" for g in self.schema["graphs"]),
+            "has_graph": self.has_graph(),
             "params": self.params or {**DEFAULTS, "min_genes": self.least_genes()},
             "names": self.names,
             "picked": self.picked_in,
+            "splits": {column: self._split_of(column) for column in self.split},
             "scores": [{k: s.get(k) for k in ("name", "columns", "found", "missing", "why")}
                        for s in self.scored],
             "can_score": self.layer_says == "log",
@@ -1302,6 +1504,8 @@ class Dataset:
         self.params = p
         # The clusters are new ones, so names given to the old ones no longer fit.
         self.names.pop("leiden", None)
+        # Nor do splits of any group, as the graph they were found on is another.
+        self.splits = {}
         self._settle()
         self._save(store)
         return self.info()
@@ -1313,6 +1517,8 @@ class Dataset:
         store = self._run(plan, report, "Finding clusters")
         self.params = {**DEFAULTS, **(self.params or {}), "resolution": float(resolution)}
         self.names.pop("leiden", None)
+        # The graph is the same, so what was split of other columns stays.
+        self.splits.pop("leiden", None)
         self._settle()
         self._save(store)
         return self.info()
@@ -1320,6 +1526,9 @@ class Dataset:
     def name_groups(self, column: str, names: dict[str, str]) -> dict:
         if column == self.picked_in:
             self._rename_picked(names)
+            return self.info()
+        if column in self.split:
+            self._rename_split(column, names)
             return self.info()
         self.names = {column: {str(k): str(v).strip() for k, v in names.items()}}
         self._settle()
@@ -1335,7 +1544,7 @@ class Dataset:
     def forget(self) -> dict:
         """Go back to the file as it was opened."""
         self.atlas, self.params, self.names, self.picked = self.raw, None, {}, {}
-        self.scores = {}
+        self.scores, self.splits = {}, {}
         self.drawn = []
         self._write_drawn()
         self._settle()
@@ -2483,6 +2692,7 @@ class Dataset:
                 "})",
                 'atlas = atlas.join_cells(picked, on="cell_id")',
             ]
+        out += [split["code"] for split in self.split.values()]
         out += [score["code"] for score in self.scored if "code" in score]
         if spec["view"] == "grid":
             plot = self.script_grid(spec)
@@ -3082,6 +3292,10 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.pick(request["cells"], request.get("column"))
     if op == "keep_cells":
         return data.keep_cells(request["name"], request["cells"])
+    if op == "split":
+        return data.split_group(request["column"], request["group"], request["resolution"])
+    if op == "join_again":
+        return data.join_again(request["column"], request["group"])
     if op == "score":
         return data.score(request["name"], request["genes"])
     if op == "drop_score":

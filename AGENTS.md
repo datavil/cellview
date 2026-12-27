@@ -58,6 +58,9 @@ Every file says at its head what it is for. Beyond that:
   `viewer.rs`, or it is lost with the window.
 - Scores are columns the engine joins to the cells in `_apply_scores`, from the code
   `_score_step` writes, which a saved script has too. They are made again after each analysis.
+- Groups that were split are columns the engine joins in `_apply_splits`, from the code
+  `_split_step` writes. The steps are kept, not the cells, by the names Leiden gave the groups, and
+  dropped with the clusters or the graph they were made on.
 - Colours of groups come from `groups()` in the engine, so the panel and plots agree.
 
 ### Plots
@@ -137,7 +140,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `more`, `test`, `tissues`, `scores`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `more`, `test`, `tissues`, `scores`, `split`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

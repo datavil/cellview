@@ -102,6 +102,9 @@ REFERENCE = (
         ("RGCC", 1.2000, 0.3482))}),
 )
 TUTORIAL = {"min_genes": 200, "max_genes": 2499, "max_mito": 5, "min_cells": 3}
+# The split scanpy 1.12 finds (igraph 0.11.9, until it changes no more) of a cluster on the graph
+# the engine made: the best modularity of 20 seeds.
+SPLIT = {"group": "4", "resolution": 0.3, "cells": [198, 135], "quality": 0.742925}
 # The scores of scanpy 1.12.6, from the counts on and with genes left out after the cells: the
 # mean, the spread and three of the cells.
 SCORED = {
@@ -999,6 +1002,122 @@ print(top["feature_id"][:20].to_list())
         self.assertEqual([len(s["columns"]) for s in other["scores"]], [1, 3])
         bare = ask("forget")
         self.assertEqual((bare["scores"], bare["can_score"]), ([], False))
+
+    def test_a_group_is_split_and_the_others_stay(self):
+        import anndata
+        import numpy as np
+
+        copy = Path(self.folder.name) / "split.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="split")
+
+        def refused(why, op="split", **with_):
+            self.assertRegex(self.engine.wait(self.engine.post(op, data="split", **with_))["error"], why)
+
+        def cells():
+            saved = Path(self.folder.name) / "split-saved.h5ad"
+            ask("save_data", path=str(saved))
+            return anndata.read_h5ad(saved)
+
+        def names(column):
+            return [g["name"] for g in ask("groups", column=column)["groups"]]
+
+        ask("open", path=str(copy))
+        refused("Run the analysis first", column="leiden", group="0", resolution=0.5)
+        ask("analyse", params=TUTORIAL)
+        before = cells().obs["leiden"].astype(str)
+        first = ask("split", column="leiden", group=SPLIT["group"], resolution=SPLIT["resolution"])
+        self.assertEqual([first[k] for k in ("column", "chosen", "lone")], ["leiden_split", "4,0", 0])
+        data = cells()
+        now = data.obs["leiden_split"].astype(str)
+        inside = (before == SPLIT["group"]).to_numpy()
+        # Every other cell is where it was, and the clusters are kept.
+        self.assertTrue((now[~inside] == before[~inside]).all())
+        self.assertTrue((data.obs["leiden"].astype(str) == before).all())
+        self.assertTrue(now[inside].str.startswith(SPLIT["group"] + ",").all())
+
+        # On the same graph it is as good a split as scanpy finds, by what Leiden makes the most of.
+        graph = data.obsp["connectivities"].tocsr()[inside][:, inside].astype(float)
+        degree, total = np.asarray(graph.sum(1)).ravel(), graph.sum()
+        quality = 0
+        for label in now[inside].unique():
+            here = (now[inside] == label).to_numpy()
+            quality += graph[here][:, here].sum() / total
+            quality -= SPLIT["resolution"] * (degree[here].sum() / total) ** 2
+        self.assertEqual(now[inside].value_counts().to_list(), SPLIT["cells"])
+        self.assertAlmostEqual(quality, SPLIT["quality"], 5)
+
+        # One of what it made is split again, under the name given to it.
+        ask("name", column="leiden_split", names={f"{SPLIT['group']},0": "Mine"})
+        self.assertIn("Mine", names("leiden_split"))
+        ask("split", column="leiden_split", group="Mine", resolution=1)
+        self.assertIn("Mine,0", names("leiden_split"))
+        self.assertNotIn("Mine", names("leiden_split"))
+        # Names of clusters are followed, and a cluster is split under its name.
+        ask("name", column="leiden", names={"0": "Many", "1": "Many"})
+        self.assertIn("Many", names("leiden_split"))
+        both = ask("split", column="annotation", group="Many", resolution=0.5)
+        self.assertEqual(both["column"], "leiden_split")
+        self.assertEqual(both["splits"]["leiden_split"]["from"]["Many,0"], "Many")
+        self.assertEqual(both["splits"]["leiden_split"]["from"]["Mine,0"], "Mine")
+
+        # Plots, markers and the script take the new groups.
+        for view in ("embedding", "dotplot", "sizes"):
+            ask("plot", spec=spec(view, by="leiden_split", group="leiden_split"))
+        found = [m["group"] for m in ask("markers", column="leiden_split")["markers"]]
+        self.assertEqual(sorted(found), sorted(names("leiden_split")))
+        script = Path(self.folder.name) / "split.py"
+        ask("save_script", path=str(script), spec=spec("embedding", by="leiden_split"))
+        script.write_text(script.read_text("utf-8") + '\natlas.select("leiden_split").write_csv("split.csv")\n',
+                          "utf-8")
+        run = subprocess.run([sys.executable, str(script)], cwd=self.folder.name, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        import polars as pl
+        again = pl.read_csv(Path(self.folder.name) / "split.csv", schema_overrides={"leiden_split": pl.String})
+        last = cells().obs["leiden_split"].astype(str)
+        self.assertEqual(again["leiden_split"].to_list(), last.to_list())
+
+        # It outlives the window.
+        kept = ask("open", path=str(copy))
+        self.assertIn("leiden_split", kept["splits"])
+        self.assertEqual(cells().obs["leiden_split"].astype(str).to_list(), last.to_list())
+
+        # Joining again undoes a split and those of its parts, and no other.
+        ask("join_again", column="leiden_split", group="Many,0")
+        left = ask("join_again", column="leiden_split", group="Mine,0")
+        self.assertIn("Mine", names("leiden_split"))
+        self.assertEqual(left["column"], "leiden_split")
+        ask("split", column="leiden_split", group="Mine", resolution=1)
+        ask("name", column="leiden_split", names={"Mine,0": "Part"})
+        other = f"{SPLIT['group']},1"
+        gone = ask("join_again", column="leiden_split", group=other)
+        # To the clusters under the names they have.
+        self.assertEqual([gone[k] for k in ("column", "chosen", "splits")], ["annotation", "4", {}])
+        self.assertNotIn("leiden_split", [c["name"] for c in gone["columns"]])
+
+        refused("No smaller groups", column="leiden", group="0", resolution=0.01)
+        ask("score", name="Cell cycle", genes=[])
+        refused("made of a score", column="phase", group="S", resolution=0.5)
+        # New clusters are others, so what was split of the old ones goes with them.
+        ask("split", column="leiden", group=SPLIT["group"], resolution=SPLIT["resolution"])
+        self.assertEqual(ask("cluster", resolution=0.8)["splits"], {})
+
+        # Where it cannot be made as it was, the file opens without it and says so.
+        ask("split", column="leiden", group="0", resolution=1)
+        for broken in ({"cells": {"0,0": 1}}, {"steps": [{"groups": ["gone"], "resolution": 1, "made": []}]}):
+            for path in self.cache.glob("*/analysis.json"):
+                state = json.loads(path.read_text("utf-8"))
+                if state["splits"]:
+                    state["splits"]["leiden"].update(broken)
+                    path.write_text(json.dumps(state), "utf-8")
+            again = ask("open", path=str(copy))
+            self.assertEqual(again["splits"], {})
+            self.assertIn("whole again", " ".join(again["notes"]))
+            ask("split", column="leiden", group="0", resolution=1)
+        ask("split", column="leiden", group="0", resolution=1)
+        self.assertEqual(ask("analyse", params=TUTORIAL)["splits"], {})
+        ask("split", column="leiden", group="0", resolution=1)
+        self.assertEqual(ask("forget")["splits"], {})
 
     def test_the_shares_of_samples_are_those_counted(self):
         import cytoplex as cp

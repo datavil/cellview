@@ -37,6 +37,7 @@ pub mod grid;
 mod pages;
 mod picking;
 mod scores;
+mod splits;
 
 /// A column of the panel, where there is room for more than one.
 const COLUMN: f32 = 320.;
@@ -233,6 +234,7 @@ pub struct Viewer {
     markers_error: Option<SharedString>,
     typing: Typing,
     scoring: Scoring,
+    splitting: splits::Splitting,
 
     picture: Option<Picture>,
     /// Pictures no longer shown, to be taken out of the window's memory.
@@ -401,6 +403,7 @@ impl Viewer {
             markers_error: None,
             typing: Typing::No,
             scoring,
+            splitting: Default::default(),
             picture: None,
             stale: Vec::new(),
             drawing: None,
@@ -504,6 +507,7 @@ impl Viewer {
             self.markers = None;
             self.finding = false;
             (self.scoring.working, self.scoring.error) = (false, None);
+            self.splitting = Default::default();
             self.markers_error = None;
             self.groups = Arc::default();
             self.editing = None;
@@ -1020,8 +1024,9 @@ impl Viewer {
         if called.is_empty() {
             return;
         }
-        if info.picked.as_ref() == Some(&shown) {
-            // Drawn on the map: the group itself is called that, or taken away.
+        if info.picked.as_ref() == Some(&shown) || info.splits.contains_key(&shown) {
+            // Drawn on the map, or split: the group itself is called that. Without a name, one
+            // that was drawn is taken away and one that was split has the name it had.
             let with = json!({ "column": shown, "names": called });
             return self.ask_soon("name", with, cx, |this, value, cx| {
                 let done = value.map_err(|f| f.error);
@@ -1969,6 +1974,10 @@ impl Viewer {
                 }
                 if what == "scores" {
                     this.parts = HashSet::from([Part::Scores]);
+                }
+                if what == "split" {
+                    this.parts = HashSet::from([Part::Groups]);
+                    this.splitting.open = true;
                 }
                 if what == "tissues" {
                     this.open = Some(Dropdown::Tissue);
@@ -3094,7 +3103,7 @@ impl Viewer {
                 .child(text)
         };
         let row = || div().flex().flex_wrap().items_center().gap(px(6.));
-        let mut asks = row();
+        let mut asks = row().children(self.split_buttons(cx));
         if unranked && self.finding {
             asks = asks.child(label("Comparing the groups…"));
         } else if unranked {
@@ -3189,6 +3198,7 @@ impl Viewer {
             .gap(px(6.))
             .pt(px(6.))
             .child(asks)
+            .children(self.split_settings(cx))
             .children(about)
     }
 
@@ -5567,6 +5577,7 @@ impl Viewer {
                     .collect(),
                 self.scoring.error.as_ref().map(|e| e.to_string()),
             ),
+            unsplit: self.splitting.error.as_ref().map(|e| e.to_string()),
         }
     }
 
@@ -5612,6 +5623,8 @@ pub struct Seen {
     pub hits: Vec<String>,
     /// The scores there are, and what was wrong with the last one asked for.
     pub scored: (Vec<String>, Option<String>),
+    /// Why a group was not split.
+    pub unsplit: Option<String>,
 }
 
 #[cfg(test)]

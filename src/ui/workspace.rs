@@ -2262,6 +2262,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_group_is_split_further_and_joined_again(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("split");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        let before = until(&view, cx, "the analysis", |s| !s.groups.is_empty());
+        click(cx, "tab-0");
+
+        // The group that was clicked is the one split, and it has parts in its place.
+        click(cx, "group-1");
+        click(cx, "split");
+        click(cx, "split-now");
+        let is_split = |s: &Seen| s.grouping.as_deref() == Some("leiden_split");
+        let split = until(&view, cx, "the parts", |s| {
+            is_split(s) && s.groups.len() > before.groups.len()
+        });
+        assert_eq!(split.by, split.grouping);
+        assert_eq!(split.compared.0.as_deref(), Some("1,0"));
+        let whole: Vec<_> = split.groups.iter().filter(|g| !g.contains(',')).collect();
+        let others: Vec<_> = before.groups.iter().filter(|g| *g != "1").collect();
+        assert_eq!(whole, others);
+
+        // So coarsely that there are no parts, which is said, and nothing changes.
+        click(cx, "group-0");
+        click(cx, "split");
+        for _ in 0..4 {
+            click(cx, "split-less");
+        }
+        click(cx, "split-now");
+        let kept = until(&view, cx, "the answer", |s| s.unsplit.is_some());
+        assert_eq!(kept.groups, split.groups);
+
+        click(cx, "group-1");
+        click(cx, "join-again");
+        let joined = until(&view, cx, "the clusters", |s| {
+            s.grouping.as_deref() == Some("leiden") && s.groups == before.groups
+        });
+        assert_eq!(joined.compared.0.as_deref(), Some("1"));
+        assert_eq!((joined.error, joined.unsplit), (None, None));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn doublets_are_marked_and_then_removed(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

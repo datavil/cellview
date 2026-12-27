@@ -13,6 +13,7 @@ within each sample if there are several, to mark or remove them, correcting for 
 marker genes by Wilcoxon's test or the t-test, the same in the list, the plots and what is saved, and
 cell types suggested for each cluster with CellTypist's model of the tissue you choose, and
 scores of the cells for any set of genes and for the cell cycle, as scanpy makes them, and
+splitting one group further while the others stay as they are, and
 a cutoff for genes that follows from the data where only a panel of them was measured, and
 variable genes found in three ways and neighbours by two distances, and what is
 said of a point, bar, box or tile under the pointer beside its colour, with any column or gene you add, and a search for genes

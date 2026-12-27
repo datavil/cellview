@@ -50,6 +50,13 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   agree, and your data stay on your computer. A model gives cells of another tissue one of its own
   names all the same, so check them against the markers. Spots of a tissue get no names, as each
   holds several cells.
+- **Split a group further**: click a group in the list, such as the T cells, and press **Split**
+  below it. Smaller groups are looked for in it alone, and every other group stays as it is. It is
+  Leiden on the neighbours the analysis found, as scanpy's `restrict_to` does it. Variable genes and
+  neighbours are not looked for anew among those cells. The parts are in a column of their own beside
+  the clusters, can be named and split again, and one press undoes a split. A higher resolution makes
+  more parts, also of cells that are all alike, so look at the markers before you trust them. New
+  clusters or another analysis take the splits of the old ones away.
 - **Scores**: paste the genes of a set, such as those of a pathway, and each cell gets a score for
   them, to colour a map by or compare between groups. **Cell cycle** tells the phase of each cell by 97
   genes. Both are what scanpy gives. Where few cells divide, many are given a phase by chance.
