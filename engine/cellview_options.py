@@ -437,7 +437,7 @@ def options(view: str, facts: dict) -> list[dict]:
         layers = [number("n_genes", "Genes a group", 3, 1, 20, 1), *layers,
                   switch("key_labels", "Name the groups", True)]
     if view == "embedding" and facts.get("labels") and facts["by"] == "groups":
-        # Turned on by the button under the plot, for every plot of cells.
+        # Turned on by the button over the plot, for every plot of cells.
         layers.append(switch("names", "Names on cells", True))
     if facts.get("cutoffs"):
         layers.append(switch("cutoffs", "Cutoff lines", True))

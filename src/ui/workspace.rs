@@ -1997,7 +1997,7 @@ mod tests {
         click(cx, "stage");
         assert!(!seen(&view, cx).menu);
 
-        // Every switch of the row under the plot and of the Image menu.
+        // Every switch over the plot and of the Image menu.
         for (menu, id) in [
             (None, "labels"),
             (None, "arrows"),

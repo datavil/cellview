@@ -50,7 +50,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   compared by DESeq2, so a sample counts once and not as thousands of cells. It takes two samples
   of each condition or more, better three. Donors that are in both are compared in pairs. What is
   compared is chosen in the Adjust panel, and all genes are saved as a table from Save.
-- **Select cells** by drawing around them on a map: press “Select cells” under it, or hold `⇧`
+- **Select cells** by drawing around them on a map: press the dashed loop in its corner, or hold `⇧`
   and drag. A card says how many there are and which groups they are from. Kept as a group,
   they are in the column `selection`, for every plot, the markers and what is saved. A script
   saved then has a table beside it, `…-selection.csv`, that says which cells they were.

@@ -1,4 +1,5 @@
-//! The small pictures of the plots, for their tabs and the list they are chosen from.
+//! The small pictures of the plots, for their tabs and the list they are chosen from, and of
+//! the switches over a plot.
 //! They are drawn in one colour, that of the text beside them.
 
 use std::borrow::Cow;
@@ -17,6 +18,7 @@ macro_rules! icons {
 }
 
 icons!(
+    "arrows",
     "blend",
     "box",
     "conditions",
@@ -31,11 +33,13 @@ icons!(
     "histogram",
     "markers",
     "matrix",
+    "names",
     "new",
     "pca",
     "quality",
     "ridge",
     "scatter",
+    "select",
     "shares",
     "sizes",
     "stacked",

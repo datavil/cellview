@@ -41,6 +41,8 @@ mod picking;
 const COLUMN: f32 = 320.;
 /// The room left round a plot: above it for the hint, and below it for the pills.
 const ABOVE: f32 = 30.;
+/// A button over the plot, in that strip.
+const SWITCH: f32 = 24.;
 /// The row over the analysis, with the plots it is judged by.
 const SHELVES: f32 = 34.;
 /// How wide the panel is that adjusts the plot.
@@ -4329,6 +4331,61 @@ impl Viewer {
             .into_any_element()
     }
 
+    /// What is on or off of a plot, as small buttons in its upper right corner.
+    fn switches(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let button = |id: &'static str, icon: &'static str, on: bool, says: &'static str| {
+            let color = if on { theme::on_ink() } else { theme::muted() };
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(SWITCH))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(theme::ink()))
+                .when(!on, |d| d.hover(|s| s.bg(theme::sunken())))
+                .tooltip(tip(says))
+                // Not a press on the plot, which would be dragged.
+                .on_mouse_down(MouseButton::Left, swallow)
+                .child(crate::icons::icon(icon, 14., color))
+        };
+        let now = cx.global::<Settings>();
+        let (labels, arrows) = (now.labels, now.arrows);
+        let mut out = Vec::new();
+        if self.view == View::Embedding && self.names_cells() {
+            out.push(
+                button("labels", "names", labels, "Names on cells")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_settings(cx, |s| s.labels = !labels)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if self.view.on_cells() {
+            out.push(
+                button("arrows", "arrows", arrows, "Arrow axes")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_settings(cx, |s| s.arrows = !arrows)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if self.can_pick() {
+            let says = "Select cells: draw around them. Holding ⇧ does it at any time";
+            out.push(
+                button("pick-cells", "select", self.picking, says)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.picking = !this.picking;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
     /// The row under the plot: what this view can be asked to do.
     fn controls(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let info = self.info.clone()?;
@@ -4367,28 +4424,6 @@ impl Viewer {
                         .collect()
                 },
             ));
-            let labels = cx.global::<Settings>().labels;
-            if self.names_cells() {
-                pills.push(
-                    pill("labels", "Names on cells", labels)
-                        .debug_selector(|| "labels".into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.change_settings(cx, |s| s.labels = !labels)
-                        }))
-                        .into_any_element(),
-                );
-            }
-        }
-        if self.view.on_cells() {
-            let arrows = cx.global::<Settings>().arrows;
-            pills.push(
-                pill("arrows", "Arrow axes", arrows)
-                    .debug_selector(|| "arrows".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change_settings(cx, |s| s.arrows = !arrows)
-                    }))
-                    .into_any_element(),
-            );
         }
         if self.view.takes_group() {
             let columns = columns(&[Kind::Groups]);
@@ -4538,20 +4573,6 @@ impl Viewer {
                     .debug_selector(|| "adjust".into())
                     .on_click(cx.listener(|_, _, window, cx| {
                         window.dispatch_action(Box::new(crate::ui::workspace::AdjustPlot), cx)
-                    }))
-                    .into_any_element(),
-            );
-        }
-        if self.can_pick() {
-            pills.push(
-                pill("pick-cells", "Select cells", self.picking)
-                    .debug_selector(|| "pick-cells".into())
-                    .tooltip(tip(
-                        "Draw around them on the map. Holding ⇧ does it at any time",
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.picking = !this.picking;
-                        cx.notify();
                     }))
                     .into_any_element(),
             );
@@ -4927,6 +4948,11 @@ impl Viewer {
             .filter(|_| choosing && idle && !self.analysing);
         let gallery = gallery.map(|info| self.gallery(&info, cx));
         let blank = loaded && !self.can_show(self.view) && !self.is_empty();
+        let switches = match loaded && idle && !blank && !self.is_empty() {
+            true => self.switches(cx),
+            false => Vec::new(),
+        };
+        let beside = 12. + switches.len() as f32 * (SWITCH + 2.);
         div()
             .id("stage")
             .debug_selector(|| "stage".into())
@@ -4998,6 +5024,15 @@ impl Viewer {
                 d.children(self.loop_over(place))
                     .children(self.corner(place, window, cx))
                     .children(self.empty_cells(place, cx))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(3.))
+                            .right(px(8.))
+                            .flex()
+                            .gap(px(2.))
+                            .children(switches),
+                    )
                     .children(self.controls(cx))
                     .children(self.hover_card(window))
                     .children(self.picked_card(cx))
@@ -5024,7 +5059,7 @@ impl Viewer {
                             .absolute()
                             .top(px(7.))
                             .left(px(12.))
-                            .right(px(12.))
+                            .right(px(beside))
                             .truncate()
                             .text_size(px(10.))
                             .text_color(theme::faint())
