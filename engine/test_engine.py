@@ -81,8 +81,9 @@ TUNE = {"title": "It's \"quoted\"", "caption": "Below", "theme": "light", "text_
 
 
 def listed(plot):
-    """How many options there are for a plot, without those of its added layers."""
-    return sum("under" not in o for s in plot["options"] for o in s["options"])
+    """How many options there are for a plot, without those of its added layers, and of
+    tooltips, which go with the marks."""
+    return sum("under" not in o for s in plot["options"] for o in s["options"] if s["title"] != "Tooltips")
 
 
 # What there is between the conditions of `test_conditions_are_compared_by_sample`: how many genes at
@@ -271,8 +272,8 @@ print(top["feature_id"][:20].to_list())
     def another(option):
         """A value that is not the usual one."""
         usual, kind = option["default"], option["kind"]
-        if option["key"] == "top_n":
-            return 3
+        if option["key"] in ("top_n", "tip_digits"):
+            return {"top_n": 3, "tip_digits": 0}[option["key"]]
         if kind == "switch":
             return not usual
         if kind == "text":
@@ -280,7 +281,8 @@ print(top["feature_id"][:20].to_list())
         if kind == "color":
             return "#17a2b8"
         if kind == "code":
-            return {"kwargs": "alpha=0.35", "layers": 'labs(caption="Typed")'}[option["key"]]
+            return {"kwargs": "alpha=0.35", "layers": 'labs(caption="Typed")',
+                    "tip_also": "total_counts"}[option["key"]]
         if kind == "choice":
             return [c["value"] for c in option["choices"] if c["value"] != usual][-1]
         if "step" in option:
@@ -292,6 +294,54 @@ print(top["feature_id"][:20].to_list())
     def troubles(plot):
         return {o["key"]: o["trouble"] for s in plot["options"] for o in s["options"]
                 if o.get("trouble")}
+
+    def test_what_tooltips_say_can_be_changed(self):
+        def ask(view="embedding", **tune):
+            return self.engine.ask("plot", spec=spec(view, tune=tune, genes=["CST3"]))
+
+        def said(plot, layer=0):
+            """The lines that are shown, as the first cell has them."""
+            lines = [line for line in plot["tooltips"][layer]["lines"] if not line["hidden"]]
+            return {line["label"]: line["values"][line["codes"][0]] for line in lines}
+
+        plain = ask()
+        self.assertEqual(list(said(plain)), ["Barcode", "leiden"])
+        more = ask(**{"tip_also": "n_genes_by_counts, LYZ,leiden", "tip:Barcode": False})
+        self.assertEqual(more["png"], plain["png"])
+        self.assertEqual(list(said(more)), ["leiden", "n_genes_by_counts", "LYZ"])
+        # Each cell has its own, as the file has them.
+        import anndata
+
+        saved = Path(self.folder.name) / "tips.h5ad"
+        self.engine.ask("save_data", path=str(saved))
+        data = anndata.read_h5ad(saved)
+        name, *_, genes, lyz = more["tooltips"][0]["lines"]
+        self.assertEqual((name["label"], name["hidden"]), ("Barcode", True))
+        for mark in (0, 17, 2000):
+            cell = data[name["values"][name["codes"][mark]]]
+            self.assertEqual(int(genes["values"][genes["codes"][mark]].replace(",", "")),
+                             int(cell.obs["n_genes_by_counts"].iloc[0]))
+            self.assertAlmostEqual(float(lyz["values"][lyz["codes"][mark]]),
+                                   float(cell[:, "LYZ"].X.toarray()[0, 0]), 4)
+        fewer = said(ask(tip_also="pct_counts_mt", tip_digits=1))["pct_counts_mt"]
+        self.assertRegex(fewer, r"^\d+\.\d$")
+        self.assertEqual(said(ask(tips=False)), {})
+        wrong = ask(tip_also="LYZ, nothing_like_it")
+        self.assertIn("nothing_like_it", self.troubles(wrong)["tip_also"])
+        self.assertIn("LYZ", said(wrong))
+        # Marks that are no cells have only what they are made of.
+        keys = [o["key"] for s in ask("dotplot")["options"] for o in s["options"]]
+        self.assertIn("tip:mean_expression", keys)
+        self.assertNotIn("tip_also", keys)
+
+        # In a grid each plot has its own.
+        panels = [spec("embedding", tune={"tip:leiden": False}), {"view": "blank"},
+                  spec("genes", genes=["CST3", "NKG7"], tune={"tip_also": "leiden"}), spec("embedding")]
+        grid = self.engine.ask("plot", spec=spec("grid", panels=panels, width=1100, height=800))
+        self.assertEqual([list(said(grid, n)) for n in range(4)], [
+            ["Barcode"], ["Barcode", "CST3", "leiden"], ["Barcode", "NKG7", "leiden"], ["Barcode", "leiden"]])
+        there = [[s["title"] for s in p].count("Tooltips") for p in grid["panels"]]
+        self.assertEqual(there, [1, 0, 1, 1])
 
     def test_arguments_and_layers_are_typed(self):
         def ask(view="embedding", **tune):
@@ -403,7 +453,9 @@ print(top["feature_id"][:20].to_list())
                 more = {"genes": ["CST3"] if view in SPREADS else ["CST3", "NKG7"], **more}
 
                 def ask(tune):
-                    return self.engine.ask("plot", spec=spec(view, tune=tune, **more))
+                    out = self.engine.ask("plot", spec=spec(view, tune=tune, **more))
+                    # What is said of its marks is as much of a plot as its picture.
+                    return {**out, "png": (out["png"], json.dumps(out["tooltips"]))}
 
                 first = ask({})
                 options = [o for s in first["options"] for o in s["options"]]
@@ -793,7 +845,7 @@ print(top["feature_id"][:20].to_list())
             if option["key"] not in ("plot_width", "plot_height", "kwargs", "layers"):
                 with self.subTest(option=option["key"]):
                     other = ask("plot", spec=spec("shares", tune={option["key"]: self.another(option)}))
-                    self.assertNotEqual(other["png"], plot["png"])
+                    self.assertNotEqual((other["png"], other["tooltips"]), (plot["png"], plot["tooltips"]))
         other = ask("plot", spec=spec("shares", palette="brewer:Dark2"))
         self.assertNotEqual(other["png"], plot["png"])
         script = Path(self.folder.name) / "shares.py"

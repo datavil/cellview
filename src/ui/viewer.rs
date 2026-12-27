@@ -1647,6 +1647,7 @@ impl Viewer {
             tip.lines
                 .into_iter()
                 .map(|(_, value)| value)
+                .chain(tip.hidden)
                 .find(|v| genes.contains(v))
         });
         if let Some(gene) = gene {
@@ -4714,7 +4715,10 @@ impl Viewer {
     }
 
     fn hover_card(&self, window: &Window) -> Option<gpui::AnyElement> {
-        let (said, at) = self.hover.as_ref()?;
+        let (said, at) = self
+            .hover
+            .as_ref()
+            .filter(|(tip, _)| !tip.lines.is_empty())?;
         let stage = self.stage_size(window);
         let left = if theme::vertical() {
             0.

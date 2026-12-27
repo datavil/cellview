@@ -224,6 +224,19 @@ def grid_options(count: int, columns: int, size: float = 1) -> list[dict]:
     ]
 
 
+def tip_options(labels: list[str], cells: bool, decimals: bool, trouble: str | None = None) -> dict:
+    """What is said of a mark under the pointer. `labels` are the lines the plot has of itself,
+    `cells` whether its marks are cells, of which anything known can be said, and `decimals`
+    whether any of it has some."""
+    also = {**code("tip_also", "Also show", "total_counts, CD3E"), "trouble": trouble}
+    return {"title": "Tooltips", "options": [
+        switch("tips", "Show on hover", True),
+        *under("tips", *(switch(f"tip:{name}", name, True) for name in labels),
+               *([number("tip_digits", "Decimals", None, 0, 6, 1, start=2)] if decimals else []),
+               *([also] if cells else [])),
+    ]}
+
+
 def place_options() -> dict:
     """How much of the grid one of its plots takes."""
     return {"title": "Place in the grid", "options": [

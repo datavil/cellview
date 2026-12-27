@@ -942,6 +942,8 @@ struct RawColors {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tip {
     pub lines: Vec<(String, String)>,
+    /// What it would say as well, but was told not to show.
+    pub hidden: Vec<String>,
     pub color: Option<u32>,
 }
 
@@ -985,6 +987,9 @@ struct RawLine {
     values: Vec<Value>,
     /// Below nought where there is nothing to say.
     codes: Vec<i64>,
+    /// Known of the mark, and not shown.
+    #[serde(default)]
+    hidden: bool,
 }
 
 impl RawLine {
@@ -1120,12 +1125,17 @@ impl Tips {
                 })
                 .map(|(_, _, layer, i)| (*layer, *i))?,
         };
-        let lines = self.lines[layer as usize]
-            .iter()
-            .filter_map(|line| Some((line.label.clone(), line.of(i)?)))
-            .collect();
+        let (mut lines, mut hidden) = (Vec::new(), Vec::new());
+        for line in &self.lines[layer as usize] {
+            match line.of(i) {
+                Some(value) if line.hidden => hidden.push(value),
+                Some(value) => lines.push((line.label.clone(), value)),
+                None => {}
+            }
+        }
         Some(Tip {
             lines,
+            hidden,
             color: self.colors[layer as usize].of(i),
         })
     }
@@ -1290,11 +1300,19 @@ mod tests {
             json!([{
                 "panel": [0, 0, 1, 1],
                 "targets": {"kind": "points", "x": [10., 15.9, 200.], "y": [10., 10., 40.], "radius": [2., 2., 9.]},
-                "lines": [{"label": "leiden", "values": ["0", "1"], "codes": [0, 1, 1]}],
+                "lines": [
+                    {"label": "Barcode", "values": ["a", "b", "c"], "codes": [0, 1, 2], "hidden": true},
+                    {"label": "leiden", "values": ["0", "1"], "codes": [0, 1, 1]},
+                ],
             }]),
             |_, _| None,
         );
         let said = |x, y| tips.at(x, y).map(|t| t.lines[0].1.clone());
+        // What is not shown is still known, or cells could not be drawn around.
+        let tip = tips.at(11., 10.).unwrap();
+        assert_eq!((tip.lines.len(), tip.hidden), (1, vec!["a".to_string()]));
+        let square = [(0., 0.), (12., 0.), (12., 20.), (0., 20.)];
+        assert_eq!(tips.cells_within(&square), ["a"]);
         assert_eq!(said(11., 10.).as_deref(), Some("0"));
         // Across the edge of a square.
         assert_eq!(said(16.5, 10.).as_deref(), Some("1"));

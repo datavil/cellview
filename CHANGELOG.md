@@ -12,6 +12,6 @@ comparing any two groups in the volcano plot, saved as a table, and finding doub
 within each sample if there are several, to mark or remove them, correcting for batches with Harmony, and
 marker genes by Wilcoxon's test or the t-test, the same in the list, the plots and what is saved, and
 variable genes found in three ways and neighbours by two distances, and what is
-said of a point, bar, box or tile under the pointer beside its colour, and a search for genes
+said of a point, bar, box or tile under the pointer beside its colour, with any column or gene you add, and a search for genes
 and columns that opens over the plot with ⌘F, and
 every file opening again with the tabs, plots and settings it was left with.

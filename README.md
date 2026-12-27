@@ -43,6 +43,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   page for each group.
 - **Shares of samples**: how much of each sample each group is, as bars. The Adjust panel says
   which column holds the samples, and sets their conditions side by side.
+- **Tooltips** say what a mark is. Under “Tooltips” in the Adjust panel you turn them off, choose
+  their lines and decimals, and on a map of cells add any column or gene, as `total_counts, CD3E`.
 - **Between conditions**: a volcano plot of the genes that change in one group of cells, between
   samples that were treated and not, or the like. The counts of each sample are added up and
   compared by DESeq2, so a sample counts once and not as thousands of cells. It takes two samples

@@ -81,6 +81,8 @@ MAX_GROUPS = 100
 # The views of how a value is spread within groups, and what each calls what it draws.
 SPREADS = {"violin": "violins", "box": "boxes", "ridge": "ridges", "histogram": "histogram"}
 
+# What Cellestial calls the name of a cell where a plot tells it.
+CELL = "Barcode"
 # What ggrust tells of a box, in its order.
 BOX = ("Upper whisker", "Upper quartile", "Median", "Lower quartile", "Lower whisker")
 
@@ -263,6 +265,8 @@ class Dataset:
         # What `sound` found, by the plot.
         self.sounded: OrderedDict[str, tuple[dict, dict]] = OrderedDict()
         self.ranked: dict[tuple, object] = {}
+        # What tooltips say besides, by cell.
+        self.told_of: dict[tuple, dict] = {}
         self.metrics = None
         self.params: dict | None = None
         self.names: dict[str, dict[str, str]] = {}
@@ -523,6 +527,7 @@ class Dataset:
         self.sounded.clear()
         self.themes.clear()
         self.ranked.clear()
+        self.told_of.clear()
         self.columns_seen.clear()
 
     def _apply_names(self) -> None:
@@ -1269,7 +1274,7 @@ class Dataset:
             "png": base64.b64encode(drawn.png).decode("ascii"),
             "width": width,
             "height": height,
-            "tooltips": self.told(layers),
+            "tooltips": self.tips(spec, layers, said, width, height),
             "about": self.about(spec),
             **said,
         }
@@ -1283,6 +1288,73 @@ class Dataset:
         if not any(panels):
             return None
         return {**spec, "panels": [new or old for new, old in zip(panels, spec["panels"])]}
+
+    def tips(self, spec: dict, layers: list[dict], said: dict, width: int, height: int) -> list[dict]:
+        """What the marks of a plot say, as it was set for each plot. Its settings are added to
+        those in `said`: which lines there are is only known once it is drawn. A saved picture
+        has no tooltips, so the script has none of this."""
+        told = self.told(layers)
+        if spec["view"] != "grid":
+            self._set_tips(spec, told, said["options"])
+            return told
+        whole = self.cells_of_grid(spec, width, height)
+        for (one, _), place, options in zip(self.panels_of(spec), whole, said["panels"]):
+            def inside(layer, place=place):
+                x, y, wide, tall = layer["panel"]
+                x, y = x + wide / 2 - place["x"], y + tall / 2 - place["y"]
+                return 0 <= x <= place["width"] and 0 <= y <= place["height"]
+
+            self._set_tips(one, [layer for layer in told if inside(layer)], options)
+        return told
+
+    def _set_tips(self, spec: dict, told: list[dict], options: list[dict]) -> None:
+        labels = list(dict.fromkeys(line["label"] for layer in told for line in layer["lines"]))
+        if not labels:
+            return
+        typed = str((spec.get("tune") or {}).get("tip_also") or "")
+        also, trouble = {}, None
+        for name in dict.fromkeys(n.strip() for n in typed.split(",") if n.strip()):
+            if name in self.gene_set or any(c["name"] == name for c in self.columns()):
+                also[name] = None
+            else:
+                trouble = f"There is no column or gene called {name}."
+        for layer in told:
+            cells = next((line for line in layer["lines"] if line["label"] == CELL), None)
+            if cells is not None:
+                layer_read = self.tuned(spec).get("values")
+                there = {line["label"] for line in layer["lines"]}
+                layer["lines"] += [self._line_of(name, layer_read, cells) for name in also if name not in there]
+        lines = [line for layer in told for line in layer["lines"]]
+        decimals = any(has_decimals(v) for line in lines for v in line["values"])
+        section = tuning.tip_options(labels, CELL in labels, decimals, trouble)
+        at = next((i for i, s in enumerate(options) if s["title"] == "Labels"), len(options))
+        options.insert(at, section)
+        tune = tuning.cleaned([section], spec.get("tune"))
+        shown, digits = tune.get("tips", True), tune.get("tip_digits")
+        for line in lines:
+            # Left out by the window and not here, as it knows the cells by their line.
+            line["hidden"] = not (shown and tune.get(f"tip:{line['label']}", True))
+            if digits is not None:
+                line["values"] = [rounded(v, digits) for v in line["values"]]
+
+    def _line_of(self, name: str, layer: str | None, cells: dict) -> dict:
+        """What a column or a gene is in each of the cells another line names."""
+        import polars as pl
+
+        column = (name, layer if name in self.gene_set else None)
+        if column not in self.told_of:
+            values = self.read_from({"values": column[1]}).pull(name)
+            if values.dtype.is_float():
+                values = [None if v is None or math.isnan(v) else f"{v:.6g}" for v in values.to_list()]
+            elif values.dtype.is_integer():
+                values = [None if v is None else f"{v:,}" for v in values.to_list()]
+            else:
+                values = values.cast(pl.String).to_list()
+            if len(self.told_of) >= 12:
+                self.told_of.pop(next(iter(self.told_of)))
+            self.told_of[column] = dict(zip(self.shown.cell_ids(), values, strict=True))
+        found = [self.told_of[column].get(cell) for cell in cells["values"]]
+        return {"label": name, "values": found, "codes": cells["codes"]}
 
     def told(self, layers: list[dict]) -> list[dict]:
         """What the marks of a plot say, of those the window can find: points, and what is
@@ -1378,6 +1450,15 @@ class Dataset:
 
     def blanks(self, spec: dict, faults: dict[int, str], width: int, height: int) -> list[dict]:
         """Where the empty cells of a grid are, for the window to offer plots there."""
+        cells = self.cells_of_grid(spec, width, height)
+        return [
+            {"panel": number, **place, "why": faults.get(number)}
+            for number, ((one, _), place) in enumerate(zip(self.panels_of(spec), cells))
+            if one["view"] == "blank"
+        ]
+
+    def cells_of_grid(self, spec: dict, width: int, height: int) -> list[dict]:
+        """Where each plot of a grid is."""
         layout = self.grid_layout(spec)
         tune = tuning.cleaned(tuning.grid_options(1, 1), spec.get("tune"))
         rows = layout["design"].split("\n")
@@ -1388,18 +1469,14 @@ class Dataset:
         wide = (width - 2 * edge - across * (len(rows[0]) - 1)) / len(rows[0])
         tall = (height - top - bottom - down * (len(rows) - 1)) / len(rows)
         out = []
-        for number, (one, _) in enumerate(self.panels_of(spec)):
-            if one["view"] != "blank":
-                continue
+        for number in range(len(self.panels_of(spec))):
             mark = chr(65 + number)
             ys = [y for y, row in enumerate(rows) if mark in row]
             x, columns = rows[ys[0]].index(mark), rows[ys[0]].count(mark)
             out.append({
-                "panel": number,
                 "x": edge + x * (wide + across), "y": top + ys[0] * (tall + down),
                 "width": columns * wide + (columns - 1) * across,
                 "height": len(ys) * tall + (len(ys) - 1) * down,
-                "why": faults.get(number),
             })
         return out
 
@@ -1679,6 +1756,8 @@ class Dataset:
     @staticmethod
     def key_of(spec: dict) -> str:
         keep = {k: v for k, v in spec.items() if k not in ("width", "height", "scale", "path")}
+        # Tooltips are no part of the picture.
+        keep["tune"] = {k: v for k, v in (spec.get("tune") or {}).items() if not k.startswith("tip")}
         return json.dumps(keep, sort_keys=True)
 
     def sound(self, spec: dict) -> tuple[dict, dict[str, str]]:
@@ -2425,6 +2504,18 @@ def in_grid(plots: list, ncol: int | None = None):
     from ggrust import gggrid
 
     return plots[0] if len(plots) == 1 else gggrid(plots, ncol=ncol or columns_for(len(plots)))
+
+
+def has_decimals(text) -> bool:
+    return re.fullmatch(r"-?[\d,]*\.\d+", str(text)) is not None
+
+
+def rounded(text, digits: int):
+    """A figure as text with so many decimals at most. One that would become nought stays."""
+    if not has_decimals(text) or len(str(text).split(".")[1]) <= digits:
+        return text
+    out = f"{float(text.replace(',', '')):,.{digits}f}"
+    return out if float(out.replace(",", "")) else text
 
 
 def finite(value) -> float | None:
