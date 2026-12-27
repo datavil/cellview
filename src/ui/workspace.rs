@@ -2291,6 +2291,69 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cells_are_selected_by_drawing_around_them(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("around");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("around.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "tab-0");
+        click(cx, "view-X_umap");
+        let map = until(&view, cx, "the map", |s| {
+            s.view == View::Embedding && s.picture.is_some()
+        });
+        let around = |cx: &mut VisualTestContext| {
+            let stage = cx.debug_bounds("stage").unwrap();
+            // Out of the way of the pills under the plot.
+            let (from, to) = (
+                stage.origin + gpui::point(px(6.), px(30.)),
+                stage.bottom_right(),
+            );
+            let to = to - gpui::point(px(6.), px(60.));
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            for corner in [gpui::point(to.x, from.y), to, gpui::point(from.x, to.y)] {
+                cx.simulate_mouse_move(corner, MouseButton::Left, Modifiers::none());
+            }
+            cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::none());
+        };
+        // Without the button a drag moves the map, as ever.
+        around(cx);
+        assert_eq!(seen(&view, cx).inside, None);
+        click(cx, "pick-cells");
+        around(cx);
+        assert_eq!(seen(&view, cx).inside, map.cells);
+        until(&view, cx, "what they are", |s| s.inside.is_some());
+        cx.simulate_keystrokes("escape");
+        assert_eq!(seen(&view, cx).inside, None);
+        around(cx);
+        let start = std::time::Instant::now();
+        while cx.debug_bounds("keep-cells").is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "no card is shown"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        click(cx, "keep-cells");
+        let kept = until(&view, cx, "the group", |s| s.groups == ["Group 1"]);
+        assert_eq!(kept.by.as_deref(), Some("selection"));
+        assert_eq!(
+            (kept.grouping, kept.inside, kept.error),
+            (kept.by, None, None)
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn a_tab_starts_from_an_empty_grid(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

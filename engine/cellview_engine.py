@@ -61,6 +61,8 @@ METRICS = ("n_genes_by_counts", "total_counts", "pct_counts_mt")
 SYMBOLS = ("feature_name", "gene_symbols", "gene_symbol", "gene_names", "gene_name", "SYMBOL")
 # The column cluster names given in the window are kept in.
 NAMES = "annotation"
+# The column with the groups of cells drawn on a map, and what the cells in none are called.
+PICKED, REST = "selection", "other cells"
 # An SVG longer than this, of some half a million cells, is not sent to the window.
 MOST_SHAPES = 40_000_000
 # What tables of genes call how variable a gene is, and whether more of it is more variable.
@@ -272,6 +274,9 @@ class Dataset:
         self.metrics = None
         self.params: dict | None = None
         self.names: dict[str, dict[str, str]] = {}
+        # The cells of each group that was drawn on a map.
+        self.picked: dict[str, list[str]] = {}
+        self.picked_in: str | None = None
         self.columns_seen: dict[str, object] = {}
         self.scan_arguments: dict = {}
         self.only_genes = False
@@ -441,6 +446,7 @@ class Dataset:
         except (OSError, ValueError):
             return
         self.names = state.get("names", {})
+        self.picked = state.get("picked", {})
         store = state.get("store")
         if store and (self.home / store / "schema.json").is_file():
             try:
@@ -455,7 +461,8 @@ class Dataset:
                 self.notes.append(f"The last analysis could not be reopened: {explain(error)}")
 
     def _save(self, store: str | None) -> None:
-        text = json.dumps({"store": store, "params": self.params, "names": self.names}, indent=2)
+        text = json.dumps({"store": store, "params": self.params, "names": self.names,
+                           "picked": self.picked}, indent=2)
         part = self._state().with_suffix(".part")
         part.write_text(text, "utf-8")
         os.replace(part, self._state())
@@ -507,6 +514,7 @@ class Dataset:
         self.layer_says = kinds.get(self.layer, "unknown")
         self.shown = self.atlas.with_default_layer(self.layer) if self.layer else self.atlas
         self._apply_names()
+        self._apply_picked()
         self._read_genes()
         self.plots.clear()
         self.sounded.clear()
@@ -534,6 +542,90 @@ class Dataset:
                 NAMES: values.cast(pl.String).replace(names).cast(pl.Enum(named)),
             })
             self.shown = self.shown.join_cells(frame, on="cell_id")
+
+    def _picked_column(self) -> str:
+        """What the column of drawn groups is called: a file saved with one has the name."""
+        columns = {c["name"] for c in self.schema["cells"]["columns"]}
+        number, name = 1, PICKED
+        while name in columns:
+            number += 1
+            name = f"{PICKED}_{number}"
+        return name
+
+    def _apply_picked(self) -> None:
+        import polars as pl
+
+        self.picked_in = None
+        if not self.picked:
+            return
+        groups = {cell: name for name, cells in self.picked.items() for cell in cells}
+        ids = self.atlas.cell_ids()
+        # An analysis with other cutoffs may have left out some, or all of a group.
+        values = [groups.get(cell, REST) for cell in ids]
+        there = set(values)
+        if there == {REST}:
+            return
+        self.picked_in = self._picked_column()
+        order = [name for name in (*self.picked, REST) if name in there]
+        frame = pl.DataFrame({
+            "cell_id": ids, self.picked_in: pl.Series(values, dtype=pl.Enum(order)),
+        })
+        self.shown = self.shown.join_cells(frame, on="cell_id")
+
+    def pick(self, cells: list[str], column: str | None) -> dict:
+        """What some cells are: how many, and how many of them are in each group of a column."""
+        import polars as pl
+
+        ids = pl.Series(self.shown.cell_ids())
+        inside = ids.is_in(cells)
+        out = {"cells": int(inside.sum()), "of": len(ids), "groups": []}
+        if column is not None:
+            values = self.column(column).cast(pl.String)
+            counts = values.filter(inside).drop_nulls().value_counts()
+            here = dict(counts.iter_rows())
+            out["groups"] = [
+                {"name": g["name"], "cells": here[g["name"]], "of": g["cells"]}
+                for g in self.groups(column) if g["name"] in here
+            ]
+            out["groups"].sort(key=lambda g: -g["cells"])
+        return out
+
+    def keep_cells(self, name: str, cells: list[str]) -> dict:
+        """Makes a group of cells that were drawn around, or adds them to the one of that
+        name. A cell is in one group: the last it was put in."""
+        there = set(self.atlas.cell_ids())
+        cells = [cell for cell in cells if cell in there]
+        if not cells:
+            raise Problem("None of these cells are in the data any more. Select them again.")
+        name = name.strip()
+        if name.lower() == REST:
+            raise Problem(f"The cells in no group are called {REST}. Choose another name.")
+        if not name:
+            number = 1
+            while f"Group {number}" in self.picked:
+                number += 1
+            name = f"Group {number}"
+        new = set(cells)
+        kept = {n: [c for c in old if c not in new] for n, old in self.picked.items()}
+        kept[name] = [*kept.get(name, []), *cells]
+        self._keep_picked(kept)
+        return {**self.info(), "kept": name}
+
+    def _keep_picked(self, picked: dict[str, list[str]]) -> None:
+        self.picked = {name: cells for name, cells in picked.items() if cells}
+        self._settle()
+        self._save(getattr(self, "store", None) or self._stored())
+
+    def _rename_picked(self, names: dict[str, str]) -> None:
+        """Gives drawn groups other names. Without a name a group is taken away, and two of
+        one name become one."""
+        if REST in names or any(n.strip().lower() == REST for n in names.values()):
+            raise Problem(f"The cells in no group are called {REST}, and nothing else is.")
+        kept: dict[str, list[str]] = {}
+        for old, cells in self.picked.items():
+            if name := names.get(old, old).strip():
+                kept.setdefault(name, []).extend(cells)
+        self._keep_picked(kept)
 
     def _read_genes(self) -> None:
         table = self.atlas.genes.to_polars()
@@ -652,6 +744,7 @@ class Dataset:
             "has_graph": any(g["name"] == "connectivities" for g in self.schema["graphs"]),
             "params": self.params or DEFAULTS,
             "names": self.names,
+            "picked": self.picked_in,
             "drawn": self.drawn,
             "palettes": palettes(),
             "notes": self.notes,
@@ -1039,6 +1132,9 @@ class Dataset:
         return self.info()
 
     def name_groups(self, column: str, names: dict[str, str]) -> dict:
+        if column == self.picked_in:
+            self._rename_picked(names)
+            return self.info()
         self.names = {column: {str(k): str(v).strip() for k, v in names.items()}}
         self._settle()
         self._save(getattr(self, "store", None) or self._stored())
@@ -1052,7 +1148,7 @@ class Dataset:
 
     def forget(self) -> dict:
         """Go back to the file as it was opened."""
-        self.atlas, self.params, self.names = self.raw, None, {}
+        self.atlas, self.params, self.names, self.picked = self.raw, None, {}, {}
         self.drawn = []
         self._write_drawn()
         self._settle()
@@ -1787,11 +1883,24 @@ class Dataset:
         return {"path": path}
 
     def save_script(self, spec: dict, path: str) -> dict:
-        Path(path).write_text(self.script(spec), "utf-8")
+        import polars as pl
+
+        listed = None
+        if self.picked_in is not None:
+            # Which cells were drawn around cannot be worked out again, so they go with it.
+            listed = Path(path).with_name(Path(path).stem + "-selection.csv")
+        text = self.script(spec, listed)
+        if listed is not None:
+            pl.DataFrame({
+                "cell_id": self.shown.cell_ids(),
+                self.picked_in: self.column(self.picked_in),
+            }).write_csv(listed)
+        Path(path).write_text(text, "utf-8")
         return {"path": path}
 
-    def script(self, spec: dict) -> str:
-        """What the window did, as Python to run without it."""
+    def script(self, spec: dict, listed: Path | None = None) -> str:
+        """What the window did, as Python to run without it. The cells that were drawn around
+        are read from the file they are `listed` in."""
         self.refuse_faults(spec)
         quoted = json.dumps
         plots = [p for p, _ in self.panels_of(spec)] if spec["view"] == "grid" else [spec]
@@ -1854,6 +1963,14 @@ class Dataset:
                     "})",
                     'atlas = atlas.join_cells(names, on="cell_id")',
                 ]
+        if listed is not None:
+            groups = self.column(self.picked_in).dtype.categories.to_list()
+            out += [
+                f"picked = pl.read_csv({quoted(str(listed))}, schema_overrides={{",
+                f'    "cell_id": pl.String, {quoted(self.picked_in)}: pl.Enum({quoted(groups)}),',
+                "})",
+                'atlas = atlas.join_cells(picked, on="cell_id")',
+            ]
         if spec["view"] == "grid":
             plot = self.script_grid(spec)
         else:
@@ -2353,6 +2470,10 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.cluster(request["resolution"], report)
     if op == "name":
         return data.name_groups(request["column"], request["names"])
+    if op == "pick":
+        return data.pick(request["cells"], request.get("column"))
+    if op == "keep_cells":
+        return data.keep_cells(request["name"], request["cells"])
     if op == "forget":
         return data.forget()
     if op == "save_plot":

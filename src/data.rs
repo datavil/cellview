@@ -33,6 +33,9 @@ pub struct Info {
     pub params: Params,
     /// Names given to groups, by the column they are the groups of.
     pub names: BTreeMap<String, BTreeMap<String, String>>,
+    /// The column with the groups of cells that were drawn on a map, if there are any.
+    #[serde(default)]
+    pub picked: Option<String>,
     /// The plots drawn of this file, now or when it was open before, by `drawn_key`.
     pub drawn: Vec<String>,
     pub palettes: Palettes,
@@ -964,6 +967,38 @@ struct RawLine {
     codes: Vec<i64>,
 }
 
+impl RawLine {
+    /// What it says of a mark, if anything.
+    fn of(&self, mark: u32) -> Option<String> {
+        let code = usize::try_from(*self.codes.get(mark as usize)?).ok()?;
+        match self.values.get(code)? {
+            Value::String(s) => Some(s.clone()),
+            Value::Null => None,
+            v => Some(v.to_string()),
+        }
+    }
+}
+
+/// What Cellestial calls the name of a cell.
+const CELL: &str = "Barcode";
+
+/// Whether a place is inside a loop. Where it crosses itself, what it goes around twice is
+/// outside, as it is drawn.
+fn is_within(x: f32, y: f32, around: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let Some(mut last) = around.last() else {
+        return false;
+    };
+    for next in around {
+        let crosses = (next.1 > y) != (last.1 > y);
+        if crosses && x < (last.0 - next.0) * (y - next.1) / (last.1 - next.1) + next.0 {
+            inside = !inside;
+        }
+        last = next;
+    }
+    inside
+}
+
 /// The points of a plot and what each says, sorted into squares so the one under the
 /// pointer is found without looking at the rest.
 #[derive(Default)]
@@ -1025,6 +1060,19 @@ impl Tips {
         tips
     }
 
+    /// The names of the cells whose points are inside a loop, each once.
+    pub fn cells_within(&self, around: &[(f32, f32)]) -> Vec<String> {
+        let mut found = std::collections::HashSet::new();
+        let inside = self.points.iter().filter(|p| is_within(p.0, p.1, around));
+        inside
+            .filter_map(|&(.., layer, i)| {
+                let lines = &self.lines[layer as usize];
+                lines.iter().find(|line| line.label == CELL)?.of(i)
+            })
+            .filter(|cell| found.insert(cell.clone()))
+            .collect()
+    }
+
     /// What the nearest point within reach of a place on the plot says, or else the bar, box
     /// or tile there.
     pub fn at(&self, x: f32, y: f32) -> Option<Tip> {
@@ -1054,17 +1102,7 @@ impl Tips {
         };
         let lines = self.lines[layer as usize]
             .iter()
-            .filter_map(|line| {
-                let value = line
-                    .values
-                    .get(usize::try_from(*line.codes.get(i as usize)?).ok()?)?;
-                let value = match value {
-                    Value::String(s) => s.clone(),
-                    Value::Null => return None,
-                    v => v.to_string(),
-                };
-                Some((line.label.clone(), value))
-            })
+            .filter_map(|line| Some((line.label.clone(), line.of(i)?)))
             .collect();
         Some(Tip {
             lines,
@@ -1147,6 +1185,21 @@ pub fn suggest(info: &Info, chosen: &[String], most: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cells_are_found_inside_a_loop() {
+        // A square, and one whose sides cross, like a bow tie.
+        let square = [(0., 0.), (10., 0.), (10., 10.), (0., 10.)];
+        assert!(is_within(5., 5., &square) && !is_within(11., 5., &square));
+        let tie = [(0., 0.), (10., 10.), (10., 0.), (0., 10.)];
+        assert!(is_within(9., 5., &tie) && !is_within(5., 9., &tie));
+        assert!(!is_within(5., 5., &[]));
+        let points = json!([{
+            "targets": { "x": [5., 50., 6.], "y": [5., 5., 6.], "radius": [2., 2., 2.] },
+            "lines": [{ "label": "Barcode", "values": ["a", "b"], "codes": [1, 0, 1] }],
+        }]);
+        assert_eq!(Tips::read(points, |_, _| None).cells_within(&square), ["b"]);
+    }
 
     #[test]
     fn the_closest_name_is_found_first() {

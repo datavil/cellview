@@ -4,6 +4,7 @@
 """
 
 import base64
+import functools
 import json
 import os
 import subprocess
@@ -671,6 +672,48 @@ print(top["gene_id"][:20].to_list())
         self.assertTrue(again["analysed"])
         self.assertEqual(again["cells"], 2638)
         self.assertIn("annotation", [c["name"] for c in again["columns"]])
+
+    def test_cells_drawn_around_become_a_group(self):
+        copy = Path(self.folder.name) / "drawn.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        self.engine.ask("open", data="drawn", path=str(copy))
+        ask = functools.partial(self.engine.ask, data="drawn")
+        ask("analyse", params=TUTORIAL)
+        # The points say which cells they are, which the window goes by.
+        points = ask("plot", spec=spec("embedding"))["tooltips"][0]["lines"]
+        lines = {line["label"]: line for line in points}
+        said = {name: [line["values"][i] for i in line["codes"]] for name, line in lines.items()}
+        first = [c for c, g in zip(said["Barcode"], said["leiden"], strict=True) if g == "0"]
+        size = len(first)
+        about = ask("pick", cells=[*first, "no such cell"], column="leiden")
+        self.assertEqual(about, {"cells": size, "of": 2638,
+                                 "groups": [{"name": "0", "cells": size, "of": size}]})
+        kept = ask("keep_cells", name=" Mine ", cells=first)
+        self.assertEqual((kept["picked"], kept["kept"]), ("selection", "Mine"))
+        groups = {g["name"]: g["cells"] for g in ask("groups", column="selection")["groups"]}
+        self.assertEqual(groups, {"Mine": size, "other cells": 2638 - size})
+        # A cluster drawn around has the markers of the cluster.
+        genes = [ask("markers", column=c)["markers"][0]["genes"] for c in ("leiden", "selection")]
+        self.assertEqual(genes[0], genes[1])
+        # A cell is in one group: the last it was put in.
+        self.assertEqual(ask("keep_cells", name="", cells=first[:10])["kept"], "Group 1")
+        groups = {g["name"]: g["cells"] for g in ask("groups", column="selection")["groups"]}
+        self.assertEqual((groups["Mine"], groups["Group 1"]), (size - 10, 10))
+        script = Path(self.folder.name) / "drawn.py"
+        ask("save_script", path=str(script), spec=spec("sizes", group="selection"))
+        run = subprocess.run([sys.executable, str(script)], cwd=self.folder.name, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        # It outlives the window and another analysis. Names and groups are given up one by one.
+        again = self.engine.ask("open", data="drawn", path=str(copy))
+        self.assertEqual(again["picked"], "selection")
+        self.assertEqual(ask("analyse", params={**TUTORIAL, "n_neighbors": 12})["picked"], "selection")
+        ask("name", column="selection", names={"Mine": "T cells"})
+        names = [g["name"] for g in ask("groups", column="selection")["groups"]]
+        self.assertEqual(names, ["T cells", "Group 1", "other cells"])
+        wrong = self.engine.wait(self.engine.post("name", data="drawn", column="selection", names={"other cells": "x"}))
+        self.assertIn("other cells", wrong["error"])
+        ask("name", column="selection", names={"T cells": ""})
+        self.assertIsNone(ask("name", column="selection", names={"Group 1": ""})["picked"])
 
     def test_an_analysis_stops_when_asked(self):
         copy = Path(self.folder.name) / "other.h5ad"

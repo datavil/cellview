@@ -34,6 +34,7 @@ use crate::ui::parts::{
 pub mod behind;
 mod closer;
 pub mod grid;
+mod picking;
 
 pub const TOOLBAR: f32 = 36.;
 /// A column of the panel, where there is room for more than one.
@@ -212,6 +213,13 @@ pub struct Viewer {
     zoom: f32,
     pan: Point<Pixels>,
     drag: Option<Drag>,
+    /// Whether a drag on the map draws around cells, the loop being drawn, and the cells in the
+    /// last one, with the field for their name.
+    picking: bool,
+    around: Option<Vec<picking::Place>>,
+    picked: Option<picking::Picked>,
+    naming: Entity<TextInput>,
+    _naming: Subscription,
     resizing: bool,
     /// The size a plot is being dragged to.
     sizing: Option<gpui::Size<f32>>,
@@ -254,6 +262,18 @@ impl Viewer {
             }
             InputEvent::Up => this.step_hit(-1, cx),
             InputEvent::Down => this.step_hit(1, cx),
+        });
+        let naming = cx.new(|cx| TextInput::new("Name, if you like", cx));
+        let _naming = cx.subscribe_in(&naming, window, |this, _, event, window, cx| match event {
+            InputEvent::Submit => {
+                this.keep_picked(cx);
+                window.focus(&this.focus);
+            }
+            InputEvent::Cancel => {
+                this.stop_picking(cx);
+                window.focus(&this.focus);
+            }
+            _ => {}
         });
         // Every tab follows the settings, whichever of them they are changed in.
         cx.observe_global::<Settings>(|this, cx| {
@@ -338,6 +358,11 @@ impl Viewer {
             zoom: 1.,
             pan: Point::default(),
             drag: None,
+            picking: false,
+            around: None,
+            picked: None,
+            naming,
+            _naming,
             resizing: false,
             sizing: None,
             at_corner: false,
@@ -426,6 +451,9 @@ impl Viewer {
         if changed {
             // An analysis was run, to be looked at.
             self.reading = None;
+        }
+        if changed {
+            (self.around, self.picked) = (None, None);
         }
         if changed && self.info.is_some() {
             self.settle(cx);
@@ -706,6 +734,7 @@ impl Viewer {
             self.groups = Arc::default();
             return;
         };
+        self.ask_about_picked(cx);
         let with = json!({ "column": column, "palette": self.painted_in });
         self.ask_soon("groups", with, cx, move |this, value, _| {
             if this.grouping.as_ref() != Some(&column) {
@@ -857,6 +886,15 @@ impl Viewer {
         if name == group {
             return;
         }
+        if info.picked.as_ref() == Some(&shown) {
+            // Drawn on the map: the group itself is called that, or taken away.
+            let with = json!({ "column": shown, "names": { group: name } });
+            return self.ask_soon("name", with, cx, |this, value, cx| {
+                let done = value.map_err(|f| f.error);
+                let done = done.and_then(|v| this.set.update(cx, |set, cx| set.named(v, cx)));
+                this.error = done.err().map(Into::into);
+            });
+        }
         let (column, mut names) = match info.names.iter().next() {
             // Named already: whatever is called this is called that from now on.
             Some((column, names)) if shown == NAMED => (column.clone(), names.clone()),
@@ -917,6 +955,7 @@ impl Viewer {
             self.taken = None;
         }
         if self.view != view {
+            (self.around, self.picked) = (None, None);
             self.view = view;
             self.editing = None;
             self.reset_zoom();
@@ -925,6 +964,7 @@ impl Viewer {
     }
 
     fn show_embedding(&mut self, name: String, cx: &mut Context<Self>) {
+        (self.around, self.picked) = (None, None);
         self.embedding = Some(name);
         self.reset_zoom();
         self.show(View::Embedding, cx);
@@ -1468,7 +1508,9 @@ impl Viewer {
         self.listing = false;
         self.finish_editing(cx);
         window.focus(&self.focus);
-        if e.click_count >= 2 {
+        if self.can_pick() && (self.picking || e.modifiers.shift) {
+            self.start_loop(e.position);
+        } else if e.click_count >= 2 {
             self.reset_zoom();
         } else {
             self.drag = Some(Drag {
@@ -1508,6 +1550,9 @@ impl Viewer {
             ));
             return cx.notify();
         }
+        if self.draw_loop(e.position, cx) {
+            return;
+        }
         if let Some(drag) = &mut self.drag {
             let by = e.position - drag.from;
             drag.moved |= f32::from(by.x).abs() + f32::from(by.y).abs() > 4.;
@@ -1524,6 +1569,7 @@ impl Viewer {
         if self.drag.as_ref().is_some_and(|d| d.moved)
             || self.resizing
             || self.sizing.is_some()
+            || self.around.is_some()
             || self.busy.is_some()
         {
             return;
@@ -1547,6 +1593,9 @@ impl Viewer {
         if std::mem::take(&mut self.resizing) {
             settings::change(cx, |_| {});
             cx.notify();
+        }
+        if self.close_loop(cx) {
+            return;
         }
         let Some(drag) = self.drag.take() else { return };
         // A press on a mark that stands for a gene chooses the gene.
@@ -1705,6 +1754,10 @@ impl Viewer {
                     "add" => Some(Dropdown::AddPlot),
                     "empty" => {
                         this.clear(cx);
+                        None
+                    }
+                    "pick" => {
+                        this.pick_some(cx);
                         None
                     }
                     "layout" => {
@@ -2784,6 +2837,15 @@ impl Viewer {
                                 .into_any_element()
                         }))
                     })
+                    .when(can_rank && this.info.as_ref().is_some_and(|i| i.picked.as_ref() == Some(&column)), |d| {
+                        d.child(
+                            div()
+                                .pt(px(6.))
+                                .text_size(px(10.5))
+                                .text_color(theme::muted())
+                                .child("These groups were drawn on a map made from the same genes, so p-values between them look better than they are."),
+                        )
+                    })
                     .children(this.markers_error.clone().map(|e| {
                         div()
                             .text_size(px(10.5))
@@ -2815,6 +2877,12 @@ impl Viewer {
             View::Embedding => "click to light it up · ",
             _ => "",
         };
+        let drawn = self.info.as_ref().and_then(|i| i.picked.as_ref());
+        let naming = if drawn.is_some() && drawn == self.grouping.as_ref() {
+            "double-click to name, or to remove by leaving no name"
+        } else {
+            "double-click to name"
+        };
         let editing = match &self.editing {
             Some((Editing::Group(name), field, _)) if *name == g.name => Some(field.clone()),
             _ => None,
@@ -2839,9 +2907,7 @@ impl Viewer {
                     .cursor_pointer()
                     .when(chosen, |d| d.bg(theme::sunken()))
                     .hover(|s| s.bg(theme::sunken()))
-                    .tooltip(tip(format!(
-                        "{share:.1}% of the cells · {does}double-click to name"
-                    )))
+                    .tooltip(tip(format!("{share:.1}% of the cells · {does}{naming}")))
                     .child(div().flex_none().size(px(8.)).rounded_full().bg(g.hue()))
                     .child(match editing {
                         Some(field) => div()
@@ -4402,6 +4468,20 @@ impl Viewer {
                     .into_any_element(),
             );
         }
+        if self.can_pick() {
+            pills.push(
+                pill("pick-cells", "Select cells", self.picking)
+                    .debug_selector(|| "pick-cells".into())
+                    .tooltip(tip(
+                        "Draw around them on the map. Holding ⇧ does it at any time",
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.picking = !this.picking;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
         if (self.zoom - 1.).abs() > 0.001 {
             pills.push(
                 pill("reset-zoom", format!("{:.1}× · Reset", self.zoom), false)
@@ -4832,11 +4912,16 @@ impl Viewer {
                     },
                 ))
             })
+            .when(self.picking && self.can_pick(), |d| {
+                d.cursor(gpui::CursorStyle::Crosshair)
+            })
             .when(loaded && idle, |d| {
-                d.children(self.corner(place, window, cx))
+                d.children(self.loop_over(place))
+                    .children(self.corner(place, window, cx))
                     .children(self.empty_cells(place, cx))
                     .children(self.controls(cx))
                     .children(self.hover_card(window))
+                    .children(self.picked_card(cx))
                     .children(gallery)
                     // Most plots are there before this is seen.
                     .when(self.drawing.is_some(), |d| {
@@ -4871,6 +4956,9 @@ impl Viewer {
                                     clip(self.against.as_deref().unwrap_or("the rest"), 20),
                                 ),
                                 _ if self.is_empty() => String::new(),
+                                _ if self.picking && self.can_pick() => {
+                                    "draw around cells to select them · Escape when done".into()
+                                }
                                 _ => "point at a mark to read it · scroll to zoom · drag to move \
                                       · double-click to reset"
                                     .into(),
@@ -4948,6 +5036,11 @@ impl Render for Viewer {
             .track_focus(&self.focus)
             // Before anything under the pointer hears of the press.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.shut = None))
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && (this.picking || this.picked.is_some()) {
+                    this.stop_picking(cx);
+                }
+            }))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -4995,6 +5088,7 @@ impl Viewer {
             drawn: self.drawn.iter().cloned().collect(),
             hues: self.groups.iter().map(|g| g.color.clone()).collect(),
             lit: self.lit.clone(),
+            inside: self.picked.as_ref().map(|p| p.len()),
             compared: (self.chosen.clone(), self.against.clone()),
             tune: json!(self.tunes.get(&self.view)),
             saved: self.saved.clone(),
@@ -5034,6 +5128,8 @@ pub struct Seen {
     pub drawn: std::collections::BTreeSet<String>,
     pub hues: Vec<String>,
     pub lit: Option<String>,
+    /// How many cells were drawn around.
+    pub inside: Option<usize>,
     pub compared: (Option<String>, Option<String>),
     pub tune: Value,
     pub saved: Option<PathBuf>,
