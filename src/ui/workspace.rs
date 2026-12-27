@@ -1563,6 +1563,14 @@ mod tests {
         let offered = seen(&view, cx);
         assert_eq!(offered.hits[..3], ["PPBP", "LYZ", "S100A9"]);
         assert!(cx.debug_bounds("offer-0").is_some());
+        // The wheel over it leaves the plot behind as it is.
+        let over = cx.debug_bounds("hit-0").unwrap().center();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: over,
+            delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+            ..Default::default()
+        });
+        assert_eq!(seen(&view, cx).zoom, 1.);
         cx.simulate_input("cst3");
         assert!(cx.debug_bounds("hit-0").is_some());
         cx.simulate_keystrokes("enter");
