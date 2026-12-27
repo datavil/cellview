@@ -11,6 +11,7 @@ variable first, a tab for the analysis and others for plots, all of one dataset,
 comparing any two groups in the volcano plot, saved as a table, and finding doublets with Scrublet,
 within each sample if there are several, to mark or remove them, correcting for batches with Harmony, and
 marker genes by Wilcoxon's test or the t-test, the same in the list, the plots and what is saved, and
+cell types suggested for each cluster with CellTypist's model of human immune cells, and
 variable genes found in three ways and neighbours by two distances, and what is
 said of a point, bar, box or tile under the pointer beside its colour, with any column or gene you add, and a search for genes
 and columns that opens over the plot with ⌘F, and

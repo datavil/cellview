@@ -51,6 +51,13 @@ _LOCK = threading.Lock()
 
 CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / ".cellview" / "cache"
 
+# What cell types are suggested with: CellTypist's model of human immune cells.
+MODEL = CACHE.parent / "models" / "Immune_All_Low.pkl"
+MODEL_FROM = (
+    "https://celltypist.cog.sanger.ac.uk/models/Pan_Immune_CellTypist/v2/Immune_All_Low.pkl",
+    "290874d35dac039d4c9218c343fde4aac1077709b72a331ce7266f6828c36502",
+)
+
 # A cached file nobody has opened for this long, nor analysed, is dropped at the start.
 KEEP_DAYS = 60
 
@@ -265,6 +272,8 @@ class Dataset:
         # What `sound` found, by the plot.
         self.sounded: OrderedDict[str, tuple[dict, dict]] = OrderedDict()
         self.ranked: dict[tuple, object] = {}
+        # The type each cell of the file looks like, once that was asked for.
+        self.cell_types = None
         # What tooltips say besides, by cell.
         self.told_of: dict[tuple, dict] = {}
         self.metrics = None
@@ -1191,6 +1200,65 @@ class Dataset:
             for i, name in enumerate(order)
             if name in sizes
         ]
+
+    def suggest_types(self, column: str, fetch: bool) -> dict:
+        """What the cells of each group look like, the commonest first, as shares of them. Without the
+        model that is only said, for the user to agree to the download."""
+        import polars as pl
+
+        if not MODEL.is_file():
+            if not fetch:
+                return {"missing": True}
+            try:
+                samples.fetch_model(*MODEL_FROM, MODEL)
+            except samples.Failed as error:
+                raise Problem(str(error)) from error
+        if self.cell_types is None:
+            self.cell_types = self._cell_types()
+        cells = pl.DataFrame({
+            "cell_id": self.shown.cell_ids(), "group": self.column(column).cast(pl.String),
+        }).drop_nulls().join(self.cell_types, on="cell_id")
+        counted = cells.group_by("group", "label").len().sort("len", "label", descending=[True, False])
+        totals = dict(cells.group_by("group").len().iter_rows())
+        types = {group: [] for group in totals}
+        for group, label, count in counted.iter_rows():
+            if len(types[group]) < 3:
+                types[group].append([label, count / totals[group]])
+        return {"types": types}
+
+    def _cell_types(self):
+        """The label of the model for each cell of the file. It was made for the logarithms of
+        counts brought to 10,000 a cell over all genes, so those are made of the file itself."""
+        import numpy as np
+        import polars as pl
+        from cytoplex.errors import PlanError
+
+        atlas, layer = self.raw, self._first("log")
+        if self.counts is not None:
+            atlas = atlas.normalize_total(1e4, layer=self.counts, into="for_types")
+            atlas, layer = atlas.log1p(layer="for_types", into="for_types_log"), "for_types_log"
+        elif layer is None:
+            raise Problem("Cell types are told from counts or their logarithms, and this file has neither.")
+        else:
+            some = next(iter(atlas.layer(layer).to_batches(n_cells=512)))
+            each = float(np.median(np.asarray(some.expm1().sum(axis=1))))
+            if not 9_500 < each < 10_500:
+                raise Problem("Cell types are told from values normalised to 10,000 a cell over all genes. "
+                              f"The cells of this file have {each:,.0f}, and it has no counts to do it from.")
+        by = "symbol" if "symbol" in atlas.features.columns else "id"
+        human = ("The cell types are of human immune cells, and too few of their genes are in this file "
+                 "by name{}. They cannot be suggested for other species, or where genes were left out.")
+        try:
+            plan = atlas.annotate_cell_types(MODEL, by=by, layer=layer, prefix="type_")
+        except PlanError as error:
+            if "is a feature of the plan" in str(error):
+                raise Problem(human.format("")) from error
+            raise
+        here, of = map(int, re.search(r"features=(\d+)/(\d+)", str(plan)).groups())
+        if here < of / 2:
+            raise Problem(human.format(f": {here:,} of {of:,}"))
+        found = plan.select("type_predicted_labels")
+        return found.select("cell_id", label=pl.col("type_predicted_labels").cast(pl.String))
 
     def tested(self, column: str) -> list[str] | None:
         """The groups with cells enough to be tested, or None where all of them have."""
@@ -2794,6 +2862,8 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return {"groups": data.groups(request["column"], request.get("palette"))}
     if op == "markers":
         return {"markers": data.markers(request["column"], request.get("test") or TEST)}
+    if op == "suggest_types":
+        return data.suggest_types(request["column"], bool(request.get("fetch")))
     if op == "suggest":
         return data.suggest()
     if op == "passing":

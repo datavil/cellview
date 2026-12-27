@@ -1,7 +1,7 @@
 //! A tab: one dataset, the panel that describes it, and the plot in front.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,6 +41,9 @@ mod picking;
 const COLUMN: f32 = 320.;
 /// The room left round a plot: above it for the hint, and below it for the pills.
 const ABOVE: f32 = 30.;
+/// How many groups are listed before the rest is asked for, and how many are too few to hide.
+const FEW: usize = 12;
+const SPARE: usize = 2;
 /// A button over the plot, in that strip.
 const SWITCH: f32 = 24.;
 /// The row over the analysis, with the plots it is judged by.
@@ -117,8 +120,22 @@ enum Part {
     /// Within the steps, those few change.
     More,
     Groups,
+    /// Within the groups, those past the first `FEW`.
+    AllGroups,
     Genes,
     Columns,
+}
+
+/// How far the cell types of the groups of a column are.
+#[derive(Clone, Debug, PartialEq)]
+enum Typing {
+    No,
+    /// The model is not here, and may be downloaded or not.
+    Asking,
+    Working,
+    /// By column and group, what its cells look like and what share of them.
+    Found(String, Arc<HashMap<String, Vec<(String, f32)>>>),
+    Failed(SharedString),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +218,7 @@ pub struct Viewer {
     markers: Option<(Ranked, Arc<Vec<MarkerSet>>)>,
     finding: bool,
     markers_error: Option<SharedString>,
+    typing: Typing,
 
     picture: Option<Picture>,
     /// Pictures no longer shown, to be taken out of the window's memory.
@@ -347,6 +365,7 @@ impl Viewer {
             markers: None,
             finding: false,
             markers_error: None,
+            typing: Typing::No,
             picture: None,
             stale: Vec::new(),
             drawing: None,
@@ -422,6 +441,10 @@ impl Viewer {
         if known.busy.is_some() && self.busy.is_none() {
             (self.open, self.hover) = (None, None);
             (self.error, self.saved) = (None, None);
+        }
+        // Clusters found anew are others, whatever they are called.
+        if other || changed && self.busy.is_some() {
+            self.typing = Typing::No;
         }
         Known {
             data: self.data,
@@ -893,19 +916,76 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Gives a group another name. The names are kept in a column of their own, and the
+    /// The column of the clusters shown, also where they are shown by the names given them.
+    fn clusters(&self) -> Option<String> {
+        let shown = self.grouping.clone()?;
+        let named = self.info.as_ref()?.names.keys().next();
+        named.filter(|_| shown == NAMED).cloned().or(Some(shown))
+    }
+
+    /// Asks what cell types the groups look like. The model is downloaded only when `fetch`.
+    fn suggest_types(&mut self, fetch: bool, cx: &mut Context<Self>) {
+        let Some(column) = self.clusters().filter(|_| self.typing != Typing::Working) else {
+            return;
+        };
+        self.typing = Typing::Working;
+        let with = json!({ "column": column, "fetch": fetch });
+        self.ask_soon("suggest_types", with, cx, move |this, value, _| {
+            // The clusters may be others by now.
+            if this.typing != Typing::Working {
+                return;
+            }
+            this.typing = match value {
+                Ok(v) if v["missing"] == true => Typing::Asking,
+                Ok(mut v) => match serde_json::from_value(v["types"].take()) {
+                    Ok(types) => Typing::Found(column, Arc::new(types)),
+                    Err(e) => {
+                        Typing::Failed(format!("The engine said something unexpected: {e}").into())
+                    }
+                },
+                Err(f) => Typing::Failed(f.error.into()),
+            };
+        });
+        cx.notify();
+    }
+
+    /// What the cells of a group look like, while that is shown.
+    fn types_of(&self, group: &str) -> Option<&[(String, f32)]> {
+        match &self.typing {
+            Typing::Found(column, types) if self.clusters().as_ref() == Some(column) => types
+                .get(group)
+                .map(Vec::as_slice)
+                .filter(|t| !t.is_empty()),
+            _ => None,
+        }
+    }
+
+    /// The types that more than half the cells of a group look like, for groups without a name.
+    fn likely_types(&self) -> Vec<(String, String)> {
+        let likely = self.groups.iter().filter_map(|g| {
+            let (label, share) = self.types_of(&g.name)?.first()?;
+            (*share > 0.5).then(|| (g.name.clone(), label.clone()))
+        });
+        likely.collect()
+    }
+
+    /// Gives groups another name. The names are kept in a column of their own, and the
     /// clusters stay as they were found.
-    fn rename(&mut self, group: &str, name: &str, cx: &mut Context<Self>) {
+    fn rename(&mut self, called: &[(String, String)], cx: &mut Context<Self>) {
         let (Some(info), Some(shown)) = (self.info.clone(), self.grouping.clone()) else {
             return;
         };
-        let name = name.trim();
-        if name == group {
+        let called: BTreeMap<&str, &str> = called
+            .iter()
+            .map(|(group, name)| (group.as_str(), name.trim()))
+            .filter(|(group, name)| group != name)
+            .collect();
+        if called.is_empty() {
             return;
         }
         if info.picked.as_ref() == Some(&shown) {
             // Drawn on the map: the group itself is called that, or taken away.
-            let with = json!({ "column": shown, "names": { group: name } });
+            let with = json!({ "column": shown, "names": called });
             return self.ask_soon("name", with, cx, |this, value, cx| {
                 let done = value.map_err(|f| f.error);
                 let done = done.and_then(|v| this.set.update(cx, |set, cx| set.named(v, cx)));
@@ -922,12 +1002,14 @@ impl Viewer {
             }
             _ => (shown, Default::default()),
         };
-        let mut hit = false;
-        for given in names.values_mut().filter(|n| *n == group) {
-            *given = name.to_string();
-            hit = true;
+        let mut hit = HashSet::new();
+        for given in names.values_mut() {
+            if let Some((group, name)) = called.get_key_value(given.as_str()) {
+                hit.insert(*group);
+                *given = name.to_string();
+            }
         }
-        if !hit {
+        for (group, name) in called.iter().filter(|(group, _)| !hit.contains(*group)) {
             names.insert(group.to_string(), name.to_string());
         }
         names.retain(|k, v| !v.is_empty() && k != v);
@@ -1196,7 +1278,7 @@ impl Viewer {
                     self.set_params(params, cx);
                 }
             }
-            Editing::Group(name) => self.rename(&name, &text, cx),
+            Editing::Group(name) => self.rename(&[(name, text)], cx),
             Editing::Option(o) => {
                 if let Some(value) = o.read(&text) {
                     self.tune(&o, value, cx);
@@ -1836,6 +1918,9 @@ impl Viewer {
                     this.find_markers(cx);
                     this.parts = HashSet::from([Part::Groups]);
                     this.open = Some(Dropdown::Test);
+                }
+                if what == "types" {
+                    this.suggest_types(false, cx);
                 }
                 if what == "full" {
                     window.toggle_fullscreen();
@@ -2879,7 +2964,12 @@ impl Viewer {
                         .unwrap_or_default();
                     this.group_row(i, g, genes, total, cx)
                 });
-                let rows: Vec<_> = rows.collect();
+                let mut rows: Vec<_> = rows.collect();
+                let more = rows.len().saturating_sub(FEW);
+                let all = this.parts.contains(&Part::AllGroups);
+                if more > SPARE && !all {
+                    rows.truncate(FEW);
+                }
                 div()
                     .flex()
                     .flex_col()
@@ -2895,15 +2985,31 @@ impl Viewer {
                         ))
                     })
                     .children(rows)
-                    .when(can_rank && markers.is_none(), |d| {
-                        d.child(div().pt(px(8.)).flex().child(if this.finding {
-                            label("Comparing the groups…").into_any_element()
-                        } else {
-                            secondary("find-markers", "Find marker genes")
-                                .on_click(cx.listener(|this, _, _, cx| this.find_markers(cx)))
-                                .into_any_element()
-                        }))
+                    .when(more > SPARE, |d| {
+                        let says = match all {
+                            true => "Show fewer".to_string(),
+                            false => format!("Show {more} more"),
+                        };
+                        d.child(
+                            div()
+                                .id("all-groups")
+                                .debug_selector(|| "all-groups".into())
+                                .py(px(3.))
+                                .pl(px(16.))
+                                .text_size(px(11.))
+                                .text_color(theme::muted())
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme::ink()))
+                                .child(says)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if !this.parts.remove(&Part::AllGroups) {
+                                        this.parts.insert(Part::AllGroups);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
                     })
+                    .child(this.group_actions(can_rank && markers.is_none(), cx))
                     .when(can_rank && this.info.as_ref().is_some_and(|i| i.picked.as_ref() == Some(&column)), |d| {
                         d.child(
                             div()
@@ -2922,6 +3028,102 @@ impl Viewer {
                     .into_any_element()
             },
         )
+    }
+
+    /// What can be asked about the groups, under their list.
+    fn group_actions(&self, unranked: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let small = |text: SharedString| {
+            div()
+                .text_size(px(10.5))
+                .text_color(theme::muted())
+                .child(text)
+        };
+        let row = || div().flex().flex_wrap().items_center().gap(px(6.));
+        let mut asks = row();
+        if unranked && self.finding {
+            asks = asks.child(label("Comparing the groups…"));
+        } else if unranked {
+            asks = asks.child(
+                secondary("find-markers", "Find marker genes")
+                    .on_click(cx.listener(|this, _, _, cx| this.find_markers(cx))),
+            );
+        }
+        // Names that came with the file are not changed here, nor are groups that were drawn.
+        let info = self.info.as_ref();
+        let fixed = self
+            .clusters()
+            .is_none_or(|c| c == NAMED || info.is_some_and(|i| i.picked.as_ref() == Some(&c)));
+        let shown = self.groups.iter().any(|g| self.types_of(&g.name).is_some());
+        let mut about = None;
+        match &self.typing {
+            _ if fixed => {}
+            Typing::Working => asks = asks.child(label("Looking at the cells…")),
+            Typing::Asking => {
+                about = Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(small(
+                            "This needs CellTypist's model of human immune cells, a download of 2.8 MB. \
+                             Your data stay on this computer."
+                                .into(),
+                        ))
+                        .child(
+                            row()
+                                .child(secondary("get-model", "Download it").on_click(
+                                    cx.listener(|this, _, _, cx| this.suggest_types(true, cx)),
+                                ))
+                                .child(secondary("no-model", "Not now").on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.typing = Typing::No;
+                                        cx.notify();
+                                    },
+                                ))),
+                        ),
+                )
+            }
+            Typing::Found(..) if shown => {
+                let likely = self.likely_types().len();
+                if likely > 0 {
+                    asks = asks.child(
+                        secondary("use-types", format!("Use the {likely} over half")).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let likely = this.likely_types();
+                                this.rename(&likely, cx)
+                            }),
+                        ),
+                    );
+                }
+                asks = asks.child(secondary("hide-types", "Hide").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.typing = Typing::No;
+                        cx.notify();
+                    },
+                )));
+                about = Some(small(
+                    "By CellTypist's model of human immune cells, with the share of a group's cells \
+                     that agree. Press one to use it. Groups given one name become one."
+                        .into(),
+                ));
+            }
+            other => {
+                asks = asks.child(
+                    secondary("suggest-types", "Suggest cell types")
+                        .on_click(cx.listener(|this, _, _, cx| this.suggest_types(false, cx))),
+                );
+                if let Typing::Failed(why) = other {
+                    about = Some(small(why.clone()).text_color(theme::danger()));
+                }
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .pt(px(6.))
+            .child(asks)
+            .children(about)
     }
 
     fn group_row(
@@ -2956,99 +3158,150 @@ impl Viewer {
         };
         let (name, to_edit) = (g.name.clone(), g.name.clone());
         let share = 100. * g.cells as f64 / total as f64;
+        // Beside the name goes what the cells look like, or else the best markers: as many as
+        // there is room for, as the rest wrap out of sight.
+        let beside = match self.types_of(&g.name) {
+            _ if editing.is_some() => Vec::new(),
+            Some(types) => vec![self.type_chip(i, g, types, cx)],
+            None => genes
+                .into_iter()
+                .enumerate()
+                .map(|(k, m)| {
+                    let hint = format!(
+                        "log fold change {} · adjusted p {}",
+                        m.change.map_or("–".into(), |v| format!("{v:.2}")),
+                        m.p.map_or("–".into(), |v| format!("{v:.1e}")),
+                    );
+                    let gene = m.gene.clone();
+                    chip(
+                        ("marker", i * 100 + k),
+                        clip(&m.gene, 16),
+                        self.by.as_ref() == Some(&m.gene),
+                    )
+                    .debug_selector(move || format!("marker-{i}-{k}"))
+                    .tooltip(tip(hint))
+                    .on_mouse_down(MouseButton::Left, swallow)
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose_gene(&gene, cx)))
+                    .into_any_element()
+                })
+                .collect(),
+        };
         div()
+            .id(("group", i))
             .flex()
-            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .h(px(22.))
+            .mx(px(-6.))
+            .px(px(6.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .when(chosen, |d| d.bg(theme::sunken()))
+            .hover(|s| s.bg(theme::sunken()))
+            .tooltip(tip(format!("{share:.1}% of the cells · {does}{naming}")))
+            .child(div().flex_none().size(px(8.)).rounded_full().bg(g.hue()))
+            .child(match editing {
+                Some(field) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(4.))
+                    .rounded(px(4.))
+                    .bg(theme::surface())
+                    .border_1()
+                    .border_color(theme::border_focus())
+                    .text_size(px(11.))
+                    .on_mouse_down(MouseButton::Left, swallow)
+                    .child(field)
+                    .into_any_element(),
+                None => div()
+                    .debug_selector(move || format!("group-{i}"))
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(theme::text())
+                    .child(clip(&g.name, 30))
+                    .into_any_element(),
+            })
             .child(
                 div()
-                    .id(("group", i))
-                    .debug_selector(move || format!("group-{i}"))
-                    .group("group-row")
                     .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .h(px(22.))
-                    .mx(px(-6.))
-                    .px(px(6.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .when(chosen, |d| d.bg(theme::sunken()))
-                    .hover(|s| s.bg(theme::sunken()))
-                    .tooltip(tip(format!("{share:.1}% of the cells · {does}{naming}")))
-                    .child(div().flex_none().size(px(8.)).rounded_full().bg(g.hue()))
-                    .child(match editing {
-                        Some(field) => div()
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(4.))
-                            .rounded(px(4.))
-                            .bg(theme::surface())
-                            .border_1()
-                            .border_color(theme::border_focus())
-                            .text_size(px(11.))
-                            .on_mouse_down(MouseButton::Left, swallow)
-                            .child(field)
-                            .into_any_element(),
-                        None => div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_size(px(11.))
-                            .text_color(theme::text())
-                            .child(clip(&g.name, 30))
-                            .into_any_element(),
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(theme::MONO)
-                            .text_size(px(10.))
-                            .text_color(theme::muted())
-                            .child(thousands(g.cells)),
-                    )
-                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-                        if e.click_count() >= 2 {
-                            this.lit = None;
-                            return this.edit(Editing::Group(to_edit.clone()), window, cx);
-                        }
-                        this.compare(name.clone());
-                        // The cells in their groups again, after a gene.
-                        if on_map && this.by != this.grouping {
-                            this.by = this.grouping.clone();
-                        } else if on_map {
-                            this.lit = Some(name.clone()).filter(|n| this.lit.as_ref() != Some(n));
-                        }
-                        cx.notify();
-                    })),
+                    .flex_wrap()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(18.))
+                    .overflow_hidden()
+                    .gap(px(4.))
+                    .children(beside),
             )
-            .when(!genes.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(4.))
-                        .pl(px(16.))
-                        .pb(px(5.))
-                        .children(genes.into_iter().enumerate().map(|(k, m)| {
-                            let hint = format!(
-                                "log fold change {} · adjusted p {}",
-                                m.change.map_or("–".into(), |v| format!("{v:.2}")),
-                                m.p.map_or("–".into(), |v| format!("{v:.1e}")),
-                            );
-                            let gene = m.gene.clone();
-                            chip(
-                                ("marker", i * 100 + k),
-                                clip(&m.gene, 16),
-                                self.by.as_ref() == Some(&m.gene),
-                            )
-                            .debug_selector(move || format!("marker-{i}-{k}"))
-                            .tooltip(tip(hint))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.choose_gene(&gene, cx)),
-                            )
-                        })),
-                )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(theme::MONO)
+                    .text_size(px(10.))
+                    .text_color(theme::muted())
+                    .child(thousands(g.cells)),
+            )
+            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                if e.click_count() >= 2 {
+                    this.lit = None;
+                    return this.edit(Editing::Group(to_edit.clone()), window, cx);
+                }
+                this.compare(name.clone());
+                // The cells in their groups again, after a gene.
+                if on_map && this.by != this.grouping {
+                    this.by = this.grouping.clone();
+                } else if on_map {
+                    this.lit = Some(name.clone()).filter(|n| this.lit.as_ref() != Some(n));
+                }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// The cell type a group looks like. One that is not of half its cells is in doubt.
+    fn type_chip(
+        &self,
+        i: usize,
+        g: &Group,
+        types: &[(String, f32)],
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (label, share) = &types[0];
+        let sure = *share > 0.5;
+        let hint: Vec<_> = types
+            .iter()
+            .map(|(label, share)| format!("{label} {:.0}%", 100. * share))
+            .collect();
+        let called = [(g.name.clone(), label.clone())];
+        div()
+            .id(("type", i))
+            .debug_selector(move || format!("type-{i}"))
+            .flex()
+            .gap(px(5.))
+            .px(px(6.))
+            .h(px(18.))
+            .items_center()
+            .rounded(px(4.))
+            .text_size(px(10.5))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .when(sure, |d| d.bg(theme::sunken()).text_color(theme::text()))
+            .when(!sure, |d| d.text_color(theme::faint()))
+            .hover(|s| s.bg(theme::border()).text_color(theme::ink()))
+            .child(match sure {
+                true => clip(label, 26),
+                false => format!("{}?", clip(label, 26)),
             })
+            .child(
+                div()
+                    .text_color(theme::muted())
+                    .child(format!("{:.0}%", 100. * share)),
+            )
+            .tooltip(tip(format!(
+                "{} · press to use the first as the name",
+                hint.join(", ")
+            )))
+            .on_mouse_down(MouseButton::Left, swallow)
+            .on_click(cx.listener(move |this, _, _, cx| this.rename(&called, cx)))
             .into_any_element()
     }
 

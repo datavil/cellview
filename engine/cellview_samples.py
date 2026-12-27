@@ -1,4 +1,5 @@
-"""Fetches an example dataset from the collection Cellucid publishes on GitHub.
+"""Fetches an example dataset from the collection Cellucid publishes on GitHub, and the model
+that names cell types from CellTypist.
 
 Each is named by its Git checksum, so what arrives is what was tried with cellview, and a
 file that differs is refused. It comes into a folder beside its place and is moved there
@@ -94,6 +95,22 @@ def fetch(name: str, sha: str, target: Path, report, lists: str = LISTS, files: 
                      f"internet and try again. ({getattr(error, 'reason', error)})") from error
     finally:
         shutil.rmtree(part, ignore_errors=True)
+
+
+def fetch_model(url: str, sha: str, target: Path) -> None:
+    """Puts a model of CellTypist at `target`, if it is the one with this SHA-256."""
+    try:
+        with _open(url) as answer:
+            model = answer.read()
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+        raise Failed("The model could not be downloaded from CellTypist. Check the connection to "
+                     f"the internet and try again. ({getattr(error, 'reason', error)})") from error
+    if hashlib.sha256(model).hexdigest() != sha:
+        raise Failed("The model that arrived is not the one expected. Try again.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(f".part-{os.getpid()}-{threading.get_ident()}")
+    part.write_bytes(model)
+    os.replace(part, target)
 
 
 def _open(url: str, method: str = "GET"):

@@ -2147,6 +2147,72 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cell_types_are_suggested_and_used(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("typed");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        for _ in 0..25 {
+            click(cx, "resolution-more");
+        }
+        cx.simulate_keystrokes("secondary-r");
+        let found = until(&view, cx, "the analysis", |s| s.groups.len() > 14);
+        click(cx, "tab-0");
+
+        // Of many groups the first are listed, until the rest is asked for.
+        assert!(cx.debug_bounds("group-11").is_some());
+        assert!(cx.debug_bounds("group-12").is_none());
+        click(cx, "all-groups");
+        assert!(cx.debug_bounds("group-12").is_some());
+
+        // The model is not here, and is not fetched unasked.
+        click(cx, "suggest-types");
+        until(&view, cx, "the question", |_| true);
+        let models = settings::home().join("models");
+        let model = models.join("Immune_All_Low.pkl");
+        let start = std::time::Instant::now();
+        while cx.debug_bounds("no-model").is_none() {
+            assert!(start.elapsed() < Duration::from_secs(25), "no question");
+            until(&view, cx, "the question", |_| true);
+        }
+        assert!(!model.exists());
+        click(cx, "no-model");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::copy("engine/test_model.pkl", &model).unwrap();
+        click(cx, "suggest-types");
+        while cx.debug_bounds("type-0").is_none() {
+            assert!(start.elapsed() < Duration::from_secs(25), "no types");
+            until(&view, cx, "the types", |_| true);
+        }
+
+        // One is used as the name, then the rest of those that are likely. Groups of one name
+        // become one.
+        let kinds = ["B cells", "Monocytes", "NK cells", "Other cells"];
+        let named = |s: &Seen| {
+            s.groups
+                .iter()
+                .filter(|g| kinds.contains(&g.as_str()))
+                .count()
+        };
+        click(cx, "type-0");
+        let one = until(&view, cx, "a name", |s| named(s) == 1);
+        assert_eq!(one.groups.len(), found.groups.len());
+        assert_eq!(one.grouping.as_deref(), Some("annotation"));
+        click(cx, "use-types");
+        let all = until(&view, cx, "the names", |s| named(s) == 4);
+        assert!(all.groups.len() < 8, "{:?}", all.groups);
+        assert_eq!(all.error, None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn doublets_are_marked_and_then_removed(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

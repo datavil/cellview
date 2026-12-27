@@ -43,6 +43,10 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   page for each group.
 - **Shares of samples**: how much of each sample each group is, as bars. The Adjust panel says
   which column holds the samples, and sets their conditions side by side.
+- **Suggested cell types**: under Groups, each cluster gets the name most of its cells have by
+  CellTypist's model of human immune cells, with their share. Press a name to use it. One that
+  under half the cells have is marked with a question mark. The model (2.8 MB) is downloaded
+  only if you agree, and your data stay on your computer.
 - **Tooltips** say what a mark is. Under “Tooltips” in the Adjust panel you turn them off, choose
   their lines and decimals, and on a map of cells add any column or gene, as `total_counts, CD3E`.
 - **Between conditions**: a volcano plot of the genes that change in one group of cells, between

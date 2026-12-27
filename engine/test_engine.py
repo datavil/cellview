@@ -5,8 +5,10 @@
 
 import base64
 import functools
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,8 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 SAMPLE = HERE.parent / "samples" / "pbmc3k.h5ad"
+# Written as CellTypist writes its models, of four types and nine genes.
+MODEL = HERE / "test_model.pkl"
 
 
 class Engine:
@@ -294,6 +298,72 @@ print(top["feature_id"][:20].to_list())
     def troubles(plot):
         return {o["key"]: o["trouble"] for s in plot["options"] for o in s["options"]
                 if o.get("trouble")}
+
+    def test_cell_types_are_suggested(self):
+        import anndata
+        import numpy as np
+        from scipy.sparse import csr_matrix
+
+        model = Path(self.folder.name) / "models" / "Immune_All_Low.pkl"
+        model.unlink(missing_ok=True)
+        ask = self.engine.ask
+        self.assertEqual(ask("suggest_types", column="leiden"), {"missing": True})
+        model.parent.mkdir(exist_ok=True)
+        shutil.copy(MODEL, model)
+        types = ask("suggest_types", column="leiden")["types"]
+
+        # The model is small enough to be worked out by hand: a type is as likely as its genes
+        # are high, and the last one is what a cell without any of them is.
+        kinds = (("B cells", ("MS4A1", "CD79A", "CD79B")), ("Monocytes", ("LYZ", "S100A9", "CST3")),
+                 ("NK cells", ("NKG7", "GNLY", "GZMB")))
+        data = anndata.read_h5ad(SAMPLE)
+        counts = data.X.toarray().astype(float)
+        logs = np.log1p(counts / counts.sum(1, keepdims=True) * 1e4)
+        scores = [logs[:, [data.var_names.get_loc(g) for g in genes]].sum(1) - 5 for _, genes in kinds]
+        best = np.argmax([*scores, np.zeros(len(logs))], 0)
+        names = np.array([name for name, _ in kinds] + ["Other cells"])[best]
+        saved = Path(self.folder.name) / "types.h5ad"
+        ask("save_data", path=str(saved))
+        groups = anndata.read_h5ad(saved).obs["leiden"].astype(str)
+        label = dict(zip(data.obs_names, names, strict=True))
+        self.assertEqual(set(types), set(groups))
+        for group in set(groups):
+            of = [label[cell] for cell in groups.index[groups == group]]
+            for name, share in types[group]:
+                self.assertAlmostEqual(share, of.count(name) / len(of))
+            self.assertEqual(types[group][0][1], max(map(of.count, of)) / len(of))
+
+        # Of a file with the logarithms alone it is the same, but not where they are of something
+        # else, or of the genes of a mouse.
+        logged = data.copy()
+        logged.X = csr_matrix(logs)
+        logged.obs["group"] = names.tolist()
+        half = logged.copy()
+        half.X = csr_matrix(np.log1p(np.expm1(logs) * 5))
+        mouse = logged.copy()
+        mouse.var_names = [f"{g.capitalize()}-m" for g in mouse.var_names]
+        for file, why in ((logged, None), (half, "50,000"), (mouse, "other species")):
+            path = Path(self.folder.name) / "logged.h5ad"
+            file.write_h5ad(path)
+            ask("open", data="typed", path=str(path))
+            if why is None:
+                found = ask("suggest_types", data="typed", column="group")["types"]
+                self.assertEqual(found, {name: [[name, 1.0]] for name in set(names)})
+            else:
+                with self.assertRaisesRegex(AssertionError, why):
+                    ask("suggest_types", data="typed", column="group")
+
+    def test_only_the_model_expected_is_kept(self):
+        sys.path.insert(0, str(HERE))
+        self.addCleanup(sys.path.remove, str(HERE))
+        import cellview_samples as samples
+
+        target = Path(self.folder.name) / "fetched" / "model.pkl"
+        with self.assertRaisesRegex(samples.Failed, "not the one expected"):
+            samples.fetch_model(MODEL.as_uri(), "0" * 64, target)
+        self.assertFalse(target.exists())
+        samples.fetch_model(MODEL.as_uri(), hashlib.sha256(MODEL.read_bytes()).hexdigest(), target)
+        self.assertEqual(target.read_bytes(), MODEL.read_bytes())
 
     def test_what_tooltips_say_can_be_changed(self):
         def ask(view="embedding", **tune):
