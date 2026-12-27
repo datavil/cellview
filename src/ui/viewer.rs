@@ -34,6 +34,7 @@ use crate::ui::parts::{
 pub mod behind;
 mod closer;
 pub mod grid;
+mod pages;
 mod picking;
 
 pub const TOOLBAR: f32 = 36.;
@@ -161,6 +162,8 @@ pub struct Viewer {
     view: View,
     embedding: Option<String>,
     by: Option<String>,
+    /// What the map was coloured by, each a page to turn to.
+    pages: Vec<String>,
     grouping: Option<String>,
     genes: Vec<String>,
     chosen: Option<String>,
@@ -320,6 +323,7 @@ impl Viewer {
             view: View::Embedding,
             embedding: None,
             by: None,
+            pages: Vec::new(),
             grouping: None,
             genes: Vec::new(),
             chosen: None,
@@ -519,6 +523,7 @@ impl Viewer {
             "view": self.view.key(),
             "embedding": self.embedding,
             "by": self.by,
+            "pages": self.pages,
             "group": self.grouping,
             "chosen": self.chosen,
             "against": self.against,
@@ -541,12 +546,12 @@ impl Viewer {
         self.grouping = text("group");
         self.chosen = text("chosen");
         self.against = text("against");
-        self.genes = from["genes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|g| g.as_str().map(str::to_string))
-            .collect();
+        let names = |k: &str| -> Vec<String> {
+            let all = from[k].as_array().into_iter().flatten();
+            all.filter_map(|g| g.as_str().map(str::to_string)).collect()
+        };
+        self.genes = names("genes");
+        self.pages = names("pages");
         self.tunes = from["tunes"]
             .as_object()
             .into_iter()
@@ -663,6 +668,8 @@ impl Viewer {
         let known = |c: &Option<String>| c.as_ref().is_some_and(|c| info.kind(c).is_some());
         let genes: HashSet<&String> = info.genes.iter().collect();
         self.genes.retain(|g| genes.contains(g));
+        self.pages
+            .retain(|p| genes.contains(p) || info.kind(p).is_some());
         if !known(&self.by) && !self.by.as_ref().is_some_and(|g| genes.contains(g)) {
             self.by = info.best_grouping();
         }
@@ -972,7 +979,7 @@ impl Viewer {
         self.show(View::Embedding, cx);
     }
 
-    fn color_by(&mut self, column: String, cx: &mut Context<Self>) {
+    pub fn color_by(&mut self, column: String, cx: &mut Context<Self>) {
         let grouping = self
             .info
             .as_ref()
@@ -1025,6 +1032,7 @@ impl Viewer {
     }
 
     fn drop_gene(&mut self, gene: &str, cx: &mut Context<Self>) {
+        self.pages.retain(|p| p != gene);
         self.genes.retain(|g| g != gene);
         cx.notify();
     }
@@ -1375,6 +1383,7 @@ impl Viewer {
     /// Called for every frame, so whatever changed while one was being drawn is in the
     /// next.
     fn keep_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_page();
         if self.painted_in != self.palette_shown(cx) {
             self.regroup(cx);
         }
@@ -4544,7 +4553,10 @@ impl Viewer {
                 .left(px(16.))
                 .right(px(16.))
                 .flex()
-                .justify_center()
+                .flex_col()
+                .items_center()
+                .gap(px(5.))
+                .children(self.pager(cx))
                 .child(
                     group(pills).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 ),
@@ -5064,9 +5076,17 @@ impl Render for Viewer {
             .track_focus(&self.focus)
             // Before anything under the pointer hears of the press.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.shut = None))
-            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" && (this.picking || this.picked.is_some()) {
                     this.stop_picking(cx);
+                }
+                // Not while something is typed.
+                if this.focus.is_focused(window) && !e.keystroke.modifiers.modified() {
+                    match e.keystroke.key.as_str() {
+                        "left" => this.turn_page(-1, cx),
+                        "right" => this.turn_page(1, cx),
+                        _ => {}
+                    }
                 }
             }))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -5117,6 +5137,7 @@ impl Viewer {
             hues: self.groups.iter().map(|g| g.color.clone()).collect(),
             lit: self.lit.clone(),
             inside: self.picked.as_ref().and_then(|p| p.told()),
+            pages: self.pages.clone(),
             compared: (self.chosen.clone(), self.against.clone()),
             tune: json!(self.tunes.get(&self.view)),
             saved: self.saved.clone(),
@@ -5158,6 +5179,7 @@ pub struct Seen {
     pub lit: Option<String>,
     /// How many cells were drawn around.
     pub inside: Option<usize>,
+    pub pages: Vec<String>,
     pub compared: (Option<String>, Option<String>),
     pub tune: Value,
     pub saved: Option<PathBuf>,

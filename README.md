@@ -38,6 +38,9 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   where the part in sight stays sharp, and out to half its size.
 - **Marker genes** by Wilcoxon's test or the t-test, chosen over the groups. The list, the
   plots of markers, the volcano plot, the tables and the script all go by the one chosen.
+- **Pages**: whatever a map was coloured by stays a page of it. The dots under the plot stand
+  for them, and the arrows, or `←` and `→`, turn from one to the next. A volcano plot has a
+  page for each group.
 - **Select cells** by drawing around them on a map: press “Select cells” under it, or hold `⇧`
   and drag. A card says how many there are and which groups they are from. Kept as a group,
   they are in the column `selection`, for every plot, the markers and what is saved. A script

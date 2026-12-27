@@ -2291,6 +2291,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_map_has_a_page_for_each_of_its_colours(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("pages");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("pages.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "tab-0");
+        click(cx, "view-X_umap");
+        until(&view, cx, "the map", |s| s.picture.is_some());
+        let first = seen(&view, cx).by.unwrap();
+        assert_eq!(seen(&view, cx).pages, std::slice::from_ref(&first));
+        view.update(cx, |w, cx| {
+            w.active().clone().update(cx, |v, cx| {
+                v.color_by("CST3".into(), cx);
+            })
+        });
+        until(&view, cx, "a second page", |s| s.pages.len() == 2);
+        // Round both ways, by arrow, by key and by dot.
+        for press in ["page-on", "right", "page-back", "left", "page-0", "page-1"] {
+            let before = seen(&view, cx).by;
+            match press {
+                "left" | "right" => cx.simulate_keystrokes(press),
+                _ => click(cx, press),
+            }
+            let after = seen(&view, cx);
+            assert_ne!(after.by, before, "{press}");
+            assert_eq!(after.pages, [first.clone(), "CST3".into()]);
+        }
+        click(cx, "page-drop");
+        let left = seen(&view, cx);
+        assert_eq!((left.by, left.pages), (Some(first.clone()), vec![first]));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn a_plot_of_a_grid_can_have_its_own_colours(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;
