@@ -38,6 +38,7 @@ mod adding;
 pub mod behind;
 mod cells;
 mod closer;
+mod clusters;
 mod export;
 pub mod grid;
 mod pages;
@@ -258,6 +259,7 @@ pub struct Viewer {
     ordering: trajectory::Ordering,
     activity: active::Looking,
     choosing: cells::Choosing,
+    clustering: clusters::Clustering,
     /// The card a plot is exported from, and what was chosen in it last.
     exporting: Option<export::Exporting>,
     exported: Option<export::Choice>,
@@ -437,6 +439,7 @@ impl Viewer {
             ordering: Default::default(),
             activity: Default::default(),
             choosing: Default::default(),
+            clustering: Default::default(),
             exporting: None,
             exported: None,
             picture: None,
@@ -559,6 +562,7 @@ impl Viewer {
             self.ordering = Default::default();
             self.activity = Default::default();
             self.choosing = Default::default();
+            self.clustering = Default::default();
             self.markers_error = None;
             self.groups = Arc::default();
             self.editing = None;
@@ -574,7 +578,11 @@ impl Viewer {
             let info = self.info.as_ref();
             let first = info.is_some_and(|i| i.has_counts && i.embeddings.is_empty());
             self.choosing.forget();
-            self.reading = (self.analysing && first).then_some(behind::Page::Cells);
+            self.reading = match self.reading {
+                Some(behind::Page::Clusters) if self.clustering.staying => self.reading,
+                _ => (self.analysing && first).then_some(behind::Page::Cells),
+            };
+            self.clustering.forget();
         }
         if changed {
             (self.around, self.picked) = (None, None);
@@ -1603,6 +1611,9 @@ impl Viewer {
         if self.page() == Some(behind::Page::Cells) {
             return self.keep_choosing(cx);
         }
+        if self.page() == Some(behind::Page::Clusters) {
+            return self.keep_clustering(cx);
+        }
         if !self.can_show(self.view) {
             return;
         }
@@ -1998,7 +2009,7 @@ impl Viewer {
                         this.start_layout(cx);
                         None
                     }
-                    "cells" | "code" | "plan" | "data" => {
+                    "cells" | "clusters" | "code" | "plan" | "data" => {
                         this.reading = behind::Page::from_key(&what);
                         None
                     }
@@ -2008,6 +2019,9 @@ impl Viewer {
                     }
                     _ => None,
                 };
+                if what == "clusters" {
+                    this.find_again(cx);
+                }
                 if what == "cells" {
                     // With some to be left out.
                     this.use_suggested(cx);
@@ -5751,6 +5765,7 @@ impl Viewer {
             groups: self.groups.iter().map(|g| g.name.clone()).collect(),
             passing: self.passing,
             leaving: self.leaving(),
+            clusters: self.clusters_seen(),
             zoom: self.zoom,
             error: self
                 .error
@@ -5813,6 +5828,9 @@ impl Viewer {
         if self.page() == Some(behind::Page::Cells) {
             return self.cells_settled();
         }
+        if self.page() == Some(behind::Page::Clusters) {
+            return self.clusters_settled();
+        }
         let done = self.picture.is_some() || self.refused.is_some() || !self.can_show(self.view);
         let still = self.drawing.is_none() && self.closing_in.is_none();
         self.busy.is_none() && still && !self.finding && done
@@ -5831,6 +5849,8 @@ pub struct Seen {
     pub passing: Option<usize>,
     /// How many cells the first step says would go.
     pub leaving: Option<usize>,
+    /// How many clusters each map of that step has, and how firm those in use are.
+    pub clusters: (Vec<usize>, Vec<f64>),
     pub zoom: f32,
     pub error: Option<String>,
     pub picture: Option<String>,

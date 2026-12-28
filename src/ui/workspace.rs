@@ -1493,6 +1493,47 @@ mod tests {
     }
 
     #[gpui::test]
+    fn clusters_are_compared_before_they_are_used(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("finely");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("finely.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the cells", |s| s.leaving.is_some());
+        // There are no clusters to compare yet.
+        assert!(cx.debug_bounds("view-clusters").is_none());
+        click(cx, "analyse");
+        let made = until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+
+        click(cx, "view-clusters");
+        let now = until(&view, cx, "the maps", |s| s.clusters.0.len() == 5);
+        assert_eq!(now.clusters.0[2], made.groups.len());
+        assert!(now.clusters.0.is_sorted() && now.clusters.0[0] < now.clusters.0[4]);
+        // Nothing is looked for again until it is told to.
+        assert_eq!(now.clusters.1, Vec::<f64>::new());
+        click(cx, "find-again");
+        let now = until(&view, cx, "them again", |s| !s.clusters.1.is_empty());
+        assert_eq!(now.clusters.1.len(), made.groups.len());
+        assert!(now.clusters.1.iter().all(|firm| (0. ..=1.).contains(firm)));
+
+        // One that is looked at changes nothing until it is used.
+        click(cx, "resolution-2.0");
+        let now = until(&view, cx, "the finer ones", |_| true);
+        assert_eq!((now.params.resolution, now.groups), (1., made.groups));
+        let finer = now.clusters.0[4];
+        click(cx, "use-clusters");
+        let now = until(&view, cx, "them in use", |s| s.groups.len() == finer);
+        assert_eq!((now.params.resolution, now.error), (2., None));
+        // The step stays, and what was said of the clusters before is not said of these.
+        assert!(cx.debug_bounds("page-clusters").is_some());
+        assert_eq!((now.clusters.0[4], now.clusters.1.len()), (finer, 0));
+    }
+
+    #[gpui::test]
     fn the_sample_is_analysed_and_looked_at(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

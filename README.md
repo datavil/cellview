@@ -34,6 +34,12 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   give the share expected: in all cells together or within each sample, to be marked or removed.
 - **Analysis** in one press: normalisation, variable genes, PCA, neighbours, UMAP and
   Leiden clusters. The clusters can be found again at another resolution without the rest.
+- **How finely to split the cells** is the step “Clusters” in the Analysis tab, there once the analysis was run.
+  It shows the map at five resolutions side by side, each with the clusters you would get. Press one to see it
+  large, and use it if you like it. “Look for them again” finds the clusters in use anew with fewer and more
+  variable genes, components and neighbours and at resolutions nearby, one change at a time. It then says how much
+  of each cluster stayed the same (the cells in both, of all in either): firm from 85%, loose below 60%, in the middle
+  of all that was tried. It also says which clusters become one, and with which settings. Your analysis stays as it is.
   Samples can be corrected for with Harmony: choose the column that names them. That moves
   the map and the clusters, and leaves the values of the genes as they are.
   Numbers that name clusters or samples, as in `seurat_clusters`, are read as groups.

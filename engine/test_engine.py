@@ -246,6 +246,71 @@ class TestEngine(unittest.TestCase):
         self.assertEqual((lost["cells"], lost["missing"]), (62, 0))
         self.assertGreater(len(lost["places"]), 40)
 
+    def test_a_resolution_is_seen_before_it_is_used(self):
+        path = Path(self.folder.name) / "seen.h5ad"
+        shutil.copy(SAMPLE, path)
+        ask = functools.partial(self.engine.ask, data="seen")
+        ask("open", path=str(path))
+        with self.assertRaisesRegex(AssertionError, "Run the analysis first"):
+            ask("preview", resolution=1)
+        ask("analyse", params=TUTORIAL)
+        now = ask("groups", column="leiden")["groups"]
+        shown = ask("preview", resolution=1)
+        self.assertEqual([(c["name"], c["cells"], c["color"]) for c in shown["clusters"]],
+                         [(g["name"], g["cells"], g["color"]) for g in now])
+        self.assertEqual(len(shown["places"]), len(shown["of"]))
+        self.assertEqual(shown["places"], sorted(set(shown["places"])))
+        self.assertEqual(set(shown["of"]), set(range(len(now))))
+
+        # Those seen are those that come out, and seeing them changed nothing.
+        finer = ask("preview", resolution=2)["clusters"]
+        self.assertEqual(ask("groups", column="leiden")["groups"], now)
+        self.assertGreater(len(finer), len(now))
+        # Each of the colours now is still there, and no two have the same.
+        self.assertEqual(len({c["color"] for c in finer}), len(finer))
+        self.assertTrue({g["color"] for g in now} <= {c["color"] for c in finer})
+        coarse = ask("preview", resolution=0.4, palette="brewer:Set2")["clusters"]
+        self.assertLess(len(coarse), len(now))
+        ask("name", column="leiden", names={"0": "T cells"})
+        self.assertEqual(ask("preview", resolution=1)["clusters"][0]["called"], "T cells")
+        self.assertEqual(ask("preview", resolution=2)["clusters"][0]["called"], None)
+        ask("cluster", resolution=2)
+        made = ask("groups", column="leiden")["groups"]
+        self.assertEqual([(c["name"], c["cells"]) for c in finer], [(g["name"], g["cells"]) for g in made])
+
+    def test_clusters_are_looked_for_again_with_other_settings(self):
+        import cytoplex as cp
+
+        path = Path(self.folder.name) / "again.h5ad"
+        shutil.copy(SAMPLE, path)
+        ask = functools.partial(self.engine.ask, data="again")
+        ask("open", path=str(path))
+        ask("analyse", params=TUTORIAL)
+        first = ask("find_again", which=0)
+        self.assertEqual((first["of"], first["name"]), (8, "1,000 variable genes"))
+        tried = [first] + [ask("find_again", which=i) for i in range(1, 8)]
+        self.assertEqual(len({one["name"] for one in tried}), 8)
+
+        def clusters():
+            store = next(self.home_of(path).glob("analysis-*.cpx"))
+            table = cp.scan(store).cells.to_polars()
+            return dict(zip(table["cell_id"], table["leiden"].cast(str)))
+
+        # What is told is what an analysis with that setting finds, by the sets of cells.
+        def sets(of):
+            return {name: {cell for cell, one in of.items() if one == name} for name in set(of.values())}
+
+        old = sets(clusters())
+        ask("analyse", params={**TUTORIAL, "n_top_genes": 1000})
+        new = sets(clusters())
+        self.assertEqual(first["clusters"], len(new))
+        for name, cells in old.items():
+            likest = max(len(cells & other) / len(cells | other) for other in new.values())
+            self.assertAlmostEqual(first["kept"][name], likest, 6)
+        joined = [sorted((n for n, cells in old.items() if 2 * len(cells & other) > len(cells)), key=int)
+                  for other in new.values()]
+        self.assertEqual(sorted(first["joined"]), sorted(j for j in joined if len(j) > 1))
+
     def test_markers_find_the_known_cell_types(self):
         found = self.engine.ask("markers", column="leiden")["markers"]
         tops = [{g["gene"] for g in m["genes"][:15]} for m in found]

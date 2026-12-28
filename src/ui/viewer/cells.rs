@@ -6,7 +6,7 @@ use super::*;
 
 /// The size of a bar's plot, and of the picture of the cells.
 const BARS_HIGH: f32 = 122.;
-const PLACES_WIDE: f32 = 372.;
+pub(super) const PLACES_WIDE: f32 = 372.;
 
 /// What the cells are like, as the engine measured them.
 #[derive(Debug, serde::Deserialize)]
@@ -474,7 +474,7 @@ impl Viewer {
                 )
         });
         let (wide, high) = (measures.wide, measures.high);
-        let all = runs(&measures.places, wide);
+        let all = runs(&measures.places, &[], wide);
         let red = leaving.map(|l| l.places.clone()).unwrap_or_default();
         let paint = move |place: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
             let unit = place.size.width / wide as f32;
@@ -482,7 +482,7 @@ impl Viewer {
                 // Counted from the bottom, as a plot is.
                 place.origin + point(unit * x as f32, unit * (high - 1 - y) as f32)
             };
-            for &(x, y, long) in &all {
+            for &(x, y, long, _) in &all {
                 let dot = size(unit * (long as f32 + 0.6), unit * 1.6);
                 window.paint_quad(gpui::fill(Bounds::new(at(x, y), dot), theme::faint()));
             }
@@ -536,21 +536,27 @@ impl Viewer {
 }
 
 /// Reads an answer, or says why there is none.
-fn read<T: serde::de::DeserializeOwned>(value: Result<Value, Failure>) -> Result<T, SharedString> {
+pub(super) fn read<T: serde::de::DeserializeOwned>(
+    value: Result<Value, Failure>,
+) -> Result<T, SharedString> {
     let value = value.map_err(|f| SharedString::from(f.error))?;
     serde_json::from_value(value)
         .map_err(|e| format!("The engine said something unexpected: {e}").into())
 }
 
 /// Places that follow each other in a row, each as one: where it starts and how long it is. A
-/// map of many cells is mostly these, and is drawn in a fraction of the pieces.
-fn runs(places: &[u32], wide: u32) -> Vec<(u32, u32, u32)> {
-    let mut out: Vec<(u32, u32, u32)> = Vec::new();
-    for place in places {
+/// map of many cells is mostly these, and is drawn in a fraction of the pieces. Those of
+/// different groups, if `of` says of which they are, are not one.
+pub(super) fn runs(places: &[u32], of: &[u32], wide: u32) -> Vec<(u32, u32, u32, u32)> {
+    let mut out: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for (i, place) in places.iter().enumerate() {
+        let of = of.get(i).copied().unwrap_or(0);
         let (x, y) = (place % wide, place / wide);
         match out.last_mut() {
-            Some((start, row, long)) if *row == y && *start + *long == x => *long += 1,
-            _ => out.push((x, y, 1)),
+            Some((start, row, long, last)) if (*row, *last, *start + *long) == (y, of, x) => {
+                *long += 1
+            }
+            _ => out.push((x, y, 1, of)),
         }
     }
     out
@@ -575,8 +581,13 @@ mod tests {
     fn places_side_by_side_are_drawn_as_one() {
         // The end of a row and the start of the next are not beside each other.
         assert_eq!(
-            runs(&[1, 2, 3, 7, 9, 10], 10),
-            [(1, 0, 3), (7, 0, 1), (9, 0, 1), (0, 1, 1)]
+            runs(&[1, 2, 3, 7, 9, 10], &[], 10),
+            [(1, 0, 3, 0), (7, 0, 1, 0), (9, 0, 1, 0), (0, 1, 1, 0)]
+        );
+        // Nor are those of two groups one.
+        assert_eq!(
+            runs(&[1, 2, 3], &[4, 4, 5], 10),
+            [(1, 0, 2, 4), (3, 0, 1, 5)]
         );
     }
 }

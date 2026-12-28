@@ -33,4 +33,6 @@ the pathways and regulators that are active in each group, told by the genes of 
 one bar at the top for the menus and the tabs, with the button of each panel on its side, and
 a card to export a plot from in seven formats, at the size, resolution and background you set, with a picture of it, and
 a first step for the analysis, “Cells”, where the cutoffs are lines to drag, with the cells they would leave out counted by reason and
-shown on the map as the lines move.
+shown on the map as the lines move, and
+a step for the clusters, where five resolutions are shown side by side on the map before one is used, and the clusters are looked
+for again with other settings on request, to tell which are firm and which are loose.

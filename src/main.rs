@@ -162,6 +162,7 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
                     if [
                         "analysis-tab",
                         "cells",
+                        "clusters",
                         "code",
                         "plan",
                         "data",

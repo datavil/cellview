@@ -1,6 +1,7 @@
 //! What is behind the plots of the analysis: the code its settings write, how Cytoplex would
 //! run it, and what the data are made of. Each is read in a window of its own over the stage.
-//! The step that chooses the cells is a page too, first in the row, and drawn by `cells`.
+//! The steps that choose the cells and the clusters are pages too, first in the row, and drawn by
+//! `cells` and `clusters`.
 
 use super::*;
 use crate::data::Part;
@@ -8,17 +9,30 @@ use crate::data::Part;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Page {
     Cells,
+    Clusters,
     Code,
     Plan,
     Data,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Cells, Page::Code, Page::Plan, Page::Data];
+    const ALL: [Page; 5] = [
+        Page::Cells,
+        Page::Clusters,
+        Page::Code,
+        Page::Plan,
+        Page::Data,
+    ];
+
+    /// Whether it is a step of the analysis, and not what is behind it.
+    fn is_step(self) -> bool {
+        matches!(self, Page::Cells | Page::Clusters)
+    }
 
     pub(super) fn key(self) -> &'static str {
         match self {
             Page::Cells => "cells",
+            Page::Clusters => "clusters",
             Page::Code => "code",
             Page::Plan => "plan",
             Page::Data => "data",
@@ -32,6 +46,7 @@ impl Page {
     fn label(self) -> &'static str {
         match self {
             Page::Cells => "Cells",
+            Page::Clusters => "Clusters",
             Page::Code => "Code",
             Page::Plan => "Plan",
             Page::Data => "Data",
@@ -41,6 +56,7 @@ impl Page {
     fn about(self) -> &'static str {
         match self {
             Page::Cells => "Which cells to keep",
+            Page::Clusters => "How finely to split the cells",
             Page::Code => "What the settings run, in Python",
             Page::Plan => "How Cytoplex would run it, first to last",
             Page::Data => "What the data are made of now",
@@ -62,6 +78,11 @@ impl Viewer {
     fn has_page(&self, page: Page) -> bool {
         match page {
             Page::Cells => self.info.as_ref().is_some_and(|i| i.has_counts),
+            // Its clusters are found on the graph of the analysis and drawn on its map.
+            Page::Clusters => self
+                .info
+                .as_ref()
+                .is_some_and(|i| i.analysed && i.has_graph && !i.embeddings.is_empty()),
             Page::Code => self.code.is_some(),
             Page::Plan => self.plan.is_some(),
             Page::Data => self.sketch.is_some(),
@@ -74,12 +95,12 @@ impl Viewer {
             .filter(|page| self.analysing && self.busy.is_none() && self.has_page(*page))
     }
 
-    /// The ways there: to the first step, before the plots over the view, or to the others, at
-    /// the end of that row.
-    pub(super) fn pages(&self, first: bool, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    /// The ways there: to the steps, before the plots over the view, or to the others, at the
+    /// end of that row.
+    pub(super) fn pages(&self, steps: bool, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let there = Page::ALL.into_iter().filter(|p| self.has_page(*p));
         there
-            .filter(|page| (*page == Page::Cells) == first)
+            .filter(|page| page.is_step() == steps)
             .map(|page| {
                 let standing = if self.page() == Some(page) {
                     Standing::Shown
@@ -109,6 +130,7 @@ impl Viewer {
         };
         let (inside, action) = match page {
             Page::Cells => return self.choose_cells(cx),
+            Page::Clusters => return self.choose_clusters(cx),
             Page::Code => {
                 let code = self.code.as_deref().unwrap_or_default();
                 (

@@ -67,6 +67,10 @@ METRICS = ("n_genes_by_counts", "total_counts", "pct_counts_mt")
 SYMBOLS = ("feature_name", "gene_symbols", "gene_symbol", "gene_names", "gene_name", "SYMBOL")
 # The cutoffs for cells, by their names among the settings.
 CUTOFFS = ("min_genes", "max_genes", "max_mito")
+# What is varied to see whether clusters are found again, how it is called, and how many times as
+# much is tried.
+VARIED = (("n_top_genes", "{:,} variable genes", (0.5, 1.5)), ("n_components", "{} components", (0.6, 0.4)),
+          ("n_neighbors", "{} neighbours", (2 / 3, 2)), ("resolution", "resolution {}", (0.8, 1.2)))
 # How many bars the measures of the cells have, and the picture their places are given in, which
 # is drawn small: cells that share a place there are drawn once, however many there are.
 BARS, WIDE, HIGH = 48, 300, 200
@@ -1922,34 +1926,43 @@ class Dataset:
         return {"bars": bars, "map": on, "wide": WIDE, "high": HIGH,
                 "places": _places(at), "missing": table.height - len(rows)}
 
+    def _on_map(self, high: int):
+        """The map cells are drawn on in a small picture of WIDE by so many, which of the cells shown
+        have a place on it, and those places. None where there is no map."""
+        import numpy as np
+
+        if not (maps := self.maps()):
+            return None
+        room = np.array([WIDE - 1, high - 1])
+        at = self.shown.embedding(maps[0]).to_numpy()[:, :2].astype(float)
+        there = np.isfinite(at).all(axis=1)
+        at = at[there]
+        low, size = at.min(axis=0), np.maximum(np.ptp(at, axis=0), 1e-9)
+        # As far across as down, and in the middle.
+        scale = float((room / size).min())
+        at = (at - low) * scale + (room - size * scale) / 2
+        return maps[0], np.flatnonzero(there), at.round().astype(int)
+
     def _drawn_at(self):
         """The map cells that may go are shown on, the rows of `quality` that are on it, and
-        their places in a picture of WIDE by HIGH. Without a map it is their counts and genes."""
+        their places there. Without a map it is their counts and genes."""
         import numpy as np
         import polars as pl
 
         if self.drawn_at is not None and self.drawn_at[0] is self.shown:
             return self.drawn_at[1]
-        table, maps = self.quality(), self.maps()
-        room = np.array([WIDE - 1, HIGH - 1])
-        if maps:
-            on = maps[0]
+        table = self.quality()
+        if (found := self._on_map(HIGH)) is not None:
+            on, there, at = found
             row = dict(zip(table["cell_id"], range(table.height)))
-            rows = np.array([row[cell] for cell in self.shown.cell_ids()], dtype=int)
-            at = self.shown.embedding(on).to_numpy()[:, :2].astype(float)
-            there = np.isfinite(at).all(axis=1)
-            rows, at = rows[there], at[there]
-            low, size = at.min(axis=0), np.maximum(np.ptp(at, axis=0), 1e-9)
-            # As far across as down, and in the middle.
-            scale = float((room / size).min())
-            at = (at - low) * scale + (room - size * scale) / 2
+            rows = np.array([row[cell] for cell in self.shown.cell_ids()], dtype=int)[there]
         else:
             on, rows = None, np.arange(table.height)
             at = table.select(pl.col("total_counts", "n_genes_by_counts").cast(pl.Float64)).to_numpy()
-            at = at / np.maximum(at.max(axis=0), 1.0) * room
-        found = (on, rows, at.round().astype(int))
-        self.drawn_at = (self.shown, found)
-        return found
+            at = at / np.maximum(at.max(axis=0), 1.0) * np.array([WIDE - 1, HIGH - 1])
+            at = at.round().astype(int)
+        self.drawn_at = (self.shown, (on, rows, at))
+        return self.drawn_at[1]
 
     def lost(self, params: dict) -> dict:
         """The cells the cutoffs would leave out: how many by each, and where they are drawn."""
@@ -2289,6 +2302,102 @@ class Dataset:
         self._settle()
         self._save(store)
         return self.info()
+
+    def _clusters_now(self):
+        """The cluster of each cell in the analysis shown, which others are compared with."""
+        if self.params is None or not self.has_graph():
+            raise Problem("There are no clusters yet. Run the analysis first.")
+        return self.atlas.pull("leiden").cast(str)
+
+    def preview(self, resolution: float, palette: str | None) -> dict:
+        """The clusters at another resolution, and where they are on a small map. It is the code of
+        `cluster` that finds them, so these are the ones that come out. Nothing is kept."""
+        import numpy as np
+        import polars as pl
+        from cellestial.util.utilities import _CATEGORY_COLORS
+
+        now = self._clusters_now()
+        found = self._planned(["plan = atlas" + self.leiden(resolution)], self.atlas).pull("leiden").cast(str)
+        # A cluster has the colour of the one now that it shares the most cells with, each once.
+        shared = pl.DataFrame({"new": found, "old": now}).group_by("new", "old").len()
+        colors = {g["name"]: g["color"] for g in self.groups("leiden", palette)}
+        given: dict[str, str] = {}
+        for new, old, _ in shared.sort("len", "new", "old", descending=[True, False, False]).iter_rows():
+            if new not in given and old in colors:
+                given[new] = colors.pop(old)
+        others = colors_of(palette, MANY) if known(palette, "groups") else _CATEGORY_COLORS
+        used = set(given.values())
+        others = [color for color in others if color not in used] or list(others)
+        sizes = dict(found.value_counts().iter_rows())
+        order = sorted(sizes, key=int)
+        for i, new in enumerate(name for name in order if name not in given):
+            given[new] = others[i % len(others)]
+        _, there, at = self._on_map(WIDE)
+        of = found.replace_strict(order, range(len(order)), return_dtype=pl.Int64).to_numpy()[there]
+        # Where several share a place, the most have it.
+        spots = pl.DataFrame({"place": at[:, 1] * WIDE + at[:, 0], "of": of}).group_by("place", "of").len()
+        spots = spots.sort("place", "len", "of", descending=[False, True, False]).unique(
+            "place", keep="first", maintain_order=True)
+        names = self.names.get("leiden", {}) if found.equals(now) else {}
+        return {
+            "wide": WIDE, "high": WIDE,
+            "places": spots["place"].to_list(), "of": spots["of"].to_list(),
+            "clusters": [
+                {"name": name, "called": names.get(name) or None, "cells": sizes[name], "color": given[name],
+                 "at": np.median(at[of == i], axis=0).tolist() if (of == i).any() else None}
+                for i, name in enumerate(order)
+            ],
+        }
+
+    def _variations(self) -> list[tuple[str, list[str]]]:
+        """Other settings one might as well have chosen, each by its name and the code from the
+        variable genes to the clusters. The cells and their values stay, and no map is made."""
+        p = {**DEFAULTS, **self.params}
+
+        def code(p: dict) -> list[str]:
+            lines = self.steps(p)
+            first = next(i for i, line in enumerate(lines) if line.startswith("    .hvg("))
+            rest = [line for line in lines[first:] if not line.startswith("    .umap(")]
+            return ["plan = (", "    atlas", *rest]
+
+        out, seen = [], [code(p)]
+        for key, name, times in VARIED:
+            for by in times:
+                value = round(p[key] * by, 2) if key == "resolution" else max(round(p[key] * by), 2)
+                made = code({**p, key: value})
+                # No more is taken than the data have, so it can be what was done already.
+                if made not in seen:
+                    seen.append(made)
+                    out.append((name.format(value), made))
+        return out
+
+    def find_again(self, which: int) -> dict:
+        """Finds the clusters with one of `_variations`, and says how much each of those now is
+        the same there: the cells it shares with its likest, of all that are in either (Jaccard)."""
+        import polars as pl
+        from cytoplex.errors import CytoplexError
+
+        now, variations = self._clusters_now(), self._variations()
+        name, code = variations[which]
+        out = {"of": len(variations), "name": name, "clusters": 0, "kept": {}, "joined": []}
+        try:
+            found = self._planned(code, self.atlas).pull("leiden").cast(str)
+        except CytoplexError as error:
+            # Such as too few cells for so many neighbours. The others can still tell.
+            print(f"the clusters were not found with {name}: {error}", file=sys.stderr)
+            return out
+        both = pl.DataFrame({"old": now, "new": found})
+        shared = both.group_by("old", "new").len("both").with_columns(
+            old_size=pl.col("both").sum().over("old"), new_size=pl.col("both").sum().over("new"))
+        alike = pl.col("both") / (pl.col("old_size") + pl.col("new_size") - pl.col("both"))
+        out["clusters"] = found.n_unique()
+        out["kept"] = dict(shared.group_by("old").agg(alike.max()).iter_rows())
+        # Those that have most of their cells in the same one.
+        most = shared.filter(pl.col("both") * 2 > pl.col("old_size"))
+        for olds in most.group_by("new").agg("old").sort("new")["old"].to_list():
+            if len(olds) > 1:
+                out["joined"].append(sorted(olds, key=int))
+        return out
 
     def name_groups(self, column: str, names: dict[str, str]) -> dict:
         if column == self.picked_in:
@@ -4159,6 +4268,10 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.measures()
     if op == "lost":
         return data.lost(request["params"])
+    if op == "preview":
+        return data.preview(request["resolution"], request.get("palette"))
+    if op == "find_again":
+        return data.find_again(request["which"])
     if op == "passing":
         params = request["params"]
         cells = data.passing(params) if data.counts is not None else None
