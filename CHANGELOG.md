@@ -19,4 +19,6 @@ variable genes found in three ways and neighbours by two distances, and what is
 said of a point, bar, box or tile under the pointer beside its colour, with any column or gene you add, and a search for genes
 and columns that opens over the plot with ⌘F, and a bar that opens with ⌘L to find any layer, scale or
 theme to add to a plot, by its name or by what it does, and
-every file opening again with the tabs, plots and settings it was left with.
+every file opening again with the tabs, plots and settings it was left with, and
+notes that say which layer was taken for the counts, whether values are certain to be logarithms, and
+what `.raw` holds, which is read where its genes are the same.

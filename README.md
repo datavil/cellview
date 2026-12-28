@@ -14,6 +14,10 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   section (`spatial`) is drawn as in its picture, the right way up and to scale. A sample,
   PBMC 3k, is built in. Four more are downloaded when first opened (7 to 37 MB): the pancreas
   with RNA velocities, a brain section, blood with and without interferon, and PBMC 10k.
+- **Says what it took for what.** Raw counts and logarithms are told from the numbers, not from
+  the names of layers. Where that is not certain, or a layer such as `spliced` had to do for the
+  counts, a note says so. Unspliced and ambiguous counts are never taken for the counts. Counts or
+  log values kept in `.raw` are read if the genes are the same; else a note says what is there.
 - **One window, one dataset.** The Analysis tab is always there, with the cutoffs, the steps
   and the plots they are judged by. The tabs after it are for plots, each with its own genes,
   settings and grid; the one in front has its name, the others an icon. The analysis, the cutoffs and the names of groups are the same in all. Opening

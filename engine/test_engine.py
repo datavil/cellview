@@ -1703,6 +1703,51 @@ print(top["feature_id"][:20].to_list())
         self.assertEqual(info["layer_kind"], "log")
         self.assertIn("X is taken for log-normalised values", " ".join(info["notes"]))
 
+    def test_what_raw_holds_is_read_or_said(self):
+        import anndata
+
+        def processed(data):
+            data.X = self.normalised(data.X).log1p()
+            data.raw = data
+            data = data[:, ::20].copy()
+            data.X = data.X.toarray() - data.X.toarray().mean(axis=0)
+            return data
+
+        path, info = self.made_of_sample("processed", processed)
+        self.assertEqual((info["layers"], len(info["genes"])), ([{"name": "X", "kind": "scaled"}], 1637))
+        said = "not shown: log-normalised values of 32,738 genes, beside the 1,637 read here"
+        self.assertIn(said, " ".join(info["notes"]))
+        folder = path.with_suffix(".zarr")
+        anndata.read_h5ad(path).write_zarr(folder)
+        for name in ("folder", "folder_again"):
+            info = self.engine.ask("open", data=name, path=str(folder))
+            self.assertIn(said, " ".join(info["notes"]))
+
+        def counted(by_gene):
+            def change(data):
+                if by_gene:
+                    data.X = data.X.tocsc()
+                data.raw = data
+                data.X = self.normalised(data.X.tocsr()).log1p()
+            return change
+
+        # Counts of the same genes are read, and the analysis starts from them.
+        path, info = self.made_of_sample("counted", counted(False))
+        self.assertTrue(info["has_counts"])
+        self.assertEqual(info["layer"], "X")
+        self.assertIn("raw counts in .raw are read as well", " ".join(info["notes"]))
+        self.made_of_sample("plain", lambda data: None)
+        ask = lambda data: self.engine.ask("suggest", data=data)  # noqa: E731
+        self.assertEqual(ask("counted"), ask("plain"))
+        self.assertEqual(self.engine.ask("analyse", data="counted", params={})["layer"], "log1p")
+        script = Path(self.folder.name) / "counted.py"
+        self.engine.ask("save_script", data="counted", spec=spec("sizes"), path=str(script))
+        self.assertIn('raw_layer="raw"', script.read_text("utf-8"))
+        # Cytoplex reads none that is stored gene by gene.
+        info = self.made_of_sample("by_gene", counted(True))[1]
+        self.assertFalse(info["has_counts"])
+        self.assertIn("not shown: raw counts of as many genes", " ".join(info["notes"]))
+
     def with_samples(self, name, of):
         """The sample with a column that says where each cell is from."""
         import anndata

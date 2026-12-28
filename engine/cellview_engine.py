@@ -85,8 +85,9 @@ PHASES, PHASED = "Cell cycle", ("S_score", "G2M_score", "phase")
 # Layers that hold only a part of what was counted, and never the counts of a cell: what velocities
 # are made of, by the names velocyto, STARsolo and kallisto give it.
 PARTS = ("ambiguous", "unspliced", "nascent")
-# Layers whose whole numbers are the counts by their name. X is what the file is about.
-COUNTED = ("counts", "raw_counts", "X")
+# Layers whose whole numbers are the counts by their name. X is what the file is about, and raw is
+# what cellview calls the counts it finds in .raw.
+COUNTED = ("counts", "raw_counts", "X", "raw")
 # What the column of the samples is likely called, that of their conditions, and the condition
 # the others are compared with.
 SAMPLES = "sample|donor|patient|subject|individual|mouse|animal|replicate|batch|orig.?ident"
@@ -326,6 +327,37 @@ def layer_kind(blocks) -> tuple[str, bool]:
     return "normalized" if logged is False else "log", logged is not None
 
 
+# What the kinds are called in a note.
+KINDS = {"counts": "raw counts", "log": "log-normalised values", "scaled": "scaled values",
+         "normalized": "values that were not logged"}
+
+
+def raw_of(path: Path) -> tuple[int, str, bool] | None:
+    """What anndata keeps in .raw of a file: of how many genes, and what kind of values."""
+    import anndata
+    import h5py
+
+    if path.is_dir():
+        import zarr
+
+        opened = contextlib.nullcontext(zarr.open_group(path, mode="r"))
+    else:
+        opened = h5py.File(path, "r")
+    with opened as file:
+        # Before its version 0.8, anndata wrote it as raw.X.
+        values = file["raw/X"] if "raw" in file and "X" in file["raw"] else file.get("raw.X")
+        if values is None:
+            return None
+        if not hasattr(values, "shape"):
+            values = anndata.io.sparse_dataset(values)
+        cells, genes = values.shape
+        if getattr(values, "format", "csr") != "csr":
+            # Stored gene by gene: some cells of it cannot be had without reading all.
+            values = anndata.io.read_elem(values.group)
+        blocks = (values[at:at + 512] for at in range(0, cells, 512))
+        return genes, *layer_kind(blocks)
+
+
 def is_store(path: Path) -> bool:
     """Whether Cytoplex wrote this: one file, or a folder before its version 0.4."""
     return (path / "schema.json").is_file() or (path.suffix.lower() == ".cpx" and path.is_file())
@@ -383,6 +415,7 @@ class Dataset:
         # The file without its velocities, which the analysis starts from.
         self.start = None
         self._name_layers()
+        self._read_raw()
         self.counts = self._first("counts", COUNTED)
         self._note_kinds()
         self.atlas = self.raw
@@ -509,6 +542,41 @@ class Dataset:
                 self.kinds = {("X" if n == "counts" else n): k for n, k in self.kinds.items()}
                 self.unsure = {"X" if n == "counts" else n for n in self.unsure}
 
+    def _read_raw(self) -> None:
+        """Read .raw as a layer where it is of the same genes and has what the layers have not.
+        Cytoplex takes no other, so of any else it is said what is there."""
+        import cytoplex as cp
+        from cytoplex.errors import CytoplexError
+
+        if self.format not in ("H5AD", "Zarr"):
+            return
+        try:
+            there = raw_of(self.path)
+        except Exception as error:  # noqa: BLE001 (what is beside the data is no reason to fail)
+            print(f".raw could not be read: {error}", file=sys.stderr)
+            self.notes.append("The file has a .raw, which could not be read and is not shown.")
+            return
+        if there is None:
+            return
+        genes, kind, certain = there
+        here = self.raw.count_features()
+        wanted = kind in ("counts", "log") and certain and self._first(kind) is None
+        if wanted and genes == here and self.source == self.path and "raw" not in self.kinds:
+            arguments = {**self.scan_arguments, "raw_layer": "raw"}
+            try:
+                self.raw = cp.scan(self.source, **arguments)
+            except CytoplexError as error:
+                print(f".raw is not read as a layer: {error}", file=sys.stderr)
+            else:
+                self.scan_arguments, self.kinds["raw"] = arguments, kind
+                self.notes.append(f"The {KINDS[kind]} in .raw are read as well, as the layer raw.")
+                return
+        of = "as many genes" if genes == here else f"{genes:,} genes, beside the {here:,} read here"
+        note = f"The file also has a .raw, which is not shown: {KINDS[kind]} of {of}."
+        if wanted or genes != here:
+            note += " To work with those, save adata.raw.to_adata() as a file and open that."
+        self.notes.append(note)
+
     def _note_kinds(self) -> None:
         """Say what was taken for the counts or the logarithms without being certain of it."""
         if self.counts is not None and self.counts not in COUNTED:
@@ -590,7 +658,7 @@ class Dataset:
 
     def _note_other_start(self, state: dict) -> None:
         """Say when the last analysis was made from another layer than it would be now."""
-        whole = [n for n, k in self.kinds.items() if k == "counts"]
+        whole = [n for n, k in self.kinds.items() if k == "counts" and n != "raw"]
         # A cellview that did not write it down took the first with whole numbers.
         usual = next((n for n in ("counts", "raw_counts") if n in whole), whole[0] if whole else None)
         before = state.get("counts", usual)
