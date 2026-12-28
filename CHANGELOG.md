@@ -39,4 +39,5 @@ shown on the map as the lines move, and
 for again with other settings on request, to tell which are firm and which are loose, and
 further analyses listed by the question each answers, with what the data lack for those they cannot answer, and
 the methods of the analysis in words for a paper, with the works to cite. Two runs are compared side by side, and the one before can be taken up
-again. The plots of the Analysis tab are in a list beside the view, and are adjusted at the right as the others are.
+again. The plots of the Analysis tab are in a list beside the view, and are adjusted at the right as the others are. The halo
+around the names on a map can be made wider or left out.

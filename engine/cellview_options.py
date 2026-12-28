@@ -118,7 +118,8 @@ def layer_details(view: str, facts: dict) -> list[dict]:
                number("contours_bins", "Levels", None, 2, 40, 1, start=10)),
         *under("names",
                number("names_size", "Size", 12, 4, 40, 1),
-               color("names_color", "Colour", None)),
+               color("names_color", "Colour", None),
+               number("names_halo", "Halo width", 0.5, 0.0, 5.0, 0.1)),
         *under("points", *points),
         *under("box",
                number("box_width", "Width", 0.12, 0.02, 1.0, 0.02),
@@ -859,6 +860,8 @@ def _arguments(view: str, tune: dict) -> dict:
         out["ondata_size"] = tune["names_size"]
     if "names_color" in tune:
         out["ondata_color"] = tune["names_color"]
+    if "names_halo" in tune:
+        out["halo_width"] = tune["names_halo"]
     if view == "markers" and "ncol" in tune:
         out["ncol"] = tune["ncol"]
     return out
