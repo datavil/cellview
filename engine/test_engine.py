@@ -8,6 +8,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -82,6 +83,12 @@ TUNE = {"title": "It's \"quoted\"", "caption": "Below", "theme": "light", "text_
         "counts_size": 6, "trend_band": False, "point_color": "#c61c71",
         "kwargs": "alpha=0.4",
         "layers": "labs(tag='T') + theme(plot_title=element_text(color='#c61c71'))"}
+
+
+def coloured(svg, names):
+    """The colours of an SVG in the order they come, and the order of the names in it."""
+    colours = [c.lower() for c in re.findall("#[0-9a-fA-F]{6}", svg)]
+    return list(dict.fromkeys(colours)), sorted(names, key=svg.index)
 
 
 def listed(plot):
@@ -986,6 +993,23 @@ print(top["feature_id"][:20].to_list())
 
     def names_of(self, ask, column):
         return [g["name"] for g in ask("groups", column=column)["groups"]]
+
+    def test_the_script_has_named_groups_in_the_order_and_colours_shown(self):
+        folder = Path(self.folder.name) / "order"
+        folder.mkdir()
+        copy = folder / "cells.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="order")
+        ask("open", path=str(copy))
+        ask("analyse", params=TUTORIAL)
+        # By the alphabet they are in another order, and two clusters are one group.
+        ask("name", column="leiden", names={"0": "T cells", "1": "Monocytes", "2": "B cells", "3": "T cells"})
+        order = self.names_of(ask, "annotation")
+        self.assertEqual(order[:3], ["T cells", "Monocytes", "B cells"])
+        for view in ("embedding", "sizes"):
+            made, shown = self.ran(ask, folder / f"{view}.py", **spec(view, by="annotation", group="annotation"))
+            self.assertIn("T cells", made)
+            self.assertEqual(coloured(made, order), coloured(shown, order), view)
 
     def test_a_script_has_what_is_beyond_the_alphabet(self):
         import anndata

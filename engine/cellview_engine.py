@@ -409,6 +409,8 @@ class Dataset:
         self.metrics = None
         self.params: dict | None = None
         self.names: dict[str, dict[str, str]] = {}
+        # The `column` those names are in and the `code` that makes it, by the column they are of.
+        self.named: dict[str, dict[str, str]] = {}
         # The cells of each group that was drawn on a map.
         self.picked: dict[str, list[str]] = {}
         self.picked_in: str | None = None
@@ -786,9 +788,24 @@ class Dataset:
         self.told_of.clear()
         self.columns_seen.clear()
 
+    @staticmethod
+    def _naming(column: str, into: str, names: dict[str, str], order: list[str]) -> str:
+        """Giving groups other names, as Python. It is this that runs, and that a saved script has.
+        Plots go by the order of the groups, also for their colours."""
+        changed = {group: name for group, name in names.items() if group != name}
+        return "\n".join([
+            "names = pl.DataFrame({",
+            '    "cell_id": atlas.cell_ids(),',
+            f"    {quoted(into)}: atlas.pull({quoted(column)}).cast(pl.String)",
+            f"        .replace({quoted(changed)}).cast(pl.Enum({quoted(order)})),",
+            "})",
+            'atlas = atlas.join_cells(names, on="cell_id")',
+        ])
+
     def _apply_names(self) -> None:
         import polars as pl
 
+        self.named = {}
         columns = {c["name"] for c in self.schema["cells"]["columns"]}
         for column, names in self.names.items():
             names = {k: v for k, v in names.items() if v and v != k}
@@ -800,12 +817,10 @@ class Dataset:
                 values.dtype.categories.to_list() if isinstance(values.dtype, pl.Enum)
                 else values.drop_nulls().unique().sort().cast(pl.String).to_list()
             )
-            named = list(dict.fromkeys(names.get(group, group) for group in order))
-            frame = pl.DataFrame({
-                "cell_id": self.atlas.cell_ids(),
-                NAMES: values.cast(pl.String).replace(names).cast(pl.Enum(named)),
-            })
-            self.shown = self.shown.join_cells(frame, on="cell_id")
+            order = list(dict.fromkeys(names.get(group, group) for group in order))
+            code = self._naming(column, NAMES, names, order)
+            self.shown = self.shown.join_cells(self._made(code, NAMES), on="cell_id")
+            self.named[column] = {"column": NAMES, "code": code}
 
     def _free_name(self, wanted: str) -> str:
         """What a column made here is called: a file saved with one has the name."""
@@ -948,17 +963,8 @@ class Dataset:
                 continue
             names = self._split_names(base, values.dtype.categories.to_list())
             if any(label != name for label, name in names.items()):
-                changed = {label: name for label, name in names.items() if label != name}
                 # Groups given one name become one, at the place of the first.
-                order = quoted(list(dict.fromkeys(names.values())))
-                code += "\n" + "\n".join([
-                    "names = pl.DataFrame({",
-                    '    "cell_id": atlas.cell_ids(),',
-                    f"    {quoted(column)}: atlas.pull({quoted(column)}).cast(pl.String)",
-                    f"        .replace({quoted(changed)}).cast(pl.Enum({order})),",
-                    "})",
-                    'atlas = atlas.join_cells(names, on="cell_id")',
-                ])
+                code += "\n" + self._naming(column, column, names, list(dict.fromkeys(names.values())))
             self.shown = self.shown.join_cells(self._made(code, column), on="cell_id")
             self.split[column] = {"base": base, "names": names, "code": code}
 
@@ -2902,16 +2908,7 @@ class Dataset:
             out += [f"plan.sink_zarr({store}, overwrite=True)", f"atlas = cp.scan({store})"]
         if self.layer:
             out.append(f"atlas = atlas.with_default_layer({quoted(self.layer)})")
-        for column, names in self.names.items():
-            names = {k: v for k, v in names.items() if v and v != k}
-            if names:
-                out += [
-                    "names = pl.DataFrame({",
-                    '    "cell_id": atlas.cell_ids(),',
-                    f'    "{NAMES}": atlas.pull({quoted(column)}).cast(pl.String).replace({names!r}),',
-                    "})",
-                    'atlas = atlas.join_cells(names, on="cell_id")',
-                ]
+        out += [one["code"] for one in self.named.values()]
         if listed is not None:
             groups = self.column(self.picked_in).dtype.categories.to_list()
             out += [
