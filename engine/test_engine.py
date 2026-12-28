@@ -1410,6 +1410,130 @@ print(top["feature_id"][:20].to_list())
         ask("order_cells", column="leiden", group="0")
         self.assertIsNone(ask("analyse", params=params)["trajectory"])
 
+    def test_what_is_active_is_found_and_shown(self):
+        import anndata
+        import numpy as np
+        import polars as pl
+
+        copy = Path(self.folder.name) / "active.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="active")
+        table = Path(self.folder.name) / "models" / "collectri-human.csv"
+        table.parent.mkdir(exist_ok=True)
+        table.unlink(missing_ok=True)
+
+        def refused(why, op="find_active", **with_):
+            self.assertRegex(self.engine.wait(self.engine.post(op, data="active", **with_))["error"], why)
+
+        opened = ask("open", path=str(copy))
+        self.assertEqual([n["key"] for n in opened["networks"]], ["progeny", "collectri"])
+        refused("Run the analysis first", key="collectri", column="leiden")
+        ask("analyse", params=TUTORIAL)
+        self.assertEqual(ask("find_active", key="collectri", column="leiden"), {"missing": True})
+        # Two that switch genes on and off as in the B cells and the monocytes, the second of which
+        # is itself in the monocytes, and one with too few genes.
+        genes = {"PAX5": {"CD79A": 1, "CD79B": 1, "MS4A1": 1, "HLA-DQA1": 1, "TCL1A": 1, "CD3D": -1},
+                 "SPI1": {"LYZ": 1, "S100A9": 1, "S100A8": 1, "CST3": 1, "FCN1": 1, "NOSUCH": 1},
+                 "FEW": {"LYZ": 1, "CD3E": 1}}
+        rows = [(name, gene, float(w)) for name, those in genes.items() for gene, w in those.items()]
+        pl.DataFrame(rows, schema=["source", "target", "weight"], orient="row").write_csv(table)
+        found = ask("find_active", key="collectri", column="leiden")
+        self.assertEqual((found["found"], found["of"]), (12, 13))
+        first = {group: (listed or [{"name": None}])[0]["name"] for group, listed in found["groups"].items()}
+        markers = {m["group"]: [g["gene"] for g in m["genes"][:15]]
+                   for m in ask("markers", column="leiden")["markers"]}
+        b_cells = next(g for g, m in markers.items() if "CD79A" in m)
+        monocytes = next(g for g, m in markers.items() if "S100A8" in m)
+        self.assertEqual((first[b_cells], first[monocytes]), ("PAX5", "SPI1"))
+        self.assertGreater(found["groups"][monocytes][0]["seen"], 0.3)
+
+        made = ask("show_active", key="collectri", name="PAX5")
+        self.assertEqual(made["shown"], "collectri_PAX5")
+        self.assertIn({"name": "collectri_PAX5", "kind": "numbers"}, made["columns"])
+        refused("Too few", op="show_active", key="collectri", name="FEW")
+        saved = Path(self.folder.name) / "active-saved.h5ad"
+        ask("save_data", path=str(saved))
+        data = anndata.read_h5ad(saved)
+        values = data.obs["collectri_PAX5"].to_numpy(dtype=float)
+        # The t-value of the slope of a line through a cell's genes, as decoupler's ulm has it.
+        logs = data.X.toarray().astype(float)
+        weights = np.array([genes["PAX5"].get(g, 0) for g in data.var_names], float)
+        near = np.array([np.corrcoef(cell, weights)[0, 1] for cell in logs])
+        wanted = near * np.sqrt((len(weights) - 2) / ((1 - near) * (1 + near)))
+        np.testing.assert_allclose(values, wanted, rtol=1e-5)
+        inside = (data.obs["leiden"].astype(str) == b_cells).to_numpy()
+        by = (values[inside].mean() - values[~inside].mean()) / values.std()
+        self.assertAlmostEqual(found["groups"][b_cells][0]["by"], by, places=4)
+
+        # The script has the genes beside it, and makes the same.
+        script = copy.with_name("active.py")
+        ask("save_script", path=str(script), spec=spec("embedding", by="collectri_PAX5"))
+        beside = pl.read_csv(copy.with_name("active-collectri.csv"))
+        self.assertEqual(beside["source"].unique().to_list(), ["PAX5"])
+        script.write_text(script.read_text("utf-8")
+                          + '\natlas.sink_h5ad("active-script.h5ad", overwrite=True)\n', "utf-8")
+        run = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                             cwd=self.folder.name)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        again = anndata.read_h5ad(copy.with_name("active-script.h5ad")).obs["collectri_PAX5"]
+        np.testing.assert_allclose(again.to_numpy(dtype=float), values, rtol=1e-6)
+
+        # It is there when the file is opened again, unless its table is gone, which is said.
+        self.assertEqual(ask("open", path=str(copy))["active"], made["active"])
+        table.unlink()
+        self.assertRegex(ask("open", path=str(copy))["active"][0]["why"], "table of genes is gone")
+        self.assertEqual(ask("drop_active", key="collectri", name="PAX5")["active"], [])
+        states = [json.loads(p.read_text()) for p in Path(self.folder.name).rglob("analysis.json")]
+        self.assertEqual([s["activity"] for s in states if s.get("activity")], [])
+
+        # No guess is made for a mouse, whose regulators no table is of.
+        data = anndata.read_h5ad(SAMPLE)
+        data.var_names = [name.capitalize() for name in data.var_names]
+        data.layers["log1p"] = data.X.copy()
+        data.write_h5ad(copy.with_name("mouse.h5ad"))
+        sizes = [n["megabytes"] for n in ask("open", path=str(copy.with_name("mouse.h5ad")))["networks"]]
+        self.assertEqual((sizes[0] is None, sizes[1]), (False, None))
+
+    def test_tables_of_genes_are_read_as_they_are_published(self):
+        import struct
+        from unittest import mock
+
+        import cellview_samples as samples
+        import polars as pl
+
+        def text(word):
+            return struct.pack(">ii", 0x40009, len(word)) + word.encode()
+
+        def texts(words, flags=0):
+            return struct.pack(">ii", 16 | flags, len(words)) + b"".join(map(text, words))
+
+        def numbers(values):
+            return struct.pack(">ii", 14, len(values)) + struct.pack(f">{len(values)}d", *values)
+
+        def pair(name, value):
+            return struct.pack(">ii", 0x402, 1) + text(name) + value
+
+        end = struct.pack(">i", 254)
+        # A table as R saves it, with the pathway as a factor.
+        factor = (struct.pack(">iiii", 13 | 0x200, 3, 1, 1) + struct.pack(">i", 2)
+                  + pair("levels", texts(["WNT", "p53"])) + end)
+        whole = (b"RDX3\nX\n" + struct.pack(">iiii", 3, 0, 0, 5) + b"UTF-8"
+                 + pair("model", struct.pack(">ii", 19 | 0x200, 4) + texts(["A", "B", "A"]) + factor
+                        + numbers([1.5, -2.0, 3.0]) + numbers([0.01, 0.5, 0.001])
+                        + pair("names", texts(["gene", "pathway", "weight", "p.value"])) + end) + end)
+        import lzma
+        packed = Path(self.folder.name) / "model.rda"
+        packed.write_bytes(lzma.compress(whole))
+        md5 = hashlib.md5(packed.read_bytes()).hexdigest()
+        target = Path(self.folder.name) / "progeny.csv"
+        with mock.patch.dict(samples.NETWORKS, progeny=("Pathways", "", {
+                "human": (packed.as_uri(), md5, 1), "mouse": (packed.as_uri(), "0" * 32, 1)})):
+            samples.fetch_network("progeny", "human", target)
+            # The one that is as likely by chance is left out.
+            self.assertEqual(pl.read_csv(target).rows(), [("WNT", "A", 1.5), ("p53", "A", 3.0)])
+            with self.assertRaisesRegex(samples.Failed, "not the one expected"):
+                samples.fetch_network("progeny", "mouse", target)
+
     def test_a_group_is_split_and_the_others_stay(self):
         import anndata
         import numpy as np

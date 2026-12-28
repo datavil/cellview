@@ -68,6 +68,9 @@ Every file says at its head what it is for. Beyond that:
   dropped with the clusters or the graph they were made on.
 - The order of the cells along a trajectory is a column the engine joins in `_apply_trajectory`, from the
   code `_trajectory_step` writes. The cell it starts from is kept, and dropped with the graph.
+- The activity of pathways and regulators are columns the engine joins in `_apply_activity`, from the code
+  `_activity_step` writes. The tables of genes are listed in `NETWORKS` of `cellview_samples.py`, each by its
+  MD5, and kept beside CellTypist's models. A saved script gets the rows it needs in a file beside it.
 - Names given to groups are columns the engine joins in `_apply_names`, from the code `_naming`
   writes, one for each column that has any. What each is called only the engine knows, as a file can
   have the name already: the window reads it from `named`.
@@ -154,7 +157,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `more`, `test`, `tissues`, `scores`, `split`, `trajectory`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `more`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

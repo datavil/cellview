@@ -28,4 +28,5 @@ gives in the order and colours of the window, also with an emoji in them, and
 going back to the file and bringing the analysis back, and
 panels at the left and the right that can be put away to leave the plot more room, and
 a file open in one window at a time, which comes to the front when the file is opened again, and
-the cells put in order along a trajectory from the group it starts with, under “Further analysis”.
+the cells put in order along a trajectory from the group it starts with, under “Further analysis”, and
+the pathways and regulators that are active in each group, told by the genes of PROGENy and CollecTRI.

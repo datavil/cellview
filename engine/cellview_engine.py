@@ -51,7 +51,8 @@ _LOCK = threading.Lock()
 
 CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / ".cellview" / "cache"
 
-# The models of CellTypist cell types are suggested with, once they are downloaded.
+# The models of CellTypist cell types are suggested with and the genes that tell what is active in
+# a cell, once they are downloaded.
 MODELS = CACHE.parent / "models"
 
 # A cached file nobody has opened for this long, nor analysed, is dropped at the start.
@@ -84,6 +85,8 @@ ONCE = {"CENPU": "MLF1IP", "PIMREG": "FAM64A", "JPT1": "HN1"}
 PHASES, PHASED = "Cell cycle", ("S_score", "G2M_score", "phase")
 # The column the order of the cells along a trajectory is in, under the name scanpy gives it.
 PSEUDOTIME = "dpt_pseudotime"
+# How many regulators are listed of a group, of some 600, and how many are scored at a time.
+MOST_ACTIVE, AT_A_TIME = 12, 100
 # Layers that hold only a part of what was counted, and never the counts of a cell: what velocities
 # are made of, by the names velocyto, STARsolo and kallisto give it.
 PARTS = ("ambiguous", "unspliced", "nascent")
@@ -524,6 +527,10 @@ class Dataset:
         # the middle of a group. What was made of that is in `ordered`.
         self.trajectory: dict | None = None
         self.ordered: dict | None = None
+        # The pathways and regulators whose activity is a column, by the key of `samples.NETWORKS`,
+        # and what was made of that.
+        self.activity: dict[str, list[str]] = {}
+        self.active: list[dict] = []
         # The columns made by some code, by that code, and the analysis they are of.
         self.made: dict[str, object] = {}
         self.values_of = None
@@ -854,6 +861,7 @@ class Dataset:
         self.picked = state.get("picked", {})
         self.scores = state.get("scores", {})
         self.trajectory = state.get("trajectory")
+        self.activity = state.get("activity", {})
         self.splits = {}
         store = state.get("store")
         if store and self.from_raw and not state.get("from_raw"):
@@ -896,7 +904,7 @@ class Dataset:
         return {"store": self.store, "counts": self.counts, "from_raw": self.from_raw,
                 "params": self.params, "names": self.names,
                 "picked": self.picked, "splits": self.splits, "scores": self.scores,
-                "trajectory": self.trajectory}
+                "trajectory": self.trajectory, "activity": self.activity}
 
     def _save(self, store: str | None) -> None:
         self.store = store
@@ -966,6 +974,7 @@ class Dataset:
         self._read_genes()
         self._apply_trajectory()
         self._apply_scores()
+        self._apply_activity()
         self.plots.clear()
         self.sounded.clear()
         self.themes.clear()
@@ -1495,6 +1504,168 @@ class Dataset:
         self._save(self.store)
         return self.info()
 
+    def _network(self, key: str) -> Path:
+        """The table that tells how active some pathways or regulators are, if it is downloaded."""
+        name, _, of = samples.NETWORKS[key]
+        species = self.species()
+        if species is None:
+            raise Problem(f"{name} are told by genes of human or mouse, and the names of these genes are "
+                          "of neither.")
+        if species not in of:
+            raise Problem(f"{name} are told by genes of {' or '.join(of)}, and these are of {species}. "
+                          "There is no table of those.")
+        return MODELS / f"{key}-{species}.csv"
+
+    def _activity_step(self, key: str, some: list[str], table: Path) -> str:
+        """Telling how active something is, as Python. It is this that runs, and that a saved script
+        has. The activity of one does not depend on which others are asked for."""
+        features = self.atlas.features.to_polars()
+        by, twice = "id", []
+        if "symbol" in features.columns:
+            symbols = features["symbol"].cast(str).drop_nulls()
+            by, twice = "symbol", sorted(symbols.filter(symbols.is_duplicated()).unique())
+        # A name several genes have says nothing of either.
+        known = f'~pl.col("target").is_in({quoted(twice)}), ' if twice else ""
+        return "\n".join([
+            f"genes = pl.read_csv({quoted(str(table))})",
+            f'genes = genes.filter({known}pl.col("source").is_in({quoted(some)}))',
+            f'atlas = atlas.score_gene_sets(genes, by="{by}", layer={quoted(self.layer)}, into="{key}")',
+        ])
+
+    def _apply_activity(self) -> None:
+        """Makes columns of the activities that were asked for."""
+        from cytoplex.errors import CytoplexError
+
+        self.active = []
+        for key, some in self.activity.items():
+            for name in some:
+                column, why = f"{key}_{name}", None
+                try:
+                    if self.layer_says != "log":
+                        raise Problem("It is made of log-normalised values, and these data have none. "
+                                      "Run the analysis.")
+                    if not self._network(key).is_file():
+                        raise Problem("Its table of genes is gone. Look for what is active to get it again.")
+                    if column in {c["name"] for c in self.shown.schema()["cells"]["columns"]}:
+                        raise Problem(f"There is a column called {column} already.")
+                    cells = self._made(self._activity_step(key, [name], self._network(key)), column)
+                    self.shown = self.shown.join_cells(cells, on="cell_id")
+                except Problem as problem:
+                    why = str(problem)
+                except CytoplexError as error:
+                    # With other cutoffs its genes may be back.
+                    print(f"{column} could not be made: {error}", file=sys.stderr)
+                    why = "Too few of the genes that tell it are in the data now."
+                self.active.append({"key": key, "name": name, "column": None if why else column, "why": why})
+
+    def find_active(self, key: str, column: str, fetch: bool) -> dict:
+        """Which pathways or regulators are more active in each group than in the other cells, by how
+        many standard deviations. Without the table that is only said, for the user to agree to the
+        download."""
+        import numpy as np
+        import polars as pl
+
+        if self.layer_says != "log":
+            raise Problem("Activity is told from log-normalised values, and these data have none yet. "
+                          "Run the analysis first.")
+        table = self._network(key)
+        if not table.is_file():
+            if not fetch:
+                return {"missing": True}
+            try:
+                samples.fetch_network(key, self.species(), table)
+            except samples.Failed as error:
+                raise Problem(str(error)) from error
+        groups = self.column(column).cast(pl.String).to_numpy()
+        names = [name for name in dict.fromkeys(groups) if name is not None]
+        if len(names) < 2:
+            raise Problem(f"Groups are compared with each other, and {column} has only one.")
+        features = self.atlas.features.to_polars()
+        there = set(features["symbol" if "symbol" in features.columns else "feature_id"].cast(pl.String))
+        genes = pl.read_csv(table).with_columns(here=pl.col("target").is_in(list(there)))
+        found = genes.filter("here").group_by("source", maintain_order=True).len()
+        # Decoupler's least number of genes to go by, as in Cytoplex.
+        known = found.filter(pl.col("len") >= 5)["source"].to_list()
+        if not known:
+            raise Problem("Too few of the genes that tell what is active are in these data. Files where "
+                          "genes were left out cannot be used.")
+        apart = {name: [] for name in names}
+        inside = {name: groups == name for name in names}
+        for start in range(0, len(known), AT_A_TIME):
+            some = known[start:start + AT_A_TIME]
+            code = self._activity_step(key, some, table)
+            scope = {"atlas": self.atlas, "pl": pl}
+            exec(code, scope)  # noqa: S102 (written here, from quoted names)
+            values = scope["atlas"].select(*(f"{key}_{name}" for name in some)).drop("cell_id")
+            values = values.cast(pl.Float64).fill_null(float("nan")).to_numpy()
+            spread = np.nanstd(values, axis=0)
+            for name in names:
+                more = np.nanmean(values[inside[name]], 0) - np.nanmean(values[~inside[name]], 0)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    apart[name] += (more / spread).tolist()
+        out = {}
+        for name in names:
+            listed = [(one, by) for one, by in zip(known, apart[name], strict=True) if math.isfinite(by)]
+            listed.sort(key=lambda one: -one[1])
+            if key == "collectri":
+                # What is less active has no end, and says less.
+                listed = [one for one in listed if one[1] > 0][:MOST_ACTIVE]
+            out[name] = listed
+        shares = self._shares_with(sorted({one for listed in out.values() for one, _ in listed}), inside)
+        return {
+            "groups": {group: [{"name": one, "by": by, "seen": shares.get((group, one))}
+                               for one, by in listed] for group, listed in out.items()},
+            "found": genes.filter("here")["target"].n_unique(), "of": genes["target"].n_unique(),
+        }
+
+    def _shares_with(self, some: list[str], inside: dict) -> dict[tuple[str, str], float]:
+        """Which share of the cells of each group has any of a gene, for those of the names that are
+        genes in the data."""
+        from cytoplex import feature_col
+
+        ids = {gene: i for i, gene in self.gene_names.items()}
+        ids = {ids[name]: name for name in some if name in ids}
+        if not ids:
+            return {}
+        few = self.atlas.filter(feature_col("feature_id").is_in(list(ids)))
+        has = few.layer(self.layer).to_scipy().tocsr() > 0
+        order = [ids[i] for i in few.feature_ids()]
+        return {(group, name): float(share) for group, those in inside.items()
+                for name, share in zip(order, has[those.nonzero()[0]].mean(axis=0).A1, strict=True)}
+
+    def show_active(self, key: str, name: str) -> dict:
+        """Makes a column of the activity of one pathway or regulator."""
+        some = self.activity.setdefault(key, [])
+        if name not in some:
+            some.append(name)
+        self._settle()
+        made = next(a for a in self.active if (a["key"], a["name"]) == (key, name))
+        if made["why"]:
+            self._forget_active(key, name)
+            raise Problem(made["why"])
+        self._save(self.store)
+        return {**self.info(), "shown": made["column"]}
+
+    def drop_active(self, key: str, name: str) -> dict:
+        self._forget_active(key, name)
+        self._save(self.store)
+        return self.info()
+
+    def _forget_active(self, key: str, name: str) -> None:
+        # A key with nothing left would look like something made, to `_change_places`.
+        left = {k: [one for one in some if (k, one) != (key, name)] for k, some in self.activity.items()}
+        self.activity = {k: some for k, some in left.items() if some}
+        self._settle()
+
+    def _networks(self) -> list[dict]:
+        """For the window: what the activity of can be told, and of which size the download is."""
+        species = self.species()
+        out = []
+        for key, (name, about, of) in samples.NETWORKS.items():
+            megabytes = of[species][2] if species in of else None
+            out.append({"key": key, "name": name, "of": about, "megabytes": megabytes})
+        return out
+
     def _read_genes(self) -> None:
         table = self.atlas.features.to_polars()
         ids = table["feature_id"].to_list()
@@ -1619,6 +1790,8 @@ class Dataset:
             "scores": [{k: s.get(k) for k in ("name", "columns", "found", "missing", "why")}
                        for s in self.scored],
             "can_score": self.layer_says == "log",
+            "networks": self._networks(),
+            "active": self.active,
             "trajectory": self.ordered and {k: v for k, v in self.ordered.items() if k != "code"},
             "drawn": self.drawn,
             "palettes": palettes(),
@@ -2073,14 +2246,14 @@ class Dataset:
         """Said of what was made of the file after going back to it, and is not in the analysis."""
         if self.params is None or not self.aside:
             return []
-        return ["Names, groups, scores and orders made after going back to the file are kept with it. Go back "
+        return ["Names, groups, scores and the like made after going back to the file are kept with it. Go back "
                 "to the file to see them."]
 
     def _change_places(self) -> None:
         """What is shown and what was put away change places. So names given to groups of the file
         after going back are not lost to the analysis either: they are there on going back again."""
         now, before = self._kept(), self.aside or {}
-        made = any(now[k] for k in ("store", "names", "picked", "splits", "scores", "trajectory"))
+        made = any(now[k] for k in ("store", "names", "picked", "splits", "scores", "trajectory", "activity"))
         self.aside = {**now, "drawn": self.drawn} if made else None
         self._take_up(before)
         # What is said of an analysis is said once.
@@ -3151,11 +3324,16 @@ class Dataset:
     def save_script(self, spec: dict, path: str) -> dict:
         import polars as pl
 
-        listed = None
+        listed, beside = None, Path(path).with_suffix("")
+        tables = {key: beside.with_name(f"{beside.name}-{key}.csv")
+                  for key in dict.fromkeys(a["key"] for a in self.active if a["column"])}
+        for key, table in tables.items():
+            some = [a["name"] for a in self.active if a["key"] == key and a["column"]]
+            pl.read_csv(self._network(key)).filter(pl.col("source").is_in(some)).write_csv(table)
         if self.picked_in is not None:
             # Which cells were drawn around cannot be worked out again, so they go with it.
             listed = Path(path).with_name(Path(path).stem + "-selection.csv")
-        text = self.script(spec, listed)
+        text = self.script(spec, listed, tables)
         if listed is not None:
             pl.DataFrame({
                 "cell_id": self.shown.cell_ids(),
@@ -3164,9 +3342,10 @@ class Dataset:
         Path(path).write_text(text, "utf-8")
         return {"path": path}
 
-    def script(self, spec: dict, listed: Path | None = None) -> str:
+    def script(self, spec: dict, listed: Path | None = None, tables: dict[str, Path] | None = None) -> str:
         """What the window did, as Python to run without it. The cells that were drawn around
-        are read from the file they are `listed` in."""
+        are read from the file they are `listed` in, and what tells the activity of pathways and
+        regulators from the `tables`."""
         self.refuse_faults(spec)
         plots = [p for p, _ in self.panels_of(spec)] if spec["view"] == "grid" else [spec]
         typed = any((p.get("tune") or {}).get(k) for p in plots for k in ("kwargs", "layers"))
@@ -3248,6 +3427,9 @@ class Dataset:
             out += [f"# From the cell in the middle of {quoted(self.ordered['group'])}."
                     if self.ordered["group"] else "# From one cell on.", self.ordered["code"]]
         out += [score["code"] for score in self.scored if "code" in score]
+        for key, table in (tables or {}).items():
+            some = [a["name"] for a in self.active if a["key"] == key and a["column"]]
+            out.append(self._activity_step(key, some, table))
         if spec["view"] == "grid":
             plot = self.script_grid(spec)
         else:
@@ -3862,6 +4044,12 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.score(request["name"], request["genes"])
     if op == "drop_score":
         return data.drop_score(request["name"])
+    if op == "find_active":
+        return data.find_active(request["key"], request["column"], bool(request.get("fetch")))
+    if op == "show_active":
+        return data.show_active(request["key"], request["name"])
+    if op == "drop_active":
+        return data.drop_active(request["key"], request["name"])
     if op == "order_cells":
         return data.order_cells(request["column"], request["group"])
     if op == "drop_order":

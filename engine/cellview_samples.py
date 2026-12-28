@@ -1,5 +1,6 @@
-"""Fetches an example dataset from the collection Cellucid publishes on GitHub, and the models
-that name the cell types of a tissue from CellTypist.
+"""Fetches an example dataset from the collection Cellucid publishes on GitHub, the models
+that name the cell types of a tissue from CellTypist, and the genes that tell how active
+pathways and regulators are from those who made them.
 
 Each is named by its Git checksum, so what arrives is what was tried with cellview, and a
 file that differs is refused. It comes into a folder beside its place and is moved there
@@ -10,8 +11,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import lzma
 import os
 import shutil
+import struct
 import tempfile
 import threading
 import urllib.error
@@ -91,6 +94,23 @@ TISSUES = (
 )
 
 
+PROGENY = "https://raw.githubusercontent.com/saezlab/progeny/9a19a3b641ef4c1c8dd9cb7959bd71d4dcf8c908/data"
+# Which genes tell how active something is, and how much each says of it. By a key, which starts
+# the names of the columns: what it is called, what it is, and for each species there is one for
+# where it is, its MD5 and megabytes. PROGENy is under the licence Apache 2.0 and CollecTRI under
+# CC BY 4.0. That one is of human genes only, and to take those of a mouse for the same would be a guess.
+NETWORKS = {
+    "progeny": (
+        "Pathways", "PROGENy's genes that change when one of 14 pathways is at work",
+        {"human": (f"{PROGENY}/model_human_full.rda", "ad5cd8bbdc915cd92a4ee65ab0d9fc47", 4.3),
+         "mouse": (f"{PROGENY}/model_mouse_full.rda", "ebebba5970c3680e0debd7ff70b22a06", 3.1)}),
+    "collectri": (
+        "Regulators", "CollecTRI's genes that each transcription factor turns on or off",
+        {"human": ("https://zenodo.org/records/8192729/files/CollecTRI_regulons.csv?download=1",
+                   "cee4a3943c059e6dd8796ced6dec44f6", 4.3)}),
+}
+
+
 class Failed(Exception):
     """Something to tell the user as it is."""
 
@@ -165,17 +185,99 @@ def fetch(name: str, sha: str, target: Path, report, lists: str = LISTS, files: 
 
 def fetch_model(url: str, md5: str, target: Path) -> None:
     """Puts a model of CellTypist at `target`, if it is the one with this MD5."""
+    _put(_checked(url, md5, "The model", "CellTypist"), target)
+
+
+def fetch_network(key: str, species: str, target: Path) -> None:
+    """Puts a table of `source`, `target` and `weight` at `target`: which genes tell how active
+    each pathway or regulator is, as decoupler reads the same files."""
+    import polars as pl
+
+    name, _, of = NETWORKS[key]
+    url, md5, _ = of[species]
+    came = _checked(url, md5, f"The table of {name.lower()}", "those who made it")
+    if key == "progeny":
+        genes = pl.DataFrame(read_r_table(came)).filter(pl.col("p.value") < 0.05).sort("pathway", "p.value")
+        genes = genes.select(source="pathway", target="gene", weight="weight")
+    else:
+        genes = pl.read_csv(came).select("source", "target", "weight")
+    genes = genes.unique(["source", "target"], keep="first", maintain_order=True)
+    _put(genes.write_csv().encode(), target)
+
+
+def read_r_table(data: bytes) -> dict[str, list]:
+    """The columns of the only table in a file R saved. Nothing in such a file is run: what is
+    not a table of text, numbers or factors is refused."""
+    data = lzma.decompress(data)
+    if not data.startswith(b"RDX3\nX\n"):
+        raise ValueError("not a file of R's third format")
+    # After three versions comes the name of the encoding.
+    at = 19
+    at += 4 + struct.unpack_from(">i", data, at)[0]
+    seen = []
+
+    def take(form: str):
+        nonlocal at
+        values = struct.unpack_from(">" + form, data, at)
+        at += struct.calcsize(">" + form)
+        return values
+
+    def item():
+        nonlocal at
+        flags = take("i")[0]
+        kind, has_attributes, has_tag = flags & 255, flags & 0x200, flags & 0x400
+        if kind == 254:  # nothing
+            return None
+        if kind == 255:  # a name that was there before
+            return seen[((flags >> 8) or take("i")[0]) - 1]
+        if kind == 1:  # a name
+            seen.append(item())
+            return seen[-1]
+        if kind == 2:  # pairs
+            pairs, attributes = {}, item() if has_attributes else None
+            if attributes:
+                raise ValueError("pairs with attributes")
+            name = item() if has_tag else None
+            pairs[name] = item()
+            return pairs | (item() or {})
+        size = take("i")[0]
+        if kind == 9:  # text
+            if size < 0:
+                return None
+            at += size
+            return data[at - size:at].decode()
+        if kind == 13:  # whole numbers
+            values = list(take(f"{size}i"))
+        elif kind == 14:  # numbers
+            values = list(take(f"{size}d"))
+        elif kind in (16, 19):  # texts, or anything
+            values = [item() for _ in range(size)]
+        else:
+            raise ValueError(f"something of the kind {kind}")
+        attributes = (item() if has_attributes else None) or {}
+        if "levels" in attributes:
+            return [attributes["levels"][value - 1] for value in values]
+        return dict(zip(attributes["names"], values, strict=True)) if kind == 19 else values
+
+    return next(iter(item().values()))
+
+
+def _checked(url: str, md5: str, what: str, whose: str) -> bytes:
     try:
         with _open(url) as answer:
-            model = answer.read()
+            came = answer.read()
     except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
-        raise Failed("The model could not be downloaded from CellTypist. Check the connection to "
+        raise Failed(f"{what} could not be downloaded from {whose}. Check the connection to "
                      f"the internet and try again. ({getattr(error, 'reason', error)})") from error
-    if hashlib.md5(model, usedforsecurity=False).hexdigest() != md5:
-        raise Failed("The model that arrived is not the one expected. Try again.")
+    if hashlib.md5(came, usedforsecurity=False).hexdigest() != md5:
+        raise Failed(f"{what} that arrived is not the one expected. Try again.")
+    return came
+
+
+def _put(data: bytes, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(f".part-{os.getpid()}-{threading.get_ident()}")
-    part.write_bytes(model)
+    part.write_bytes(data)
     os.replace(part, target)
 
 

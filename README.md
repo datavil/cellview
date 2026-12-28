@@ -44,6 +44,14 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   each with the earlier one it is most connected to by PAGA. The order is a column, `dpt_pseudotime`, for
   every plot, what is saved and the script. The data do not say where it begins, and every connected group
   gets a place, also one that has nothing to do with the others. Another analysis takes the order away.
+- **Pathways and regulators**, also under “Further analysis”: which of 14 pathways, or of some 600
+  transcription factors, are more active in a group than in the other cells, told by the genes they change.
+  Press one to colour the cells by it; it is then a column for every plot, what is saved and the script. The
+  values are those of decoupler's `ulm`, with the genes of
+  [PROGENy](https://github.com/saezlab/progeny) (human and mouse) and
+  [CollecTRI](https://zenodo.org/records/8192729) (human only). Each table is downloaded (3 to 4 MB) only if
+  you agree. Beside a regulator is the share of the group's cells its own gene is seen in, as regulators
+  share genes and some are listed for the work of another.
 - **Plots**, chosen from “Add a plot” in the middle of a new tab, by what they are for: dimensional reduction (UMAP, PCA,
   density, genes side by side, co-expression, elbow), distribution (violin, box, ridge,
   histogram, stacked violins, group sizes, shares of samples), expression by group (dot plot, heatmap,
@@ -133,7 +141,7 @@ cargo run --release -- cells.h5ad more.h5ad   # a window for each
 [`uv`](https://docs.astral.sh/uv/) has to be installed. The first time a file is opened,
 cellview uses it to put Python, Cytoplex and Cellestial into `~/.cellview/engine` (about
 600 MB). This needs the network; after it, only the
-samples to download do.
+samples, models and tables of genes to download do.
 
 ## Keys
 
@@ -156,4 +164,4 @@ samples to download do.
 
 MIT licensed. The samples to download are not part of cellview: they come from
 [Cellucid's collection](https://github.com/theislab/cellucid-datasets), and are under the terms
-of the studies named beside them.
+of the studies named beside them. Nor are the tables of genes: PROGENy is under Apache 2.0, CollecTRI under CC BY 4.0.

@@ -48,6 +48,10 @@ pub struct Info {
     pub scores: Vec<Score>,
     /// Whether there are the logarithms scores are made of.
     pub can_score: bool,
+    /// What the activity of can be told in the cells.
+    pub networks: Vec<Network>,
+    /// The pathways and regulators whose activity was made a column.
+    pub active: Vec<Active>,
     /// The order the cells were put in, if they were.
     pub trajectory: Option<Trajectory>,
     /// The plots drawn of this file, now or when it was open before, by `drawn_key`.
@@ -65,6 +69,35 @@ pub struct Info {
 pub struct Split {
     /// The group each part was split from.
     pub from: BTreeMap<String, String>,
+}
+
+/// A table of genes that tell how active pathways or regulators are.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Network {
+    pub key: String,
+    pub name: String,
+    pub of: String,
+    /// How large the download is. None where there is no table for the species.
+    pub megabytes: Option<f32>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Active {
+    pub key: String,
+    pub name: String,
+    /// None if it cannot be made of the data now, and then why.
+    pub column: Option<String>,
+    pub why: Option<String>,
+}
+
+/// How active something is in a group.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Activity {
+    pub name: String,
+    /// By how many standard deviations more than in the other cells.
+    pub by: f64,
+    /// The share of the cells of the group that have its own gene, if that is in the data.
+    pub seen: Option<f64>,
 }
 
 /// The order of the cells from a group on.

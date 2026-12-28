@@ -2647,6 +2647,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn what_is_active_is_listed_for_a_group(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("active");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "analysis");
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 2);
+        click(cx, "part-steps");
+        click(cx, "part-active");
+        // Nothing is downloaded without asking.
+        click(cx, "find-active");
+        until(&view, cx, "the question", |s| s.active.0 == "asking");
+        assert!(cx.debug_bounds("get-genes").is_some());
+        let models = settings::home().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let table = "source,target,weight\nWNT,LYZ,1.0\nWNT,CST3,1.0\nWNT,S100A8,1.0\n\
+                     WNT,S100A9,1.0\nWNT,FCN1,1.0\n";
+        std::fs::write(models.join("progeny-human.csv"), table).unwrap();
+        click(cx, "no-genes");
+        click(cx, "find-active");
+        let found = until(&view, cx, "what is active", |s| s.active.0 == "found");
+        assert_eq!(found.active.1, ["WNT"]);
+        click(cx, "active-0");
+        let shown = until(&view, cx, "its picture", |s| {
+            s.by.as_deref() == Some("progeny_WNT")
+        });
+        assert_eq!((shown.view, shown.error), (View::Embedding, None));
+        click(cx, "drop-active-0");
+        let left = until(&view, cx, "the clusters", |s| {
+            s.by.as_deref() == Some("leiden")
+        });
+        // What was found is still listed.
+        assert_eq!(left.active.0, "found");
+        let _ = std::fs::remove_file(models.join("progeny-human.csv"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn a_group_is_split_further_and_joined_again(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;
