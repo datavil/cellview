@@ -155,6 +155,12 @@ def send(message: dict) -> None:
         _OUT.flush()
 
 
+def quoted(value) -> str:
+    """Text, or a list or dict of it, as Python code. Beyond ASCII it is left as it is: json would
+    write an emoji as two \\u numbers, which Python reads as two characters that are none."""
+    return json.dumps(value, ensure_ascii=False)
+
+
 # What the steps of a plan are called in the window.
 STEPS = {
     "SCAN": "Open the data",
@@ -617,7 +623,6 @@ class Dataset:
         Seurat and others write whole numbers there, which are names and nothing measured."""
         import polars as pl
 
-        quoted = functools.partial(json.dumps, ensure_ascii=False)
         code = []
         for column in atlas.schema()["cells"]["columns"]:
             name = column["name"]
@@ -894,7 +899,6 @@ class Dataset:
     def _split_step(base: str, column: str, number: int, step: dict) -> str:
         """One split as Python. It is this that runs, and that a saved script has. The first
         starts from the groups as they were, and each other from what the one before made."""
-        quoted = functools.partial(json.dumps, ensure_ascii=False)
         return (f"atlas = atlas.leiden(restrict_to=({quoted(column if number else base)}, "
                 f"{quoted(step['groups'])}), into={quoted(column)}, "
                 f"resolution={float(step['resolution'])}, seed=0)")
@@ -944,7 +948,6 @@ class Dataset:
                 continue
             names = self._split_names(base, values.dtype.categories.to_list())
             if any(label != name for label, name in names.items()):
-                quoted = functools.partial(json.dumps, ensure_ascii=False)
                 changed = {label: name for label, name in names.items() if label != name}
                 # Groups given one name become one, at the place of the first.
                 order = quoted(list(dict.fromkeys(names.values())))
@@ -1099,7 +1102,6 @@ class Dataset:
 
     def _score_step(self, name: str, found: dict[str, list[str]]) -> str:
         """The scoring as Python. It is this that runs, and that a saved script has."""
-        quoted = functools.partial(json.dumps, ensure_ascii=False)
         ids = {gene: i for i, gene in self.gene_names.items()}
         genes = [gene for some in found.values() for gene in some]
         # By symbol where all of them have one that is theirs alone, which reads better.
@@ -1491,8 +1493,6 @@ class Dataset:
 
     def steps(self, p: dict) -> list[str]:
         """The analysis as Python, which makes `plan` of the `atlas` that was opened."""
-        # Not as \u pairs, which Python reads as two characters.
-        quoted = functools.partial(json.dumps, ensure_ascii=False)
         out, plan = [], []
         if self.counts is not None:
             kept = self.passing(p)
@@ -2841,7 +2841,6 @@ class Dataset:
         """What the window did, as Python to run without it. The cells that were drawn around
         are read from the file they are `listed` in."""
         self.refuse_faults(spec)
-        quoted = json.dumps
         plots = [p for p, _ in self.panels_of(spec)] if spec["view"] == "grid" else [spec]
         typed = any((p.get("tune") or {}).get(k) for p in plots for k in ("kwargs", "layers"))
         # First, so that no name of theirs stands before one of the script.
@@ -2969,7 +2968,6 @@ class Dataset:
         return out + [f"plot += {call.write('plot')}" for call in tuning.titles(tune)]
 
     def script_plot(self, spec: dict) -> list[str]:
-        quoted = json.dumps
         tune = self.tuned(spec)
         told = tuning.arguments(spec["view"], tune, write=True)
 

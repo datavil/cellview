@@ -972,6 +972,42 @@ print(top["feature_id"][:20].to_list())
         self.assertEqual(again["cells"], 2638)
         self.assertIn("annotation", [c["name"] for c in again["columns"]])
 
+    def ran(self, ask, script, **of):
+        """Saves a script, runs it, and gives the picture it makes, with that of the window."""
+        ask("save_script", path=str(script), spec=of)
+        size = f"ggrust.ggsize({of['width']}, {of['height']})"
+        text = script.read_text("utf-8").replace('cl.save(plot, "plot.png")', f'cl.save(plot + {size}, "plot.svg")')
+        script.write_text(text, "utf-8")
+        run = subprocess.run([sys.executable, str(script)], cwd=script.parent, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        shown = script.with_name("shown.svg")
+        ask("save_plot", spec={**of, "path": str(shown)})
+        return script.with_name("plot.svg").read_text("utf-8"), shown.read_text("utf-8")
+
+    def names_of(self, ask, column):
+        return [g["name"] for g in ask("groups", column=column)["groups"]]
+
+    def test_a_script_has_what_is_beyond_the_alphabet(self):
+        import anndata
+
+        folder = Path(self.folder.name) / "cells \U0001f9ec"
+        folder.mkdir()
+        copy = folder / "blood \U0001fa78.h5ad"
+        data = anndata.read_h5ad(SAMPLE)
+        data.obs["donor \U0001f9d1"] = ["a \U0001f600", "b"] * (data.n_obs // 2)
+        data.write_h5ad(copy)
+        ask = functools.partial(self.engine.ask, data="beyond")
+        ask("open", path=str(copy))
+        info = ask("analyse", params=TUTORIAL)
+        cells = [line for line in ask("plot", spec=spec("embedding"))["tooltips"][0]["lines"]
+                 if line["label"] == "Barcode"][0]["values"][:50]
+        ask("keep_cells", name="mine \U0001f44d", cells=cells)
+        ask("name", column="leiden", names={"0": "T \U0001f642"})
+        self.assertTrue(info["analysed"])
+        for number, column in enumerate(["annotation", "selection"]):
+            made, _ = self.ran(ask, folder / f"{number} \U0001f4dc.py", **spec("sizes", group=column))
+            self.assertIn(self.names_of(ask, column)[0], made)
+
     def test_cells_drawn_around_become_a_group(self):
         copy = Path(self.folder.name) / "drawn.h5ad"
         copy.write_bytes(SAMPLE.read_bytes())
