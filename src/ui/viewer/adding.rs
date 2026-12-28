@@ -92,7 +92,7 @@ impl Viewer {
     }
 
     pub fn start_adding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.adding.take().is_some() || !self.is_ready() || self.analysing {
+        if self.adding.take().is_some() || !self.is_ready() || self.page().is_some() {
             return cx.notify();
         }
         if self.layers_option().is_none() {

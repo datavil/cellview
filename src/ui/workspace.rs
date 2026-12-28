@@ -1803,6 +1803,18 @@ mod tests {
         assert_eq!(now.cells, passing);
         assert_eq!(now.error, None);
 
+        // The plots here are adjusted at the right too. A page has nothing to adjust, so it has
+        // that room.
+        set(cx, "more-size");
+        until(&view, cx, "larger points", |s| s.picture != now.picture);
+        assert!(!seen(&view, cx).tune["size"].is_null());
+        let side = cx.debug_bounds("sidebar").unwrap();
+        assert_eq!(cx.debug_bounds("stage").unwrap().right(), side.left());
+        click(cx, "view-data");
+        assert!(cx.debug_bounds("page-data").unwrap().right() > side.left());
+        click(cx, "view-X_umap");
+        assert_eq!(cx.debug_bounds("stage").unwrap().right(), side.left());
+
         // The tab for plots has turned to the map as well.
         click(cx, "tab-0");
         assert_eq!(until(&view, cx, "the map", |_| true).view, View::Embedding);

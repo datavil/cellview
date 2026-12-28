@@ -31,7 +31,7 @@ impl Page {
     ];
 
     /// Whether the way to it is in the panel, and is not what is behind the analysis.
-    fn is_in_panel(self) -> bool {
+    pub(super) fn is_in_panel(self) -> bool {
         matches!(self, Page::Cells | Page::Clusters | Page::Questions)
     }
 
@@ -126,6 +126,7 @@ impl Viewer {
                 };
                 let id = format!("view-{}", page.key());
                 plot_row(SharedString::from(id.clone()), page.label(), standing)
+                    .when(standing == Standing::Shown, chosen)
                     .debug_selector(move || id)
                     .tooltip(tip(page.about()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -240,6 +241,12 @@ impl Viewer {
             )
             .into_any_element()
     }
+}
+
+/// The row of what is shown, in a list that is part of the view: marked, and not as loud as
+/// the button that runs the analysis.
+pub(super) fn chosen(row: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    row.bg(theme::ink().opacity(0.08)).text_color(theme::ink())
 }
 
 /// The stages of a plan from the first to the last, each in a box with the steps that run

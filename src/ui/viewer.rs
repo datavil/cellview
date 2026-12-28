@@ -1540,10 +1540,12 @@ impl Viewer {
         }
     }
 
-    /// An empty tab has nothing to adjust, and over the analysis it is its own settings that
-    /// matter.
+    /// An empty tab has nothing to adjust, nor has a page of the analysis. While something runs, a
+    /// page is only out of sight.
     fn has_sidebar(&self) -> bool {
-        theme::sidebar() && self.info.is_some() && !self.is_empty() && !self.analysing
+        let page = self.reading.filter(|page| self.has_page(*page));
+        let reading = self.analysing && page.is_some();
+        theme::sidebar() && self.info.is_some() && !self.is_empty() && !reading
     }
 
     /// Whether the panel at the left is shown. Without data it always is, as it is where a file
@@ -2417,17 +2419,17 @@ impl Viewer {
                         .into_any_element(),
                 );
             }
-            if self.layers_option().is_some() {
-                first.push(
-                    item("plot-layer", "Add a layer, scale or theme…", false)
-                        .child(keys("⌘L"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open = None;
-                            this.start_adding(window, cx)
-                        }))
-                        .into_any_element(),
-                );
-            }
+        }
+        if self.layers_option().is_some() {
+            first.push(
+                item("plot-layer", "Add a layer, scale or theme…", false)
+                    .child(keys("⌘L"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open = None;
+                        this.start_adding(window, cx)
+                    }))
+                    .into_any_element(),
+            );
         }
         let mut look = self.look_items(cx);
         if self.can_pick() {
@@ -4924,7 +4926,7 @@ impl Viewer {
                 list("add-plot", "+ Add a plot", Dropdown::AddPlot);
             }
         }
-        if !theme::sidebar() && !self.analysing {
+        if !theme::sidebar() {
             pills.push(
                 pill("adjust", "Adjust", false)
                     .debug_selector(|| "adjust".into())
@@ -5190,7 +5192,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let whole = (self.zoom - 1.).abs() < 0.001 && self.pan == Point::default();
-        if self.picture.is_none() || self.analysing || self.is_empty() || !whole {
+        if self.picture.is_none() || self.is_empty() || !whole {
             return None;
         }
         let asked = self.asked_size(window);

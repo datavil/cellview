@@ -1,5 +1,6 @@
 //! Several plots in one picture: what is in it, and the parts of the window to change it.
 
+use super::behind::chosen;
 use super::*;
 
 /// How many plots a grid takes, as the engine does.
@@ -428,6 +429,11 @@ impl Viewer {
         let head = |text: &str| div().px(px(8.)).pb(px(5.)).child(label(spaced(text)));
         let list = || div().flex().flex_col().gap(px(2.));
         let pages = self.pages(cx);
+        // As what it is beside, so that the two are one.
+        let behind = match self.page() {
+            Some(page) if !page.is_in_panel() => theme::bar(),
+            _ => theme::page(),
+        };
         div()
             .id("plots")
             .debug_selector(|| "plots".into())
@@ -438,9 +444,7 @@ impl Viewer {
             .flex_col()
             .px(px(9.))
             .py(px(12.))
-            .bg(theme::surface())
-            .border_r_1()
-            .border_color(theme::border())
+            .bg(behind)
             .overflow_y_scroll()
             .on_mouse_down(
                 MouseButton::Left,
@@ -482,6 +486,7 @@ impl Viewer {
                 None => Standing::New,
             };
             plot_row(SharedString::from(id.clone()), name, standing)
+                .when(shown, chosen)
                 .debug_selector(move || id)
                 .tooltip(tip(out.unwrap_or(view.tip())))
         };
