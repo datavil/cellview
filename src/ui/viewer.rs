@@ -5039,17 +5039,17 @@ impl Viewer {
             if self.view != View::Grid {
                 list(
                     "change-plot",
-                    "Change plot",
+                    "Replace",
                     Dropdown::ChangePlot,
-                    "Another kind of plot",
+                    "Put another plot in its place",
                 );
             }
             if self.taken.is_none() {
                 list(
                     "add-plot",
-                    "+ Add a plot",
+                    "+ Add beside",
                     Dropdown::AddPlot,
-                    "Add a plot beside this one",
+                    "Show another plot next to this one",
                 );
             }
         }
