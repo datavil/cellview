@@ -2402,6 +2402,13 @@ impl Viewer {
         )
     }
 
+    /// Asks which plot to have in the place of the one shown.
+    pub fn change_plot(&mut self, cx: &mut Context<Self>) {
+        self.filling = None;
+        self.open = Some(Dropdown::ChangePlot);
+        cx.notify();
+    }
+
     fn open_plot_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.picture.is_none() || self.is_empty() || self.busy.is_some() {
             return;
@@ -2420,11 +2427,7 @@ impl Viewer {
             if self.view != View::Grid {
                 first.push(
                     item("plot-change", "Change the plot…", false)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.filling = None;
-                            this.open = Some(Dropdown::ChangePlot);
-                            cx.notify();
-                        }))
+                        .on_click(cx.listener(|this, _, _, cx| this.change_plot(cx)))
                         .into_any_element(),
                 );
             }
@@ -5023,35 +5026,34 @@ impl Viewer {
                     .into_any_element(),
             );
         }
-        if !self.analysing && !self.is_empty() {
-            let mut list =
-                |id: &'static str, name: &'static str, which: Dropdown, says: &'static str| {
-                    pills.push(
-                        pill(id, name, self.open == Some(which), says)
-                            .debug_selector(move || id.into())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.filling = None;
-                                this.toggle(which, cx)
-                            }))
-                            .into_any_element(),
-                    )
-                };
-            if self.view != View::Grid {
-                list(
-                    "change-plot",
-                    "Replace",
-                    Dropdown::ChangePlot,
-                    "Put another plot in its place",
-                );
-            }
-            if self.taken.is_none() {
-                list(
-                    "add-plot",
-                    "+ Add beside",
-                    Dropdown::AddPlot,
-                    "Show another plot next to this one",
-                );
-            }
+        if !self.analysing && !self.is_empty() && self.taken.is_none() {
+            let open = self.open == Some(Dropdown::AddPlot);
+            let color = if open {
+                theme::on_ink()
+            } else {
+                theme::muted()
+            };
+            pills.push(
+                div()
+                    .id("add-plot")
+                    .debug_selector(|| "add-plot".into())
+                    .px(px(7.))
+                    .py(px(4.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(open, |d| d.bg(theme::ink()))
+                    .when(!open, |d| d.hover(|s| s.bg(theme::sunken())))
+                    .tooltip(named_tip(
+                        "Side by side",
+                        "Add another plot next to this one",
+                    ))
+                    .child(crate::icons::icon("beside", 16., color))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.filling = None;
+                        this.toggle(Dropdown::AddPlot, cx)
+                    }))
+                    .into_any_element(),
+            );
         }
         if !theme::sidebar() {
             pills.push(

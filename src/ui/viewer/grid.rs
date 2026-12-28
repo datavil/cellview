@@ -621,7 +621,9 @@ impl Viewer {
         let beside = self.open == Some(Dropdown::AddPlot);
         let title = match self.open {
             Some(Dropdown::ChangePlot) => "Replace this plot with",
-            Some(Dropdown::AddPlot) if self.filling.is_none() && !self.is_empty() => "Add beside",
+            Some(Dropdown::AddPlot) if self.filling.is_none() && !self.is_empty() => {
+                "Add next to this plot"
+            }
             _ => "Add a plot",
         };
         let entry = |key: &str, icon, name: String, view: View, map: Option<String>, out| {

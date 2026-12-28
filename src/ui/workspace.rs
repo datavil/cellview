@@ -1386,7 +1386,12 @@ mod tests {
                 front.analysing || front.is_empty() || front.seen().menu
             });
             if !listed {
-                click(cx, "change-plot");
+                cx.update(|window, cx| {
+                    let window = window.root::<Workspace>().unwrap().unwrap();
+                    let front = window.read(cx).active().clone();
+                    front.update(cx, |front, cx| front.change_plot(cx));
+                });
+                cx.run_until_parked();
             }
         }
         let bounds = cx
@@ -3412,7 +3417,7 @@ mod tests {
         for press in ["page-on", "right", "page-back", "left", "page-0", "page-1"] {
             let before = seen(&view, cx).by;
             let place = |cx: &mut VisualTestContext| {
-                ["page-on", "palette", "change-plot"].map(|id| cx.debug_bounds(id).unwrap())
+                ["page-on", "palette", "add-plot"].map(|id| cx.debug_bounds(id).unwrap())
             };
             let places = place(cx);
             match press {

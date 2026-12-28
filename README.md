@@ -82,7 +82,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   histogram, stacked violins, group sizes, shares of samples), expression by group (dot plot, heatmap,
   matrix, tracks), differential expression (volcano, of a group
   against the rest or against another; marker genes) and quality control.
-  “Replace” under a plot puts another in its place, and “+ Add beside” shows one next to it. Point at a
+  The two panes under a plot add another next to it, and “Change the plot” in the menu of
+  a right-click puts another in its place. Point at a
   mark (a point, bar, box or tile) to read it beside its colour, scroll to zoom: in to 12×,
   where the part in sight stays sharp, and out to half its size.
 - **Marker genes** by Wilcoxon's test or the t-test, chosen over the groups. The list, the
@@ -121,7 +122,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   and drag. A card says how many there are and which groups they are from. Kept as a group,
   they are in the column `selection`, for every plot, the markers and what is saved. A script
   saved then has a table beside it, `…-selection.csv`, that says which cells they were.
-- **Grids** of any of these together, up to sixteen: press “+ Add beside” under a plot to
+- **Grids** of any of these together, up to sixteen: press the two panes under a plot to
   put another beside it, or start a tab from an empty grid, such as 2 × 2, and fill its cells. Each takes as many columns and rows as you give it and keeps
   its own settings. One that is taken out leaves its cell for another; the whole has letters, a title, gaps and shared legends.
   The palette is that of all its plots, or of the one chosen at the right alone.
