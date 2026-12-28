@@ -2233,16 +2233,6 @@ impl Viewer {
                     .when(cfg!(windows), |d| d.occlude()),
             )
             .when_some(info.filter(|_| roomy), |d, info| {
-                let name =
-                    |n: &'static str| div().text_size(px(9.)).text_color(theme::faint()).child(n);
-                let figure = |v: String| {
-                    div()
-                        .font_family(theme::MONO)
-                        .text_size(px(10.5))
-                        .text_color(theme::muted())
-                        .mr(px(12.))
-                        .child(v)
-                };
                 d.child(
                     div()
                         .flex()
@@ -2250,18 +2240,26 @@ impl Viewer {
                         .overflow_hidden()
                         .items_center()
                         .gap(px(5.))
-                        .child(name("CELLS"))
-                        .child(figure(thousands(info.cells)))
-                        .child(name("GENES"))
-                        .child(figure(thousands(info.genes.len())))
-                        .child(name("ZOOM"))
-                        .child(figure(format!("{:.2}×", self.zoom)))
+                        .child(
+                            div()
+                                .text_size(px(9.))
+                                .text_color(theme::faint())
+                                .child("ZOOM"),
+                        )
+                        .child(
+                            div()
+                                .font_family(theme::MONO)
+                                .text_size(px(10.5))
+                                .text_color(theme::muted())
+                                .mr(px(12.))
+                                .child(format!("{:.2}×", self.zoom)),
+                        )
                         .child(
                             div()
                                 .font_family(theme::MONO)
                                 .text_size(px(10.))
                                 .text_color(theme::faint())
-                                .child(format!("{} · {}", clip(&info.title, 24), info.format)),
+                                .child(clip(&info.title, 24)),
                         ),
                 )
             })
