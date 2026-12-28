@@ -48,6 +48,8 @@ pub struct Info {
     pub scores: Vec<Score>,
     /// Whether there are the logarithms scores are made of.
     pub can_score: bool,
+    /// The order the cells were put in, if they were.
+    pub trajectory: Option<Trajectory>,
     /// The plots drawn of this file, now or when it was open before, by `drawn_key`.
     pub drawn: Vec<String>,
     pub palettes: Palettes,
@@ -63,6 +65,30 @@ pub struct Info {
 pub struct Split {
     /// The group each part was split from.
     pub from: BTreeMap<String, String>,
+}
+
+/// The order of the cells from a group on.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Trajectory {
+    /// The column it is in.
+    pub column: String,
+    /// The group it starts with, and the column that has it.
+    pub group: Option<String>,
+    pub by: Option<String>,
+    /// The groups, the earliest first.
+    pub groups: Vec<Along>,
+    /// How many cells have no place in it.
+    pub apart: usize,
+}
+
+/// Where a group is in the order of the cells.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Along {
+    pub name: String,
+    pub at: Option<f64>,
+    /// The earlier group it is most connected to, and how much.
+    pub after: Option<String>,
+    pub link: Option<f64>,
 }
 
 /// A set of genes the cells were scored for.

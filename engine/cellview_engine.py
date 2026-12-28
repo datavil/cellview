@@ -82,6 +82,8 @@ CYCLE = {
 ONCE = {"CENPU": "MLF1IP", "PIMREG": "FAM64A", "JPT1": "HN1"}
 # What the scores of the cell cycle are kept under, and the columns they make.
 PHASES, PHASED = "Cell cycle", ("S_score", "G2M_score", "phase")
+# The column the order of the cells along a trajectory is in, under the name scanpy gives it.
+PSEUDOTIME = "dpt_pseudotime"
 # Layers that hold only a part of what was counted, and never the counts of a cell: what velocities
 # are made of, by the names velocyto, STARsolo and kallisto give it.
 PARTS = ("ambiguous", "unspliced", "nascent")
@@ -518,6 +520,10 @@ class Dataset:
         # The genes each score was asked for, by its name. Those of the cell cycle have none.
         self.scores: dict[str, list[str]] = {}
         self.scored: list[dict] = []
+        # The `root` the cells were put in order from, a cell, and the `column` it was chosen in as
+        # the middle of a group. What was made of that is in `ordered`.
+        self.trajectory: dict | None = None
+        self.ordered: dict | None = None
         # The columns made by some code, by that code, and the analysis they are of.
         self.made: dict[str, object] = {}
         self.values_of = None
@@ -847,12 +853,14 @@ class Dataset:
         self.names = state.get("names", {})
         self.picked = state.get("picked", {})
         self.scores = state.get("scores", {})
+        self.trajectory = state.get("trajectory")
         self.splits = {}
         store = state.get("store")
         if store and self.from_raw and not state.get("from_raw"):
             # Of other genes and values. What was named or drawn of the file's own cells still fits.
             if "leiden" in self.names:
                 self.names["leiden"] = {}
+            self.trajectory = None
             self._save(None)
             self.notes.append("The last analysis was made of X and does not fit all genes of .raw. Run it again.")
             return
@@ -887,7 +895,8 @@ class Dataset:
         """All there is to keep of what is shown."""
         return {"store": self.store, "counts": self.counts, "from_raw": self.from_raw,
                 "params": self.params, "names": self.names,
-                "picked": self.picked, "splits": self.splits, "scores": self.scores}
+                "picked": self.picked, "splits": self.splits, "scores": self.scores,
+                "trajectory": self.trajectory}
 
     def _save(self, store: str | None) -> None:
         self.store = store
@@ -955,6 +964,7 @@ class Dataset:
         self._apply_picked()
         self._apply_splits()
         self._read_genes()
+        self._apply_trajectory()
         self._apply_scores()
         self.plots.clear()
         self.sounded.clear()
@@ -1384,6 +1394,107 @@ class Dataset:
         self._save(self.store)
         return self.info()
 
+    def _trajectory_step(self, root: str) -> str:
+        """Putting the cells in order as Python. It is this that runs, and that a saved script has.
+        Cells no path of neighbours leads to have no place in the order, which Cytoplex writes as
+        infinity."""
+        into = quoted(self._free_name(PSEUDOTIME))
+        return "\n".join([
+            f"atlas = atlas.diffmap(seed=0).dpt({quoted(root)}, into={into})",
+            "order = pl.DataFrame({",
+            '    "cell_id": atlas.cell_ids(),',
+            f'    {into}: atlas.pull({into}).replace(float("inf"), None),',
+            "})",
+            'atlas = atlas.join_cells(order, on="cell_id")',
+        ])
+
+    def _apply_trajectory(self) -> None:
+        """Makes a column of the order of the cells, and says where in it each group is."""
+        from cytoplex.errors import CytoplexError
+
+        self.ordered = None
+        if self.trajectory is None or not self.has_graph():
+            return
+        root, into = self.trajectory["root"], self._free_name(PSEUDOTIME)
+        code = self._trajectory_step(root)
+        try:
+            cells = self._made(code, into)
+        except CytoplexError as error:
+            print(f"the cells could not be put in order again: {error}", file=sys.stderr)
+            self.trajectory = None
+            self.notes.append("The order of the cells could not be made again. Make it anew.")
+            return
+        self.shown = self.shown.join_cells(cells, on="cell_id")
+        there = {c["name"] for c in self.shown.schema()["cells"]["columns"]}
+        # Names that were taken back are gone with their column.
+        column = next((c for c in (self.trajectory["column"], "leiden") if c in there), None)
+        group, groups = self._along(column, into, root) if column else (None, [])
+        self.ordered = {"column": into, "group": group, "groups": groups,
+                        "apart": cells[into].null_count(), "by": column, "code": code}
+
+    def _along(self, by: str, into: str, root: str) -> tuple[str | None, list[dict]]:
+        """The group the first cell is in, and all of them in the order of their middle cells. Each
+        has the one before it that it is most connected to by PAGA, which says how many times as
+        many neighbours they share as they would by chance, and 1 at the most."""
+        import polars as pl
+
+        cells = self.shown.select(by, into).drop_nulls(by).with_columns(pl.col(by).cast(pl.String))
+        first = cells.filter(pl.col("cell_id") == root)[by]
+        first = first[0] if len(first) else None
+        middles = cells.group_by(by).agg(pl.col(into).median()).iter_rows()
+        # The first is where the user said it begins, though its middle may be a little later than
+        # that of the next.
+        middles = sorted(middles, key=lambda one: (one[0] != first, one[1] is None, one[1] or 0, one[0]))
+        graphs = {g["name"] for g in self.schema["graphs"]}
+        graph = "distances" if "distances" in graphs else "connectivities"
+        links: dict[str, dict[str, float]] = {}
+        for row in self.shown.paga(by, graph=graph).collect().iter_rows(named=True):
+            one, other = row["group"], row["other_group"]
+            links.setdefault(one, {})[other] = links.setdefault(other, {})[one] = row["connectivity"]
+        out, before = [], []
+        for name, at in middles:
+            near = {b: links.get(name, {}).get(b, 0) for b in before}
+            nearest = max(near, key=near.get, default=None)
+            linked = nearest is not None and at is not None and near[nearest] > 0
+            out.append({"name": name, "at": finite(at), "after": nearest if linked else None,
+                        "link": finite(near[nearest]) if linked else None})
+            before.append(name)
+        return first, out
+
+    def order_cells(self, column: str, group: str) -> dict:
+        """Puts the cells in order from a group on: how far each is from the cell in the middle of
+        it, by steps from neighbour to neighbour (diffusion pseudotime)."""
+        import numpy as np
+        import polars as pl
+        from cytoplex.errors import CytoplexError
+
+        if not self.has_graph():
+            raise Problem("Cells are put in order by which are neighbours, and these data do not say. Run "
+                          "the analysis first.")
+        inside = (self.column(column).cast(pl.String) == group).fill_null(False).to_numpy()
+        if not inside.any():
+            raise Problem(f"There is no group {group} in {column}. Choose another to start from.")
+        try:
+            # The steady state comes first and says nothing, and `dpt` goes by the nine after it.
+            places = self.atlas.diffmap(seed=0).collect().embedding("X_diffmap").to_numpy()[:, 1:10]
+            # In the middle, as a cell at the edge of a group can be at the wrong end of it.
+            apart = ((places[inside] - places[inside].mean(axis=0)) ** 2).sum(axis=1)
+            root = self.atlas.cell_ids()[int(np.flatnonzero(inside)[apart.argmin()])]
+            self._made(self._trajectory_step(root), self._free_name(PSEUDOTIME))
+        except CytoplexError as error:
+            raise Problem("These cells are too few, or too loosely connected, to be put in order. Run the "
+                          "analysis with more neighbours.") from error
+        self.trajectory = {"column": column, "root": root}
+        self._settle()
+        self._save(self.store)
+        return self.info()
+
+    def drop_order(self) -> dict:
+        self.trajectory = None
+        self._settle()
+        self._save(self.store)
+        return self.info()
+
     def _read_genes(self) -> None:
         table = self.atlas.features.to_polars()
         ids = table["feature_id"].to_list()
@@ -1508,6 +1619,7 @@ class Dataset:
             "scores": [{k: s.get(k) for k in ("name", "columns", "found", "missing", "why")}
                        for s in self.scored],
             "can_score": self.layer_says == "log",
+            "trajectory": self.ordered and {k: v for k, v in self.ordered.items() if k != "code"},
             "drawn": self.drawn,
             "palettes": palettes(),
             "tissues": [
@@ -1899,8 +2011,9 @@ class Dataset:
         self.params = p
         # The clusters are new ones, so names given to the old ones no longer fit.
         self._forget_names("leiden")
-        # Nor do splits of any group, as the graph they were found on is another.
-        self.splits = {}
+        # Nor do splits of any group or the order of the cells, as the graph they were found on is
+        # another.
+        self.splits, self.trajectory = {}, None
         self._settle()
         self._save(store)
         return self.info()
@@ -1960,14 +2073,14 @@ class Dataset:
         """Said of what was made of the file after going back to it, and is not in the analysis."""
         if self.params is None or not self.aside:
             return []
-        return ["Names, groups and scores made after going back to the file are kept with it. Go back "
+        return ["Names, groups, scores and orders made after going back to the file are kept with it. Go back "
                 "to the file to see them."]
 
     def _change_places(self) -> None:
         """What is shown and what was put away change places. So names given to groups of the file
         after going back are not lost to the analysis either: they are there on going back again."""
         now, before = self._kept(), self.aside or {}
-        made = any(now[k] for k in ("store", "names", "picked", "splits", "scores"))
+        made = any(now[k] for k in ("store", "names", "picked", "splits", "scores", "trajectory"))
         self.aside = {**now, "drawn": self.drawn} if made else None
         self._take_up(before)
         # What is said of an analysis is said once.
@@ -3131,6 +3244,9 @@ class Dataset:
                 'atlas = atlas.join_cells(picked, on="cell_id")',
             ]
         out += [split["code"] for split in self.split.values()]
+        if self.ordered:
+            out += [f"# From the cell in the middle of {quoted(self.ordered['group'])}."
+                    if self.ordered["group"] else "# From one cell on.", self.ordered["code"]]
         out += [score["code"] for score in self.scored if "code" in score]
         if spec["view"] == "grid":
             plot = self.script_grid(spec)
@@ -3746,6 +3862,10 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.score(request["name"], request["genes"])
     if op == "drop_score":
         return data.drop_score(request["name"])
+    if op == "order_cells":
+        return data.order_cells(request["column"], request["group"])
+    if op == "drop_order":
+        return data.drop_order()
     if op == "forget":
         return data.forget()
     if op == "bring_back":

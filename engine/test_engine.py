@@ -1325,6 +1325,91 @@ print(top["feature_id"][:20].to_list())
         bare = ask("forget")
         self.assertEqual((bare["scores"], bare["can_score"]), ([], False))
 
+    def test_cells_are_put_in_order_from_a_group(self):
+        import anndata
+        import numpy as np
+        from scipy.sparse import csr_matrix
+
+        # Cells along a path on which one gene after another rises and falls, and an island.
+        made = np.random.default_rng(0)
+        time = np.linspace(0, 1, 300)
+        means = np.zeros((400, 60))
+        for gene in range(30):
+            means[:300, gene] = 8 * np.exp(-((time - gene / 30) ** 2) / 0.02)
+        means[300:, 40:] = 6
+        data = anndata.AnnData(csr_matrix(made.poisson(means).astype("float32")))
+        data.obs_names = [f"cell{i}" for i in range(400)]
+        data.obs["stage"] = [("early", "middle", "late")[min(i // 100, 2)] if i < 300 else "island"
+                             for i in range(400)]
+        path = Path(self.folder.name) / "path.h5ad"
+        data.write_h5ad(path)
+        ask = functools.partial(self.engine.ask, data="path")
+
+        def refused(why, **with_):
+            asked = self.engine.post("order_cells", data="path", **with_)
+            self.assertRegex(self.engine.wait(asked)["error"], why)
+
+        self.assertIsNone(ask("open", path=str(path))["trajectory"])
+        refused("Run the analysis first", column="stage", group="early")
+        params = {**TUTORIAL, "min_genes": 1, "min_cells": 1, "max_genes": None, "max_mito": None,
+                  "n_components": 20}
+        ask("analyse", params=params)
+        refused("no group nowhere", column="stage", group="nowhere")
+        found = ask("order_cells", column="stage", group="early")
+        order = found["trajectory"]
+        self.assertEqual([order["column"], order["by"], order["group"], order["apart"]],
+                         ["dpt_pseudotime", "stage", "early", 100])
+        # The groups are in their true order, each connected to the one before, and the island to none.
+        self.assertEqual([g["name"] for g in order["groups"]], ["early", "middle", "late", "island"])
+        self.assertEqual([g["after"] for g in order["groups"]], [None, "early", "middle", None])
+        self.assertIsNone(order["groups"][-1]["at"])
+        self.assertIn({"name": "dpt_pseudotime", "kind": "numbers"}, found["columns"])
+
+        saved = Path(self.folder.name) / "path-saved.h5ad"
+        ask("save_data", path=str(saved))
+        after = anndata.read_h5ad(saved)
+        values = after.obs["dpt_pseudotime"].to_numpy(dtype=float)
+        self.assertTrue(np.isnan(values[300:]).all())
+        root = int(np.nanargmin(values))
+        self.assertEqual(values[root], 0)
+        later = np.arange(300) > root
+        self.assertGreater(np.corrcoef(values[:300][later], time[later])[0, 1], 0.95)
+        # The same as by the formula of Haghverdi et al. 2016, as scanpy has it.
+        near = after.obsp["connectivities"].toarray().astype(float)
+        near = near / np.outer(near.sum(0), near.sum(0))
+        size = np.sqrt(near.sum(0))
+        rates, maps = np.linalg.eigh(near / np.outer(size, size))
+        rates, maps = rates[::-1][:10], maps[:300, ::-1][:, :10]
+        # The path and the island have a steady state each, which says nothing of the way.
+        moving = rates < 0.9999
+        self.assertEqual(moving.sum(), 8)
+        rates, maps = rates[moving], maps[:, moving]
+        far = np.sqrt((((maps - maps[root]) * rates / (1 - rates)) ** 2).sum(1))
+        np.testing.assert_allclose(values[:300], far / far.max(), atol=1e-4)
+
+        # Plots leave out what has no place, and the script makes the same order.
+        ask("plot", spec=spec("embedding", by="dpt_pseudotime", group="stage"))
+        ask("plot", spec=spec("violin", by="dpt_pseudotime", group="stage", genes=["0"]))
+        script = path.with_name("path.py")
+        ask("save_script", path=str(script), spec=spec("embedding", by="dpt_pseudotime"))
+        script.write_text(script.read_text("utf-8")
+                          + '\natlas.sink_h5ad("path-script.h5ad", overwrite=True)\n', "utf-8")
+        run = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                             cwd=self.folder.name)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        again = anndata.read_h5ad(path.with_name("path-script.h5ad")).obs["dpt_pseudotime"]
+        np.testing.assert_allclose(again.to_numpy(dtype=float), values, atol=1e-6)
+
+        # It is there when the file is opened again, and on coming back to the analysis.
+        self.assertEqual(ask("open", path=str(path))["trajectory"], order)
+        self.assertIsNone(ask("forget")["trajectory"])
+        self.assertEqual(ask("bring_back")["trajectory"], order)
+        # Clusters found anew leave the graph, and so the order, as it was. Another analysis does not.
+        self.assertEqual(ask("cluster", resolution=0.3)["trajectory"], order)
+        self.assertIsNone(ask("drop_order")["trajectory"])
+        ask("order_cells", column="leiden", group="0")
+        self.assertIsNone(ask("analyse", params=params)["trajectory"])
+
     def test_a_group_is_split_and_the_others_stay(self):
         import anndata
         import numpy as np

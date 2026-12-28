@@ -2609,6 +2609,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cells_are_put_in_order_in_the_analysis(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("ordered");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "analysis");
+        click(cx, "part-trajectory");
+        // Without neighbours there is nothing to choose.
+        assert!(cx.debug_bounds("start").is_none());
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 2);
+        // No start is guessed.
+        assert!(cx.debug_bounds("order-cells").is_none());
+        click(cx, "start");
+        click(cx, "start-1");
+        click(cx, "order-cells");
+        let made = until(&view, cx, "the order", |s| s.order.is_some());
+        let order = made.order.unwrap();
+        assert_eq!(
+            (order.len(), &order[0]),
+            (made.groups.len(), &made.groups[1])
+        );
+        assert_eq!(made.by.as_deref(), Some("dpt_pseudotime"));
+        assert_eq!((made.view, made.error), (View::Embedding, None));
+        click(cx, "drop-order");
+        let left = until(&view, cx, "no order", |s| s.order.is_none());
+        assert_eq!(left.by.as_deref(), Some("leiden"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn a_group_is_split_further_and_joined_again(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

@@ -38,6 +38,12 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   Under “More”: variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
   by Euclidean or cosine distance, to match an analysis made elsewhere.
   The Cytoplex code is under “Code” in the Analysis tab, and shown while it runs. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
+- **Trajectory**, under “Further analysis” in the Analysis tab: choose the group the others come from,
+  such as the stem cells, and the cells are put in order from there by diffusion pseudotime, as scanpy's
+  `dpt` does it, starting at the cell in the middle of that group. The groups are listed in that order,
+  each with the earlier one it is most connected to by PAGA. The order is a column, `dpt_pseudotime`, for
+  every plot, what is saved and the script. The data do not say where it begins, and every connected group
+  gets a place, also one that has nothing to do with the others. Another analysis takes the order away.
 - **Plots**, chosen from “Add a plot” in the middle of a new tab, by what they are for: dimensional reduction (UMAP, PCA,
   density, genes side by side, co-expression, elbow), distribution (violin, box, ridge,
   histogram, stacked violins, group sizes, shares of samples), expression by group (dot plot, heatmap,

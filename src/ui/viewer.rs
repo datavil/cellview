@@ -41,6 +41,7 @@ mod pages;
 mod picking;
 mod scores;
 mod splits;
+mod trajectory;
 
 /// The room left round a plot: above it for the hint, and below it for the pills.
 const ABOVE: f32 = 30.;
@@ -110,6 +111,8 @@ enum Dropdown {
     Tissue,
     Flavor,
     Metric,
+    /// The groups a trajectory can start with.
+    Start,
     /// The choices of an option, by its section and its place there.
     Option(usize, usize),
 }
@@ -130,6 +133,7 @@ enum Part {
     Genes,
     Scores,
     Columns,
+    Trajectory,
 }
 
 /// How far the cell types of the groups of a column are.
@@ -238,6 +242,7 @@ pub struct Viewer {
     typing: Typing,
     scoring: Scoring,
     splitting: splits::Splitting,
+    ordering: trajectory::Ordering,
 
     picture: Option<Picture>,
     /// Pictures no longer shown, to be taken out of the window's memory.
@@ -409,6 +414,7 @@ impl Viewer {
             typing: Typing::No,
             scoring,
             splitting: Default::default(),
+            ordering: Default::default(),
             picture: None,
             stale: Vec::new(),
             drawing: None,
@@ -523,6 +529,7 @@ impl Viewer {
             self.finding = false;
             (self.scoring.working, self.scoring.error) = (false, None);
             self.splitting = Default::default();
+            self.ordering = Default::default();
             self.markers_error = None;
             self.groups = Arc::default();
             self.editing = None;
@@ -2001,6 +2008,13 @@ impl Viewer {
                 if what == "scores" {
                     this.parts = HashSet::from([Part::Scores]);
                 }
+                if what == "trajectory" {
+                    this.parts = HashSet::from([Part::Trajectory]);
+                    let made = this.info.as_ref().and_then(|i| i.trajectory.as_ref());
+                    if let Some(column) = made.map(|t| t.column.clone()) {
+                        this.show_column(column, cx);
+                    }
+                }
                 if what == "split" {
                     this.parts = HashSet::from([Part::Groups]);
                     this.splitting.open = true;
@@ -2885,6 +2899,13 @@ impl Viewer {
                 out.push(self.cutoff_part(info, cx));
             }
             out.push(self.step_part(info, cx));
+            let further = div().pt(px(14.)).pb(px(6.));
+            out.push(
+                further
+                    .child(label(spaced("FURTHER ANALYSIS")))
+                    .into_any_element(),
+            );
+            out.push(self.trajectory_part(info, cx));
             return out;
         }
         if self.grouping.is_some() {
@@ -5706,6 +5727,10 @@ impl Viewer {
                     .collect(),
                 self.scoring.error.as_ref().map(|e| e.to_string()),
             ),
+            order: self.info.as_ref().and_then(|i| {
+                let made = i.trajectory.as_ref()?;
+                Some(made.groups.iter().map(|g| g.name.clone()).collect())
+            }),
             unsplit: self.splitting.error.as_ref().map(|e| e.to_string()),
         }
     }
@@ -5768,6 +5793,8 @@ pub struct Seen {
     pub hits: Vec<String>,
     /// The scores there are, and what was wrong with the last one asked for.
     pub scored: (Vec<String>, Option<String>),
+    /// The groups in the order of the cells along a trajectory.
+    pub order: Option<Vec<String>>,
     /// Why a group was not split.
     pub unsplit: Option<String>,
 }

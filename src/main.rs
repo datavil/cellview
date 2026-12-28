@@ -167,6 +167,7 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
                         "doublets",
                         "batch",
                         "more",
+                        "trajectory",
                     ]
                     .contains(&&*what)
                     {
