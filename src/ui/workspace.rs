@@ -55,6 +55,7 @@ actions!(
         TogglePanel,
         AdjustPlot,
         AddToGrid,
+        SuggestTypes,
         ToggleFullScreen,
         Minimize,
         Zoom,
@@ -1312,6 +1313,10 @@ impl Render for Workspace {
                     .on_action(cx.listener(|this, _: &AddToGrid, _, cx| {
                         this.active().update(cx, |tab, cx| tab.add_a_plot(cx))
                     }))
+                    .on_action(cx.listener(|this, _: &SuggestTypes, window, cx| {
+                        this.new_tab(window, cx);
+                        this.active().update(cx, |tab, cx| tab.ask_for_tissue(cx));
+                    }))
                     .on_action(
                         cx.listener(|this, a: &ShowPlot, window, cx| this.show(a.0, window, cx)),
                     )
@@ -1573,6 +1578,64 @@ mod tests {
         click(cx, "step-neighbours");
         let now = until(&view, cx, "the map", |s| s.picture.is_some());
         assert_eq!((now.view, now.error), (View::Embedding, None));
+    }
+
+    #[gpui::test]
+    fn a_question_leads_to_what_answers_it(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("questions");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(760.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the cells", |s| s.leaving.is_some());
+        click(cx, "by-question");
+        let before = seen(&view, cx);
+        assert_eq!(before.page, Some("questions"));
+        // What no analysis would bring is said even before one is run.
+        let why = |s: &Seen, name: &str| {
+            let mut all = s.unanswered.iter();
+            all.find(|(q, _)| q == name).map(|(_, why)| *why)
+        };
+        assert_eq!(why(&before, "Markers"), Some("Run the analysis first"));
+        assert!(why(&before, "Shares").unwrap().contains("which sample"));
+
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "by-question");
+        let now = seen(&view, cx);
+        let left: Vec<_> = now.unanswered.iter().map(|(q, _)| q.as_str()).collect();
+        assert_eq!(left, ["Conditions", "Shares"]);
+
+        // One is answered in the panel, beside the map.
+        click(cx, "ask-order");
+        let now = until(&view, cx, "the map", |s| s.picture.is_some());
+        assert_eq!((now.page, now.view), (None, View::Embedding));
+        // In sight, though it is at the end of a panel longer than the window.
+        let start = cx.debug_bounds("start").unwrap();
+        assert!(
+            start.top() > px(0.) && start.bottom() < px(760.),
+            "{start:?}"
+        );
+        assert!(view.read_with(cx, |w, _| w.analysing));
+
+        // Others in a tab for plots.
+        click(cx, "by-question");
+        click(cx, "ask-markers");
+        let now = until(&view, cx, "the markers", |s| s.picture.is_some());
+        assert_eq!((now.view, now.error), (View::Markers, None));
+        assert!(!view.read_with(cx, |w, _| w.analysing));
+        click(cx, "analysis");
+        assert_eq!(seen(&view, cx).page, Some("questions"));
+        click(cx, "ask-types");
+        let now = until(&view, cx, "the tissues", |s| s.picture.is_some());
+        assert_eq!((now.view, now.menu), (View::Embedding, true));
+        assert!(!view.read_with(cx, |w, _| w.analysing));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[gpui::test]
@@ -3331,8 +3394,9 @@ mod tests {
         until(&view, cx, "the file", |s| s.passing.is_some());
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 4);
-        click(cx, "tab-0");
-        click(cx, "view-conditions");
+        assert_eq!(seen(&view, cx).unanswered, []);
+        click(cx, "by-question");
+        click(cx, "ask-conditions");
         let first = until(&view, cx, "the comparison", |s| s.view == View::Conditions);
         assert_eq!(first.error, None);
         // Another group of cells is a page away.

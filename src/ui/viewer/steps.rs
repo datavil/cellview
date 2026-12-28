@@ -123,7 +123,7 @@ impl Viewer {
     }
 
     /// The map the analysis makes, or the one the file has.
-    fn map_to_judge(&self) -> String {
+    pub(super) fn map_to_judge(&self) -> String {
         let maps = self.info.as_ref().map(|i| &i.embeddings[..]);
         let maps = maps.unwrap_or_default();
         let made = maps.iter().find(|m| *m == "X_umap");

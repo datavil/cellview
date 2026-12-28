@@ -43,6 +43,7 @@ mod export;
 pub mod grid;
 mod pages;
 mod picking;
+mod questions;
 mod scores;
 mod splits;
 mod steps;
@@ -243,6 +244,8 @@ pub struct Viewer {
     pub analysing: bool,
     /// What is read of the analysis in the place of the plot.
     reading: Option<behind::Page>,
+    /// How far the panel is scrolled.
+    side: gpui::ScrollHandle,
     /// The empty cell of the grid a plot is being chosen for.
     filling: Option<usize>,
     /// Whether data were opened that the window has not taken note of.
@@ -471,6 +474,7 @@ impl Viewer {
             shut: None,
             pressed_at: Point::default(),
             parts: HashSet::from([Part::Groups, Part::Genes]),
+            side: gpui::ScrollHandle::new(),
             editing: None,
             hits: Vec::new(),
             highlight: 0,
@@ -1044,6 +1048,16 @@ impl Viewer {
         named.cloned().or(Some(shown))
     }
 
+    /// Asks which tissue the cells are from, under the groups, with their map beside it.
+    pub fn ask_for_tissue(&mut self, cx: &mut Context<Self>) {
+        self.parts.insert(Part::Groups);
+        if self.can_show(View::Embedding) {
+            self.show(View::Embedding, cx);
+        }
+        self.open = Some(Dropdown::Tissue);
+        cx.notify();
+    }
+
     /// Asks what cell types of a tissue the groups look like. Its model is downloaded only
     /// when `fetch`.
     fn suggest_types(&mut self, tissue: String, fetch: bool, cx: &mut Context<Self>) {
@@ -1198,6 +1212,7 @@ impl Viewer {
 
     /// Colours the cells by a column, on a map unless the plot shown takes it.
     fn show_column(&mut self, column: String, cx: &mut Context<Self>) {
+        self.reading = None;
         if self.view != View::Embedding && !self.view.is_spread() {
             self.show(View::Embedding, cx);
         }
@@ -2015,7 +2030,7 @@ impl Viewer {
                         this.start_layout(cx);
                         None
                     }
-                    "cells" | "clusters" | "code" | "plan" | "data" => {
+                    "cells" | "clusters" | "questions" | "code" | "plan" | "data" => {
                         this.reading = behind::Page::from_key(&what);
                         None
                     }
@@ -2931,7 +2946,7 @@ impl Viewer {
         if self.analysing {
             out.extend(self.steps(info, cx));
             out.push(div().h(px(12.)).into_any_element());
-            out.push(steps::label_row("FURTHER ANALYSIS"));
+            out.push(self.further_heading(cx));
             out.push(self.trajectory_part(info, cx));
             out.push(self.active_part(info, cx));
             return out;
@@ -3969,6 +3984,7 @@ impl Viewer {
             .child(
                 div()
                     .id("panel")
+                    .track_scroll(&self.side)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -5536,6 +5552,7 @@ impl Viewer {
             clusters: self.clusters_seen(),
             step: self.step_open().map(|s| format!("{s:?}")),
             page: self.page().map(behind::Page::key),
+            unanswered: self.questions_open(),
             zoom: self.zoom,
             error: self
                 .error
@@ -5621,6 +5638,8 @@ pub struct Seen {
     pub leaving: Option<usize>,
     /// How many clusters each map of that step has, and how firm those in use are.
     pub clusters: (Vec<usize>, Vec<f64>),
+    /// The questions these data cannot answer, and why.
+    pub unanswered: Vec<(String, &'static str)>,
     /// The step that is open, and the page read in the place of the plot.
     pub step: Option<String>,
     pub page: Option<&'static str>,

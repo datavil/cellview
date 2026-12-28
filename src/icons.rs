@@ -18,6 +18,7 @@ macro_rules! icons {
 }
 
 icons!(
+    "active",
     "analysis",
     "arrows",
     "blend",
@@ -36,6 +37,7 @@ icons!(
     "matrix",
     "names",
     "new",
+    "order",
     "pca",
     "quality",
     "ridge",

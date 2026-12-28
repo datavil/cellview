@@ -36,4 +36,5 @@ the steps of the analysis as a list, each with its settings, what came of it and
 “Filtering”, where the cutoffs are lines to drag, with the cells they would leave out counted by reason and
 shown on the map as the lines move, and
 “Clustering”, where five resolutions are shown side by side on the map before one is used, and the clusters are looked
-for again with other settings on request, to tell which are firm and which are loose.
+for again with other settings on request, to tell which are firm and which are loose, and
+further analyses listed by the question each answers, with what the data lack for those they cannot answer.

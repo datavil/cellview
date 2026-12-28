@@ -52,6 +52,9 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   Variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
   by Euclidean or cosine distance, to match an analysis made elsewhere. “Reset” puts all settings back, once you changed any.
   The Cytoplex code is under “Code” in the Analysis tab, and shown while it runs. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
+- **By question**, beside “Further analysis” in the Analysis tab: what sets each group apart, which cell types they are,
+  which cells come first, what is active in each group, which genes change between conditions, and whether
+  groups differ in size between samples. Each leads to what answers it, or says what your data lack for it.
 - **Trajectory**, under “Further analysis” in the Analysis tab: choose the group the others come from,
   such as the stem cells, and the cells are put in order from there by diffusion pseudotime, as scanpy's
   `dpt` does it, starting at the cell in the middle of that group. The groups are listed in that order,
