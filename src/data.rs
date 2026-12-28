@@ -25,6 +25,8 @@ pub struct Info {
     pub layer_kind: String,
     /// Whether the analysis was made here.
     pub analysed: bool,
+    /// Whether there is an analysis to show again, after going back to the file.
+    pub can_bring_back: bool,
     pub has_counts: bool,
     /// The columns of the file that could say which sample a cell is from.
     pub batches: Vec<String>,

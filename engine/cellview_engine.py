@@ -419,6 +419,10 @@ class Dataset:
         self.told_of: dict[tuple, dict] = {}
         self.metrics = None
         self.params: dict | None = None
+        # The file the analysis shown is kept in, and what was put away on going back to the file,
+        # or on going from there to the analysis again.
+        self.store: str | None = None
+        self.aside: dict | None = None
         # The names given to groups, by the column they are the groups of. The first has its names in
         # the column `NAMES`, so one without names any more keeps its place.
         self.names: dict[str, dict[str, str]] = {}
@@ -749,15 +753,22 @@ class Dataset:
 
     def _restore(self) -> None:
         """Pick up the analysis made of this file last time."""
-        import cytoplex as cp
-
         try:
             state = json.loads(self._state().read_text("utf-8"))
         except (OSError, ValueError):
             return
+        self.aside = state.get("aside")
+        self._take_up(state)
+
+    def _take_up(self, state: dict) -> None:
+        """Show the analysis some state is of, with the names and groups that go with it."""
+        import cytoplex as cp
+
+        self.atlas, self.params, self.store = self.raw, None, state.get("store")
         self.names = state.get("names", {})
         self.picked = state.get("picked", {})
         self.scores = state.get("scores", {})
+        self.splits = {}
         store = state.get("store")
         if store and self.from_raw and not state.get("from_raw"):
             # Of other genes and values. What was named or drawn of the file's own cells still fits.
@@ -793,15 +804,28 @@ class Dataset:
                               f"would now from {self.counts or self._start_layer() or 'nothing in the file'}. "
                               "Run it again.")
 
+    def _kept(self) -> dict:
+        """All there is to keep of what is shown."""
+        return {"store": self.store, "counts": self.counts, "from_raw": self.from_raw,
+                "params": self.params, "names": self.names,
+                "picked": self.picked, "splits": self.splits, "scores": self.scores}
+
     def _save(self, store: str | None) -> None:
-        text = json.dumps({"store": store, "counts": self.counts, "from_raw": self.from_raw,
-                           "params": self.params, "names": self.names,
-                           "picked": self.picked, "splits": self.splits, "scores": self.scores},
-                          indent=2)
+        self.store = store
+        text = json.dumps({**self._kept(), "aside": self.aside}, indent=2)
         part = self._state().with_suffix(".part")
         part.write_text(text, "utf-8")
         os.replace(part, self._state())
-        self.store = store
+        # Only now, so that what is written down never names a store that is gone.
+        for old in self.home.glob("analysis-*.cpx"):
+            if old.name in (store, (self.aside or {}).get("store")):
+                continue
+            if old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
+            else:
+                # On Windows a file still open stays until the next time.
+                with contextlib.suppress(OSError):
+                    old.unlink()
 
     # Which plots were made of this file, for the window to tell them from the rest. Kept
     # apart from the analysis, which another tab with the same file may be writing.
@@ -971,7 +995,7 @@ class Dataset:
     def _keep_picked(self, picked: dict[str, list[str]]) -> None:
         self.picked = {name: cells for name, cells in picked.items() if cells}
         self._settle()
-        self._save(getattr(self, "store", None) or self._stored())
+        self._save(self.store)
 
     def _rename_picked(self, names: dict[str, str]) -> None:
         """Gives drawn groups other names. Without a name a group is taken away, and two of
@@ -1104,7 +1128,7 @@ class Dataset:
         kept["steps"].append({**step, "made": order})
         self.splits[base] = {**kept, "cells": cells}
         self._settle()
-        self._save(getattr(self, "store", None) or self._stored())
+        self._save(self.store)
         made = next(name for name, one in self.split.items() if one["base"] == base)
         return {**self.info(), "column": made, "chosen": self.split[made]["names"][order[0]],
                 "lone": sum(cells[label] == 1 for label in order)}
@@ -1126,7 +1150,7 @@ class Dataset:
         else:
             del self.splits[base]
         self._settle()
-        self._save(getattr(self, "store", None) or self._stored())
+        self._save(self.store)
         whole = step["groups"][0]
         if column in self.split:
             return {**self.info(), "column": column, "chosen": self.split[column]["names"][whole]}
@@ -1144,7 +1168,7 @@ class Dataset:
             if name.strip():
                 kept[label] = name.strip()
         self._settle()
-        self._save(getattr(self, "store", None) or self._stored())
+        self._save(self.store)
 
     def _split_of(self, column: str) -> dict:
         """For the window: the groups that were split from another, and which that was."""
@@ -1269,7 +1293,7 @@ class Dataset:
         self._score(name, genes)
         self.scores[name] = genes
         self._settle()
-        self._save(getattr(self, "store", None) or self._stored())
+        self._save(self.store)
         return {**self.info(), "scored": self._columns_of(name)}
 
     def _columns_of(self, name: str) -> list[str]:
@@ -1278,7 +1302,7 @@ class Dataset:
     def drop_score(self, name: str) -> dict:
         self.scores.pop(name, None)
         self._settle()
-        self._save(getattr(self, "store", None) or self._stored())
+        self._save(self.store)
         return self.info()
 
     def _read_genes(self) -> None:
@@ -1392,6 +1416,7 @@ class Dataset:
             "layer": self.layer,
             "layer_kind": self.layer_says,
             "analysed": self.params is not None,
+            "can_bring_back": self.can_bring_back(),
             "has_counts": self.counts is not None,
             "batches": self.batches(),
             "doublets": self.doublets_found(),
@@ -1413,7 +1438,7 @@ class Dataset:
                 if self.species() in (None, species)
             ],
             "least_genes": self.least_genes(),
-            "notes": self.notes,
+            "notes": self.notes + self._left_with_file(),
         }
 
     # -- quality control ---------------------------------------------------------------
@@ -1770,15 +1795,9 @@ class Dataset:
         store = f"analysis-{time.time_ns()}.cpx"
         plan.sink_zarr(self.home / store, progress=progress)
         self.atlas = cp.scan(self.home / store)
-        for old in self.home.glob("analysis-*.cpx"):
-            if old.name == store:
-                continue
-            if old.is_dir():
-                shutil.rmtree(old, ignore_errors=True)
-            else:
-                # On Windows a file still open stays until the next run.
-                with contextlib.suppress(OSError):
-                    old.unlink()
+        if self.aside and self.aside["store"]:
+            # One analysis is kept of a file: this one takes the place of what was put away.
+            self.aside = None
         return store
 
     def analyse(self, params: dict, report) -> dict:
@@ -1834,7 +1853,7 @@ class Dataset:
             self.names = {}
         self.names[column] = {str(k): str(v).strip() for k, v in names.items()}
         self._settle()
-        self._save(getattr(self, "store", None) or self._stored())
+        self._save(self.store)
         return self.info()
 
     def _forget_names(self, column: str) -> None:
@@ -1842,21 +1861,42 @@ class Dataset:
         if column in self.names:
             self.names[column] = {}
 
-    def _stored(self) -> str | None:
-        try:
-            return json.loads(self._state().read_text("utf-8")).get("store")
-        except (OSError, ValueError):
-            return None
-
     def forget(self) -> dict:
-        """Go back to the file as it was opened."""
-        self.atlas, self.params, self.names, self.picked = self.raw, None, {}, {}
-        self.scores, self.splits = {}, {}
-        self.drawn = []
+        """Go back to the file. What was made of it is put away, for `bring_back`."""
+        self._change_places()
+        return self.info()
+
+    def bring_back(self) -> dict:
+        """Show the analysis again that was there before going back to the file."""
+        if not self.can_bring_back():
+            raise Problem("There is no analysis to bring back. Run it again.")
+        self._change_places()
+        return self.info()
+
+    def can_bring_back(self) -> bool:
+        store = (self.aside or {}).get("store")
+        return bool(store) and is_store(self.home / store)
+
+    def _left_with_file(self) -> list[str]:
+        """Said of what was made of the file after going back to it, and is not in the analysis."""
+        if self.params is None or not self.aside:
+            return []
+        return ["Names, groups and scores made after going back to the file are kept with it. Go back "
+                "to the file to see them."]
+
+    def _change_places(self) -> None:
+        """What is shown and what was put away change places. So names given to groups of the file
+        after going back are not lost to the analysis either: they are there on going back again."""
+        now, before = self._kept(), self.aside or {}
+        made = any(now[k] for k in ("store", "names", "picked", "splits", "scores"))
+        self.aside = {**now, "drawn": self.drawn} if made else None
+        self._take_up(before)
+        # What is said of an analysis is said once.
+        self.notes = list(dict.fromkeys(self.notes))
+        self.drawn = before.get("drawn", [])
         self._write_drawn()
         self._settle()
-        self._save(None)
-        return self.info()
+        self._save(self.store)
 
     # -- groups and markers ----------------------------------------------------------------
 
@@ -3622,6 +3662,8 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.drop_score(request["name"])
     if op == "forget":
         return data.forget()
+    if op == "bring_back":
+        return data.bring_back()
     if op == "save_plot":
         return data.save_plot(request["spec"])
     if op == "save_data":

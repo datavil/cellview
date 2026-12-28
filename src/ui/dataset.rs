@@ -447,9 +447,28 @@ impl Dataset {
         self.work("Finding clusters", "cluster", with, cx, then, after);
     }
 
-    /// Goes back to the file as it was opened.
+    /// Goes back to the file as it was opened. What was made of it is put away.
     pub fn forget(
         &mut self,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) {
+        self.change_places("Going back to the file", "forget", cx, after);
+    }
+
+    /// Shows the analysis again that was there before that.
+    pub fn bring_back(
+        &mut self,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) {
+        self.change_places("Bringing the analysis back", "bring_back", cx, after);
+    }
+
+    fn change_places(
+        &mut self,
+        title: &'static str,
+        op: &str,
         cx: &mut Context<Self>,
         after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
     ) {
@@ -461,14 +480,7 @@ impl Dataset {
             this.look_ahead(cx);
             Ok(())
         };
-        self.work(
-            "Going back to the file",
-            "forget",
-            json!({}),
-            cx,
-            then,
-            after,
-        );
+        self.work(title, op, json!({}), cx, then, after);
     }
 
     pub fn save(

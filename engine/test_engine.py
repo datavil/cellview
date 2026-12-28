@@ -991,6 +991,12 @@ print(top["feature_id"][:20].to_list())
         ask("save_plot", spec={**of, "path": str(shown)})
         return script.with_name("plot.svg").read_text("utf-8"), shown.read_text("utf-8")
 
+    def home_of(self, path):
+        """Where what is made of a file is kept."""
+        stat = path.stat()
+        text = f"{path.resolve()}|{stat.st_mtime_ns}|{stat.st_size}"
+        return self.cache / hashlib.sha256(text.encode()).hexdigest()[:20]
+
     def names_of(self, ask, column):
         return [g["name"] for g in ask("groups", column=column)["groups"]]
 
@@ -1062,6 +1068,51 @@ print(top["feature_id"][:20].to_list())
             if "donor" in state["names"]:
                 path.write_text(json.dumps({**state, "names": {"donor": {"a": "Anna"}}}), "utf-8")
         self.assertEqual(ask("open", path=str(copy))["named"], {"donor": "annotation"})
+
+    def test_going_back_to_the_file_is_undone(self):
+        copy = Path(self.folder.name) / "undone.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="undone")
+        self.assertFalse(ask("open", path=str(copy))["can_bring_back"])
+        ask("analyse", params=TUTORIAL)
+        home = self.home_of(copy)
+        ask("name", column="leiden", names={"0": "T cells"})
+        ask("split", column="annotation", group="T cells", resolution=1)
+        ask("score", name="B", genes=["CD79A", "MS4A1"])
+        ask("keep_cells", name="Mine", cells=["AAACATACAACCAC-1", "AAACATTGAGCTAC-1"])
+        ask("plot", spec=spec("sizes"))
+        made = ask("open", path=str(copy))
+        clusters = ask("groups", column="leiden_split")["groups"]
+
+        gone = ask("forget")
+        self.assertEqual((gone["analysed"], gone["names"], gone["picked"], gone["splits"], gone["scores"],
+                          gone["drawn"], gone["cells"]), (False, {}, None, {}, [], [], 2700))
+        self.assertTrue(gone["can_bring_back"])
+        # It is there at the next start as well, and all of it is as it was.
+        self.assertTrue(ask("open", path=str(copy))["can_bring_back"])
+        self.assertEqual(ask("bring_back"), made)
+        self.assertEqual(ask("groups", column="leiden_split")["groups"], clusters)
+        self.assertEqual(ask("open", path=str(copy)), made)
+
+        # What is made of the file in the meantime is not lost to the analysis, nor the other way round.
+        ask("forget")
+        ask("keep_cells", name="Later", cells=["AAACATACAACCAC-1"])
+        back = ask("bring_back")
+        self.assertIn("are kept with it", back["notes"][-1])
+        self.assertEqual({**back, "notes": back["notes"][:-1]}, made)
+        ask("forget")
+        self.assertEqual([g["name"] for g in ask("groups", column="selection")["groups"]], ["Later", "other cells"])
+
+        # One analysis is kept of a file, and another takes its place.
+        self.assertEqual(len(list(home.glob("analysis-*.cpx"))), 1)
+        stopped = self.engine.post("analyse", data="undone", params=TUTORIAL)
+        self.engine.post("cancel", data="undone", target=stopped)
+        self.assertTrue(self.engine.wait(stopped)["stopped"])
+        self.assertTrue(ask("open", path=str(copy))["can_bring_back"])
+        self.assertFalse(ask("analyse", params=TUTORIAL)["can_bring_back"])
+        self.assertEqual(len(list(home.glob("analysis-*.cpx"))), 1)
+        refused = self.engine.wait(self.engine.post("bring_back", data="undone"))
+        self.assertIn("no analysis to bring back", refused["error"])
 
     def test_the_script_has_named_groups_in_the_order_and_colours_shown(self):
         folder = Path(self.folder.name) / "order"

@@ -24,4 +24,5 @@ notes that say which layer was taken for the counts, whether values are certain 
 what `.raw` holds, which is read where its genes are the same or X is scaled, and
 clusters and samples that are named by numbers read as groups, and more than 100 samples to correct for, and
 names for the groups of several columns at once, beside those that came with the file, which a saved script
-gives in the order and colours of the window, also with an emoji in them.
+gives in the order and colours of the window, also with an emoji in them, and
+going back to the file and bringing the analysis back.

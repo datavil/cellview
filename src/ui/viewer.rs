@@ -923,6 +923,11 @@ impl Viewer {
         self.set.update(cx, |set, cx| set.forget(cx, then));
     }
 
+    fn bring_back(&mut self, cx: &mut Context<Self>) {
+        let then = Self::then(cx, |_, _| {});
+        self.set.update(cx, |set, cx| set.bring_back(cx, then));
+    }
+
     fn turn(&mut self, knob: Knob, up: bool, cx: &mut Context<Self>) {
         let mut params = self.params.clone();
         knob.step(&mut params, up);
@@ -2336,6 +2341,12 @@ impl Viewer {
                 d.child(divide()).child(
                     item("menu-forget", "Go back to the file", false)
                         .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
+                )
+            })
+            .when(info.is_some_and(|i| i.can_bring_back), |d| {
+                d.child(divide()).child(
+                    item("menu-bring-back", "Bring the analysis back", false)
+                        .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
                 )
             })
     }
@@ -3962,6 +3973,15 @@ impl Viewer {
                                 d.child(
                                     secondary("forget", "Back to the file")
                                         .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
+                                )
+                            })
+                            .when(info.can_bring_back, |d| {
+                                d.child(
+                                    secondary("bring-back", "Bring the analysis back")
+                                        .tooltip(tip(
+                                            "As it was before you went back to the file, with the names, groups and scores. It is kept until you run another",
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
                                 )
                             })
                             .child(this.more_button(cx)),

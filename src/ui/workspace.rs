@@ -2275,6 +2275,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn going_back_to_the_file_is_undone(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("undone");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "tab-0");
+        name(cx, "group-0", "T cells");
+        let named = |s: &Seen| s.groups.first().is_some_and(|g| g == "T cells");
+        let made = until(&view, cx, "the name", named);
+        click(cx, "analysis");
+        click(cx, "forget");
+        until(&view, cx, "the file again", |s| s.cells == Some(2700));
+        click(cx, "bring-back");
+        let back = until(&view, cx, "the analysis again", named);
+        assert_eq!((back.cells, &back.groups), (made.cells, &made.groups));
+        assert_eq!(back.error, None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn new_names_are_shown_beside_those_of_the_file(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;
