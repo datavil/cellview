@@ -249,16 +249,65 @@ def is_mixed(atlas) -> bool:
     return "Gene Expression" in kinds and len(kinds) > 1
 
 
-def layer_kind(atlas, name: str) -> str:
-    """What a layer holds, told from its values: counts, log, normalized or scaled.
+def uneven_totals(block) -> float:
+    """How far the totals of the cells are from one another, as a share of the usual total."""
+    import numpy as np
+
+    totals = np.asarray(block.sum(axis=1), dtype=float).ravel()
+    totals = totals[totals > 0]
+    # A few cells can have like totals by chance.
+    if len(totals) < 10:
+        return math.inf
+    usual = float(np.median(totals))
+    return float(np.median(np.abs(totals - usual))) / usual
+
+
+def uneven_steps(block) -> float:
+    """How far the values of a cell are from whole multiples of its lowest one. Counts that were
+    divided by something of their cell still are such multiples, also where genes were left out."""
+    import numpy as np
+
+    found = []
+    for row in block[:200]:
+        values = row.data[row.data > 0]
+        if not values.size:
+            continue
+        times = values / values.min()
+        # Those as low as the lowest say nothing, and the highest are no longer exact.
+        times = times[(times > 1.01) & (times < 20)]
+        if times.size:
+            # The lowest is mostly a count of one, else of two or three.
+            found.append(min((np.abs(times * n - np.round(times * n)) for n in (1, 2, 3)), key=np.mean))
+    values = np.concatenate(found) if found else np.empty(0)
+    return float(values.mean()) if values.size >= 20 else math.inf
+
+
+def is_logged(block) -> bool | None:
+    """Whether values are the logarithms of normalised counts, or those counts themselves. Of the
+    two, it is what has the marks of counts brought to one total. None where neither has."""
+    import numpy as np
+    import scipy.sparse as sparse
+
+    block = sparse.csr_matrix(block, dtype=np.float64)
+    for uneven in (uneven_totals, uneven_steps):
+        plain, back = uneven(block), uneven(block.expm1())
+        if min(plain, back) < 0.01:
+            return back <= plain
+    return None
+
+
+def layer_kind(blocks) -> tuple[str, bool]:
+    """What a layer holds, told from its values in the first cells: counts, log, normalized or
+    scaled, and whether that is certain.
 
     A file's layer names are not to be trusted: a log-normalised X is often what is left
     in an .h5ad, and normalising it a second time gives a wrong answer without an error.
     """
     import numpy as np
 
-    low, high, whole, seen = 0.0, 0.0, True, 0
-    for batch in atlas.layer(name).to_batches(n_cells=512):
+    low, high, whole, seen, first = 0.0, 0.0, True, 0, None
+    for batch in blocks:
+        first = batch if first is None else first
         values = np.asarray(batch.data)
         if values.size:
             low, high = min(low, float(values.min())), max(high, float(values.max()))
@@ -267,11 +316,14 @@ def layer_kind(atlas, name: str) -> str:
         if seen >= 4:
             break
     if low < 0:
-        return "scaled"
+        return "scaled", True
     if whole:
-        return "counts"
+        return "counts", True
     # log1p of anything a cell can hold stays below this; normalised counts pass it.
-    return "log" if high < 20 else "normalized"
+    if high >= 20:
+        return "normalized", True
+    logged = is_logged(first)
+    return "normalized" if logged is False else "log", logged is not None
 
 
 def is_store(path: Path) -> bool:
@@ -321,8 +373,13 @@ class Dataset:
         report("Reading the file")
         self.raw = self._scan(report)
         self.kinds = {}
+        # The layers whose kind could not be told for certain.
+        self.unsure: set[str] = set()
         for layer in self.raw.schema()["layers"]:
-            self.kinds[layer["name"]] = layer_kind(self.raw, layer["name"])
+            name = layer["name"]
+            self.kinds[name], certain = layer_kind(self.raw.layer(name).to_batches(n_cells=512))
+            if not certain:
+                self.unsure.add(name)
         # The file without its velocities, which the analysis starts from.
         self.start = None
         self._name_layers()
@@ -450,13 +507,21 @@ class Dataset:
                 self.scan_arguments["layer"] = "X"
                 self.raw = cp.scan(self.source, **self.scan_arguments)
                 self.kinds = {("X" if n == "counts" else n): k for n, k in self.kinds.items()}
+                self.unsure = {"X" if n == "counts" else n for n in self.unsure}
 
     def _note_kinds(self) -> None:
-        """Say what was taken for the counts without being certain of it."""
+        """Say what was taken for the counts or the logarithms without being certain of it."""
         if self.counts is not None and self.counts not in COUNTED:
             part = " It leaves out what was not spliced." if self.counts.lower() == "spliced" else ""
             self.notes.append(f"The layer {self.counts} is taken for the raw counts, as it has whole "
                               f"numbers and no layer is called counts.{part}")
+        layer = self._start_layer()
+        if layer in self.unsure:
+            self.notes.append(f"{layer} is taken for log-normalised values, but its numbers do not look "
+                              "like logarithms of normalised counts. If they are none, the results are wrong.")
+        if self.counts is None and layer is None and (layer := self._first("normalized")):
+            self.notes.append(f"{layer} was normalised, but no logarithms were taken of it. The analysis "
+                              "needs raw counts or log-normalised values, as sc.pp.log1p makes them.")
 
     def velocities(self) -> list[str]:
         """The velocities of an .h5ad, which go with the map in the file and no other."""

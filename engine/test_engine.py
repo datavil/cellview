@@ -1666,6 +1666,43 @@ print(top["feature_id"][:20].to_list())
         again = self.engine.ask("open", data="velocyto3", path=str(path))
         self.assertIn("started from ambiguous, and would now from spliced", " ".join(again["notes"]))
 
+    def test_values_that_were_never_logged_are_told_from_logarithms(self):
+        import numpy as np
+
+        def of(total, logged, some=False, noise=0.0, dense=False):
+            def change(data):
+                data.X = self.normalised(data.X, total)
+                if logged:
+                    data.X = data.X.log1p()
+                if noise:
+                    data.X.data *= np.random.default_rng(0).uniform(1 - noise, 1 + noise, data.X.nnz)
+                if dense:
+                    data.X = data.X.toarray()
+                # Without those that are high, no value of what was only normalised passes 20.
+                low = np.asarray(data.X.max(axis=0).todense()).ravel() < 19 if not dense else slice(None)
+                return data[:, low].copy()[:, ::7].copy() if some else None
+            return change
+
+        for name, change in {
+            "log": of(1e4, True), "log_some": of(1e4, True, some=True), "log_cpm": of(1e6, True),
+            "log_median": of(2000, True), "log_dense": of(1e4, True, dense=True),
+        }.items():
+            with self.subTest(name):
+                info = self.made_of_sample(name, change)[1]
+                self.assertEqual((info["layer_kind"], info["notes"]), ("log", []))
+        for name, change in {
+            "shares": of(1, False), "shares_some": of(1, False, some=True),
+            "median_some": of(2000, False, some=True),
+        }.items():
+            with self.subTest(name):
+                info = self.made_of_sample(name, change)[1]
+                self.assertEqual(info["layer_kind"], "normalized")
+                self.assertIn("no logarithms were taken", " ".join(info["notes"]))
+        # Changed since, they have no marks of either, and that is said.
+        info = self.made_of_sample("unsure", of(1e4, True, some=True, noise=0.2))[1]
+        self.assertEqual(info["layer_kind"], "log")
+        self.assertIn("X is taken for log-normalised values", " ".join(info["notes"]))
+
     def with_samples(self, name, of):
         """The sample with a column that says where each cell is from."""
         import anndata
