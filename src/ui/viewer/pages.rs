@@ -1,6 +1,6 @@
 //! The pages of a plot: a map has one for each thing it was coloured by, and a volcano plot
-//! one for each group, as that of two conditions has. A dot stands for each in the bar under
-//! the plot, between arrows to turn them.
+//! one for each group, as that of two conditions has. A dot stands for each under the
+//! plot, between arrows to turn them.
 
 use super::*;
 
@@ -61,22 +61,34 @@ impl Viewer {
         }
     }
 
-    /// The arrows and dots, which stand in the bar before the name of the page shown: a name
-    /// is longer or shorter, and must not move the arrow under the pointer.
-    pub(super) fn pager(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn pager(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (pages, at) = self.paged();
         let at = at.filter(|_| pages.len() > 1)?;
+        let press = |id: &'static str, sign: &'static str, says: String| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .px(px(7.))
+                .rounded(px(5.))
+                .text_size(px(15.))
+                .line_height(px(18.))
+                .text_color(theme::muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                .tooltip(tip(says))
+                .child(sign)
+        };
         let count = pages.len();
+        let beside = |by: usize| pages[(at + by) % count].clone();
         let dots = pages.iter().enumerate().map(|(i, page)| {
             let name = page.clone();
             div()
                 .id(("page", i))
                 .debug_selector(move || format!("page-{i}"))
                 .group("page")
-                .px(px(4.))
-                .py(px(8.))
+                .p(px(4.))
                 .cursor_pointer()
-                .tooltip(tip(clip(page, 40)))
+                .tooltip(tip(page.clone()))
                 .child(
                     div()
                         .size(px(7.))
@@ -88,47 +100,37 @@ impl Viewer {
         });
         let middle = if count > DOTS {
             div()
-                // As wide for 9 as for 10.
-                .min_w(px(52.))
-                .text_center()
+                .px(px(6.))
                 .text_size(px(11.))
                 .text_color(theme::muted())
                 .child(format!("{} of {count}", at + 1))
         } else {
             div().flex().children(dots)
         };
-        let back = press("page-back", "‹", "Previous page  ←")
-            .on_click(cx.listener(|this, _, _, cx| this.turn_page(-1, cx)));
-        let on = press("page-on", "›", "Next page  →")
-            .on_click(cx.listener(|this, _, _, cx| this.turn_page(1, cx)));
-        let row = div().flex().flex_none().items_center();
-        Some(row.child(back).child(middle).child(on).into_any_element())
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .on_mouse_down(MouseButton::Left, swallow)
+                .child(
+                    press("page-back", "‹", beside(count - 1))
+                        .on_click(cx.listener(|this, _, _, cx| this.turn_page(-1, cx))),
+                )
+                .child(middle)
+                .child(
+                    press("page-on", "›", beside(1))
+                        .on_click(cx.listener(|this, _, _, cx| this.turn_page(1, cx))),
+                )
+                .when(self.view == View::Embedding, |d| {
+                    d.child(
+                        press("page-drop", "×", format!("Take {} out", pages[at])).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.drop_page(cx);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                }),
+        )
     }
-
-    /// What takes the page shown out, beside its name. The groups of a volcano plot stay.
-    pub(super) fn page_out(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (pages, at) = self.paged();
-        at.filter(|_| pages.len() > 1 && self.view == View::Embedding)?;
-        let out = press("page-drop", "×", "Remove this page");
-        let drop = cx.listener(|this, _, _, cx| {
-            this.drop_page(cx);
-            cx.notify();
-        });
-        Some(out.on_click(drop).into_any_element())
-    }
-}
-
-fn press(id: &'static str, sign: &'static str, says: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .px(px(5.))
-        .rounded(px(5.))
-        .text_size(px(15.))
-        .line_height(px(22.))
-        .text_color(theme::muted())
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
-        .tooltip(tip(says))
-        .child(sign)
 }

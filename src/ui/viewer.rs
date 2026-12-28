@@ -4847,9 +4847,6 @@ impl Viewer {
             pills.extend(self.report(cx));
         }
         let always = pills.len();
-        let pager = self.pager(cx);
-        let paged = pager.is_some();
-        pills.extend(pager);
         let by = self.by.clone().unwrap_or_else(|| "nothing".into());
         let columns = |kinds: &'static [Kind]| {
             info.columns
@@ -4860,14 +4857,10 @@ impl Viewer {
         };
         if self.view == View::Embedding {
             let columns = columns(&[Kind::Groups, Kind::Numbers]);
-            let color = self.pill_with_menu(
+            pills.push(self.pill_with_menu(
                 Dropdown::By,
                 "color-by",
-                // Beside its dots a name says enough.
-                match paged {
-                    true => format!("{} ▾", clip(&by, 14)),
-                    false => format!("Colour: {} ▾", clip(&by, 24)),
-                },
+                format!("Colour: {} ▾", clip(&by, 24)),
                 "Group, measure or gene",
                 cx,
                 |this, cx| {
@@ -4888,14 +4881,7 @@ impl Viewer {
                         })
                         .collect()
                 },
-            );
-            // Room for any name, so that turning a page moves nothing.
-            let slot = div()
-                .flex()
-                .items_center()
-                .when(paged, |d| d.min_w(px(126.)));
-            let slot = slot.child(color).children(self.page_out(cx));
-            pills.push(slot.into_any_element());
+            ));
         }
         if self.view.takes_group() {
             let columns = columns(&[Kind::Groups]);
@@ -5106,16 +5092,21 @@ impl Viewer {
                 .absolute()
                 .bottom(px(10.))
                 .left(px(16.))
-                .right(px(8.))
+                .right(px(16.))
                 .flex()
                 .flex_col()
-                // It begins at the left, and a second row goes above the first: so the icons and
-                // arrows are where they were, whatever the plot has beside them.
-                .items_start()
+                .items_center()
+                .gap(px(5.))
+                .children(self.pager(cx))
                 .child(
                     group(pills)
-                        .justify_start()
-                        .flex_wrap_reverse()
+                        // It begins at the left, and a second row goes above the first: so the
+                        // icons are where they were, whatever the plot has beside them.
+                        .when(self.analysing, |d| {
+                            let mut d = d.justify_start().flex_wrap_reverse();
+                            d.style().align_self = Some(gpui::AlignItems::FlexStart);
+                            d
+                        })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 ),
         )

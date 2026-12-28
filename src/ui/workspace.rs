@@ -3416,10 +3416,6 @@ mod tests {
         // Round both ways, by arrow, by key and by dot.
         for press in ["page-on", "right", "page-back", "left", "page-0", "page-1"] {
             let before = seen(&view, cx).by;
-            let place = |cx: &mut VisualTestContext| {
-                ["page-on", "palette", "add-plot"].map(|id| cx.debug_bounds(id).unwrap())
-            };
-            let places = place(cx);
             match press {
                 "left" | "right" => cx.simulate_keystrokes(press),
                 _ => click(cx, press),
@@ -3427,8 +3423,6 @@ mod tests {
             let after = seen(&view, cx);
             assert_ne!(after.by, before, "{press}");
             assert_eq!(after.pages, [first.clone(), "CST3".into()]);
-            // All is where it was, though the names are not as long.
-            assert_eq!(place(cx), places, "{press}");
         }
         click(cx, "page-drop");
         let left = seen(&view, cx);
