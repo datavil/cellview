@@ -101,12 +101,12 @@ def listed(plot):
 # 0.05, and of some the change and its standard error. By PyDESeq2 0.7.0, with the trend and the
 # prior of the dispersions estimated as DESeq2 does in R, where PyDESeq2 has its own way.
 REFERENCE = (
-    ({}, {"called": 58, "genes": (
-        ("RPS21", 1.7889, 0.1385), ("RPL41", 1.7033, 0.2049), ("SNHG8", 1.7056, 0.3178),
-        ("MIEN1", 1.6440, 0.4050))}),
-    ({"sample": "pair"}, {"called": 53, "genes": (
-        ("RPS21", 1.7912, 0.1671), ("RPL41", 1.6930, 0.2430), ("G3BP2", 1.9470, 0.4435),
-        ("RGCC", 1.2000, 0.3482))}),
+    ({}, {"called": 60, "genes": (
+        ("RPS21", 1.7889, 0.1387), ("SAT1", 1.6443, 0.1417), ("CYC1", 1.8935, 0.3483),
+        ("SIVA1", 0.8742, 0.2376))}),
+    ({"sample": "pair"}, {"called": 56, "genes": (
+        ("RPS21", 1.7912, 0.1668), ("SAT1", 1.6534, 0.1606), ("WIPF1", 1.7954, 0.3929),
+        ("C17orf62", 1.5088, 0.4560))}),
 )
 TUTORIAL = {"min_genes": 200, "max_genes": 2499, "max_mito": 5, "min_cells": 3}
 # The split scanpy 1.12 finds (igraph 0.11.9, until it changes no more) of a cluster on the graph
@@ -1341,7 +1341,7 @@ print(top["feature_id"][:20].to_list())
         more = pl.DataFrame({
             "cell_id": ids, "treated": ["yes" if i % 2 else "no" for i in range(size)],
             "donor": [1 if i < 1000 else 2 + i % 3 for i in range(size)]})
-        path = Path(self.folder.name) / "donors.h5ad"
+        path = Path(self.folder.name) / "shares.h5ad"
         atlas.join_cells(more, on="cell_id").sink_h5ad(path)
         ask = functools.partial(self.engine.ask, data="donors")
         ask("open", path=str(path))
@@ -1394,7 +1394,9 @@ print(top["feature_id"][:20].to_list())
         counts, some = sparse.coo_matrix(data.X), np.random.default_rng(0)
         cells, genes = counts.shape
         donor = some.integers(0, 6, cells)
-        most = np.argsort(-np.asarray(counts.sum(0)).ravel())[100:1500]
+        # Many genes have the same count. Without a stable sort their order, and so the genes
+        # chosen, depends on the processor.
+        most = np.argsort(-np.asarray(counts.sum(0)).ravel(), kind="stable")[100:1500]
         planted = some.choice(most, 60, replace=False)
         kept = some.uniform(0.75, 1, (6, genes))
         kept[np.ix_(range(3), planted)] *= 0.3
