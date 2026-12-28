@@ -1835,25 +1835,108 @@ print(top["feature_id"][:20].to_list())
         self.assertEqual(info["layer_kind"], "log")
         self.assertIn("X is taken for log-normalised values", " ".join(info["notes"]))
 
+    @classmethod
+    def processed(cls, data):
+        """As a tutorial leaves it: all genes in .raw, and those that vary, scaled, in X."""
+        import numpy as np
+        import scipy.sparse as sparse
+
+        data.X = cls.normalised(data.X).log1p()
+        data.raw = data
+        data = data[:, ::20].copy()
+        data.X = data.X.toarray() - data.X.toarray().mean(axis=0)
+        data.var["dispersions"] = 1.0
+        data.varm["PCs"] = np.ones((data.n_vars, 2), np.float32)
+        data.layers["residuals"] = -data.X
+        data.obs["louvain"] = [f"c{i % 5}" for i in range(data.n_obs)]
+        data.obsm["X_umap"] = np.random.default_rng(0).normal(size=(data.n_obs, 2)).astype(np.float32)
+        ring = sparse.diags([1.0, 1.0], [1, -1], shape=(data.n_obs,) * 2).tocsr()
+        data.obsp["connectivities"] = data.obsp["distances"] = ring.astype(np.float32)
+        return data
+
+    def test_all_genes_of_raw_are_shown_in_place_of_a_scaled_x(self):
+        import anndata
+        import cytoplex as cp
+        import numpy as np
+
+        path, info = self.made_of_sample("processed", self.processed)
+        before = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual((info["layers"], len(info["genes"])), ([{"name": "X", "kind": "log"}], 32738))
+        notes = " ".join(info["notes"])
+        self.assertIn("All 32,738 genes of .raw are shown, log-normalised values, in place of the 1,637", notes)
+        self.assertIn("left out: the layers residuals; the columns of genes dispersions; the loadings PCs", notes)
+        self.assertTrue(info["has_graph"])
+        self.assertEqual(info["embeddings"], ["X_umap"])
+        self.assertIn({"name": "louvain", "kind": "groups", "groups": 5}, info["columns"])
+        self.engine.ask("plot", data="processed", spec=spec("embedding", by="CD3D"))
+        # Run as a script it comes to the same, and both have the values of the file.
+        folder = Path(self.folder.name) / "raw_script"
+        folder.mkdir()
+        self.engine.ask("analyse", data="processed", params={})
+        self.engine.ask("save_data", data="processed", path=str(folder / "window.cpx"))
+        self.engine.ask("save_script", data="processed", path=str(folder / "script.py"),
+                        spec=spec("embedding", by="CD3D"))
+        ran = subprocess.run([sys.executable, "script.py"], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        window, script = (cp.scan(folder / name) for name in ("window.cpx", "processed-analysis.cpx"))
+        self.assertEqual(window.pull("leiden").to_list(), script.pull("leiden").to_list())
+        raw = anndata.read_h5ad(path).raw.to_adata()
+        self.assertEqual(list(window.cell_ids()), list(raw.obs_names))
+        for atlas in (window, script):
+            self.assertEqual(list(atlas.feature_ids()), list(raw.var_names))
+            values = np.vstack([b.toarray() for b in atlas.layer("X").to_batches(n_cells=512)])
+            np.testing.assert_array_equal(values, raw.X.toarray())
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
+        # It is kept for the next time, but not where it was made of X, by a cellview before.
+        self.engine.ask("name", data="processed", column="louvain", names={"c1": "T cells"})
+        self.engine.ask("name", data="processed", column="leiden", names={"0": "B cells"})
+        self.engine.post("close", data="processed")
+        again = self.engine.ask("open", data="processed2", path=str(path))
+        self.assertTrue(again["analysed"])
+        self.assertIn("in place of the 1,637", " ".join(again["notes"]))
+        self.engine.post("close", data="processed2")
+        [state] = [s for s in self.cache.glob("*/analysis.json") if (s.parent / "raw.h5ad").is_file()
+                   and "T cells" in s.read_text("utf-8")]
+        kept = json.loads(state.read_text("utf-8"))
+        del kept["from_raw"]
+        state.write_text(json.dumps(kept), "utf-8")
+        for name, said in (("processed3", True), ("processed4", False)):
+            old = self.engine.ask("open", data=name, path=str(path))
+            self.assertFalse(old["analysed"])
+            self.assertEqual("does not fit all genes" in " ".join(old["notes"]), said)
+            self.assertEqual(old["names"], {"louvain": {"c1": "T cells"}, "leiden": {}})
+            self.engine.post("close", data=name)
+
     def test_what_raw_holds_is_read_or_said(self):
         import anndata
 
-        def processed(data):
-            data.X = self.normalised(data.X).log1p()
-            data.raw = data
-            data = data[:, ::20].copy()
-            data.X = data.X.toarray() - data.X.toarray().mean(axis=0)
-            return data
-
-        path, info = self.made_of_sample("processed", processed)
-        self.assertEqual((info["layers"], len(info["genes"])), ([{"name": "X", "kind": "scaled"}], 1637))
-        said = "not shown: log-normalised values of 32,738 genes, beside the 1,637 read here"
-        self.assertIn(said, " ".join(info["notes"]))
+        path, _ = self.made_of_sample("to_folder", self.processed)
         folder = path.with_suffix(".zarr")
         anndata.read_h5ad(path).write_zarr(folder)
         for name in ("folder", "folder_again"):
             info = self.engine.ask("open", data=name, path=str(folder))
-            self.assertIn(said, " ".join(info["notes"]))
+            self.assertIn("All 32,738 genes of .raw are shown", " ".join(info["notes"]))
+        script = Path(self.folder.name) / "folder.py"
+        self.engine.ask("save_script", data="folder", spec=spec("sizes", group="louvain"), path=str(script))
+        ran = subprocess.run([sys.executable, script.name], cwd=script.parent, capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
+        # Neither where X serves, nor where .raw does not.
+        def served(data):
+            data.raw = data
+            data.X = self.normalised(data.X).log1p()
+            return data[:, ::20].copy()
+
+        def scaled(data):
+            data = self.processed(data)
+            data.raw = data
+            return data[:, ::2].copy()
+
+        for name, change, layer, has in (("served", served, "log", "raw counts"),
+                                         ("scaled", scaled, "scaled", "scaled values")):
+            info = self.made_of_sample(name, change)[1]
+            self.assertIn({"name": "X", "kind": layer}, info["layers"])
+            self.assertIn(f"not shown: {has} of", " ".join(info["notes"]))
 
         def counted(by_gene):
             def change(data):

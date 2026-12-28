@@ -17,7 +17,9 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Says what it took for what.** Raw counts and logarithms are told from the numbers, not from
   the names of layers. Where that is not certain, or a layer such as `spliced` had to do for the
   counts, a note says so. Unspliced and ambiguous counts are never taken for the counts. Counts or
-  log values kept in `.raw` are read if the genes are the same; else a note says what is there.
+  log values kept in `.raw` are read if the genes are the same. Where X is scaled, as a processed
+  scanpy file has it, all genes of `.raw` are shown in its place, with the maps, clusters and columns
+  of the cells, and a note says what is left out. Of any other `.raw` a note says what is there.
 - **One window, one dataset.** The Analysis tab is always there, with the cutoffs, the steps
   and the plots they are judged by. The tabs after it are for plots, each with its own genes,
   settings and grid; the one in front has its name, the others an icon. The analysis, the cutoffs and the names of groups are the same in all. Opening

@@ -370,6 +370,17 @@ def raw_of(path: Path) -> tuple[int, str, bool] | None:
         return genes, *layer_kind(blocks)
 
 
+def raw_step(path: Path, copy: str) -> str:
+    """Making a file of all genes in .raw, as Python. It is this that runs, and that a script has."""
+    return "\n".join([
+        "import anndata",
+        "from scipy.sparse import csr_matrix",
+        f"data = anndata.read_{'zarr' if path.is_dir() else 'h5ad'}({quoted(str(path))}).raw.to_adata()",
+        "data.X = csr_matrix(data.X)",
+        f"data.write_h5ad({quoted(copy)})",
+    ])
+
+
 def is_store(path: Path) -> bool:
     """Whether Cytoplex wrote this: one file, or a folder before its version 0.4."""
     return (path / "schema.json").is_file() or (path.suffix.lower() == ".cpx" and path.is_file())
@@ -430,21 +441,16 @@ class Dataset:
         self.columns_seen: dict[str, object] = {}
         self.scan_arguments: dict = {}
         self.only_genes = False
+        # Whether all genes of .raw are read in place of X.
+        self.from_raw = False
 
         report("Reading the file")
         self.raw = self._scan(report)
-        self.kinds = {}
-        # The layers whose kind could not be told for certain.
-        self.unsure: set[str] = set()
-        for layer in self.raw.schema()["layers"]:
-            name = layer["name"]
-            self.kinds[name], certain = layer_kind(self.raw.layer(name).to_batches(n_cells=512))
-            if not certain:
-                self.unsure.add(name)
+        self._tell_kinds()
         # The file without its velocities, which the analysis starts from.
         self.start = None
         self._name_layers()
-        self._read_raw()
+        self._read_raw(report)
         self.counts = self._first("counts", COUNTED)
         self._note_kinds()
         self.raw, self.numbered = self._number_groups(self.raw)
@@ -553,6 +559,16 @@ class Dataset:
                 return cp.scan(self.source, **self.scan_arguments)
         return atlas
 
+    def _tell_kinds(self) -> None:
+        self.kinds = {}
+        # The layers whose kind could not be told for certain.
+        self.unsure: set[str] = set()
+        for layer in self.raw.schema()["layers"]:
+            name = layer["name"]
+            self.kinds[name], certain = layer_kind(self.raw.layer(name).to_batches(n_cells=512))
+            if not certain:
+                self.unsure.add(name)
+
     def _name_layers(self) -> None:
         """Give an .h5ad's X a name that says what is in it."""
         import cytoplex as cp
@@ -572,9 +588,9 @@ class Dataset:
                 self.kinds = {("X" if n == "counts" else n): k for n, k in self.kinds.items()}
                 self.unsure = {"X" if n == "counts" else n for n in self.unsure}
 
-    def _read_raw(self) -> None:
-        """Read .raw as a layer where it is of the same genes and has what the layers have not.
-        Cytoplex takes no other, so of any else it is said what is there."""
+    def _read_raw(self, report) -> None:
+        """Read .raw as a layer where it is of the same genes and has what the layers have not, or
+        in place of X where nothing can be made of that. Of any else it is said what is there."""
         import cytoplex as cp
         from cytoplex.errors import CytoplexError
 
@@ -601,11 +617,57 @@ class Dataset:
                 self.scan_arguments, self.kinds["raw"] = arguments, kind
                 self.notes.append(f"The {KINDS[kind]} in .raw are read as well, as the layer raw.")
                 return
+        serves = self._first("counts") or self._start_layer()
+        if kind in ("counts", "log") and genes >= here and not serves:
+            had = dict(self.__dict__)
+            try:
+                self._take_raw(report)
+                return
+            except Exception as error:  # noqa: BLE001 (what can be read is shown, as before)
+                self.__dict__.update(had)
+                print(f".raw could not be converted: {error}", file=sys.stderr)
         of = "as many genes" if genes == here else f"{genes:,} genes, beside the {here:,} read here"
         note = f"The file also has a .raw, which is not shown: {KINDS[kind]} of {of}."
         if wanted or genes != here:
             note += " To work with those, save adata.raw.to_adata() as a file and open that."
         self.notes.append(note)
+
+    def _take_raw(self, report) -> None:
+        """Show all genes of .raw in place of an X that is scaled or the like, from a copy."""
+        import cytoplex as cp
+
+        copy = self.home / "raw.h5ad"
+        if not copy.is_file():
+            report("Converting the file")
+            part = copy.with_suffix(".part.h5ad")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                exec(raw_step(self.path, str(part)), {})  # noqa: S102 (written here, from quoted names)
+            # Another was made of X.
+            (self.home / "start.h5ad").unlink(missing_ok=True)
+            os.replace(part, copy)
+        atlas = cp.scan(copy, on_duplicate_ids="suffix")
+        before, own = self.raw.schema(), self.scan_arguments.get("layer", "counts")
+        kind = KINDS[self.kinds[own]]
+        self.source, self.scan_arguments = copy, {"on_duplicate_ids": "suffix"}
+        self.raw, self.from_raw = self._with_symbols(atlas), True
+        self._tell_kinds()
+        self._name_layers()
+        after = self.raw.schema()
+
+        def names(schema: dict, part: str) -> set[str]:
+            if part in ("cells", "features"):
+                return {c["name"] for c in schema[part]["columns"]}
+            return {one["name"] for one in schema[part]}
+
+        self.notes.append(f"All {after['n_features']:,} genes of .raw are shown, {KINDS[next(iter(self.kinds.values()))]}, "
+                          f"in place of the {before['n_features']:,} of X, which has {kind}.")
+        lost = [f"{what} {', '.join(sorted(gone))}" for part, what in (
+            ("layers", "the layers"), ("features", "the columns of genes"), ("cells", "the columns of cells"),
+            ("embeddings", "the loadings"), ("graphs", "the graphs"),
+        ) if (gone := names(before, part) - names(after, part) - ({own} if part == "layers" else set()))]
+        if lost:
+            self.notes.append(f"What goes with X alone is left out: {'; '.join(lost)}.")
 
     def _note_kinds(self) -> None:
         """Say what was taken for the counts or the logarithms without being certain of it."""
@@ -697,6 +759,13 @@ class Dataset:
         self.picked = state.get("picked", {})
         self.scores = state.get("scores", {})
         store = state.get("store")
+        if store and self.from_raw and not state.get("from_raw"):
+            # Of other genes and values. What was named or drawn of the file's own cells still fits.
+            if "leiden" in self.names:
+                self.names["leiden"] = {}
+            self._save(None)
+            self.notes.append("The last analysis was made of X and does not fit all genes of .raw. Run it again.")
+            return
         # Those of an analysis that is gone do not fit the clusters of the file.
         self.splits = {} if store else state.get("splits", {})
         if store and is_store(self.home / store):
@@ -725,7 +794,8 @@ class Dataset:
                               "Run it again.")
 
     def _save(self, store: str | None) -> None:
-        text = json.dumps({"store": store, "counts": self.counts, "params": self.params, "names": self.names,
+        text = json.dumps({"store": store, "counts": self.counts, "from_raw": self.from_raw,
+                           "params": self.params, "names": self.names,
                            "picked": self.picked, "splits": self.splits, "scores": self.scores},
                           indent=2)
         part = self._state().with_suffix(".part")
@@ -2895,7 +2965,12 @@ class Dataset:
             if self.only_genes:
                 out.append('atlas = atlas.filter(feature_col("feature_type") == "Gene Expression")')
         else:
-            if self.source != self.path:
+            if self.from_raw:
+                copy = self.path.stem + "-all-genes.h5ad"
+                out += ["# X has only some genes, or values nothing can be made of. All are in .raw.",
+                        raw_step(self.path, copy)]
+                source = quoted(copy)
+            elif self.source != self.path:
                 copy = quoted(self.path.stem + "-rewritten.h5ad")
                 folder = self.format == "Zarr"
                 out += [
