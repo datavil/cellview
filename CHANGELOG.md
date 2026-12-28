@@ -21,4 +21,5 @@ and columns that opens over the plot with ⌘F, and a bar that opens with ⌘L t
 theme to add to a plot, by its name or by what it does, and
 every file opening again with the tabs, plots and settings it was left with, and
 notes that say which layer was taken for the counts, whether values are certain to be logarithms, and
-what `.raw` holds, which is read where its genes are the same.
+what `.raw` holds, which is read where its genes are the same, and
+clusters and samples that are named by numbers read as groups, and more than 100 samples to correct for.

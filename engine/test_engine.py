@@ -1748,6 +1748,52 @@ print(top["feature_id"][:20].to_list())
         self.assertFalse(info["has_counts"])
         self.assertIn("not shown: raw counts of as many genes", " ".join(info["notes"]))
 
+    def test_numbers_that_name_clusters_or_samples_are_groups(self):
+        def change(data):
+            number = range(data.n_obs)
+            data.obs["seurat_clusters"] = [i % 11 for i in number]
+            data.obs["RNA_snn_res.0.8"] = [i % 3 for i in number]
+            data.obs["donor"] = [i % 4 + 1 for i in number]
+            data.obs["donor_age"] = [30 + i % 4 for i in number]
+            data.obs["cluster_size"] = [100 + i % 11 for i in number]
+            data.obs["n_genes"] = [i % 5 for i in number]
+            data.obs["total_counts"] = data.X.sum(axis=1).astype(int).ravel().tolist()[0]
+
+        path, info = self.made_of_sample("numbered", change)
+        kinds = {c["name"]: c["kind"] for c in info["columns"]}
+        self.assertEqual({n for n, k in kinds.items() if k == "groups"},
+                         {"seurat_clusters", "RNA_snn_res.0.8", "donor"})
+        self.assertEqual({n for n, k in kinds.items() if k == "numbers"},
+                         {"donor_age", "cluster_size", "n_genes", "total_counts"})
+        groups = self.engine.ask("groups", data="numbered", column="seurat_clusters")["groups"]
+        self.assertEqual([g["name"] for g in groups], [str(i) for i in range(11)])
+        self.engine.ask("analyse", data="numbered", params={"batch": "donor"})
+        self.engine.ask("name", data="numbered", column="seurat_clusters", names={"10": "B cells"})
+        by = spec("embedding", by="seurat_clusters", group="seurat_clusters", labels=True)
+        self.engine.ask("plot", data="numbered", spec=by)
+        self.engine.ask("markers", data="numbered", column="seurat_clusters")
+        self.engine.ask("split", data="numbered", column="seurat_clusters", group="3", resolution=3.0)
+        script = Path(self.folder.name) / "numbered.py"
+        self.engine.ask("save_script", data="numbered", spec=by, path=str(script))
+        ran = subprocess.run([sys.executable, script.name], cwd=script.parent, capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.engine.post("close", data="numbered")
+        again = self.engine.ask("open", data="numbered2", path=str(path))
+        self.assertIn({"name": "seurat_clusters", "kind": "groups", "groups": 11}, again["columns"])
+
+    def test_many_samples_can_be_batches(self):
+        def change(data):
+            number = range(data.n_obs)
+            data.obs["sample"] = [f"s{i % 150}" for i in number]
+            data.obs["donor"] = [i % 120 for i in number]
+            data.obs["barcode"] = [f"b{i // 2}" for i in number]
+
+        info = self.made_of_sample("many", change, cells=2700)[1]
+        self.assertEqual(info["batches"], ["sample", "donor"])
+        self.assertEqual({c["kind"] for c in info["columns"]}, {"text"})
+        done = self.engine.ask("analyse", data="many", params={"batch": "sample"})
+        self.assertIn("X_pca_harmony", done["embeddings"])
+
     def with_samples(self, name, of):
         """The sample with a column that says where each cell is from."""
         import anndata

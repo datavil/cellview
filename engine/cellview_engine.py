@@ -91,6 +91,12 @@ COUNTED = ("counts", "raw_counts", "X", "raw")
 # What the column of the samples is likely called, that of their conditions, and the condition
 # the others are compared with.
 SAMPLES = "sample|donor|patient|subject|individual|mouse|animal|replicate|batch|orig.?ident"
+# What a column of clusters is likely called, and the words that make one of either a measurement,
+# as in cluster_size or donor_age.
+CLUSTERS = "clust|leiden|louvain|snn_res|phenograph|cell.?type|annotation"
+MEASURED = (r"(?<![a-z])(n|num|of|counts?|size|total|sum|mean|median|pct|percent|fraction|ratio|score|age|"
+            r"weight|height|time|days?|weeks?|months?|years?|dose|depth|reads|umis?|genes|cells|distance|"
+            r"rank|passage)(?![a-z])")
 CONDITIONS = "condition|treat|stim|disease|status|diagnosis|genotype|group|dose|time|sex"
 CONTROLS = r"^(ctrl|control|untreated|unstim|vehicle|healthy|normal|wt|wild|baseline|mock|before|pre|no$|none|false|0)"
 # An SVG longer than this, of some half a million cells, is not sent to the window.
@@ -363,6 +369,19 @@ def is_store(path: Path) -> bool:
     return (path / "schema.json").is_file() or (path.suffix.lower() == ".cpx" and path.is_file())
 
 
+def numbers_groups(name: str) -> bool:
+    """Whether whole numbers in a column of this name are those of clusters or samples. How many
+    there are does not tell: there may be as few ages, or genes of a panel."""
+    # clusterSize is read as cluster_size.
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+    return bool(re.search(f"{CLUSTERS}|{SAMPLES}", name)) and not re.search(MEASURED, name)
+
+
+def are_samples(groups: int, cells: int) -> bool:
+    """Whether as many groups can be samples: a name hardly any cells share is something else."""
+    return groups <= max(MAX_GROUPS, cells // 10)
+
+
 class Dataset:
     def __init__(self, path: str, report) -> None:
         self.path = Path(path).expanduser()
@@ -418,6 +437,7 @@ class Dataset:
         self._read_raw()
         self.counts = self._first("counts", COUNTED)
         self._note_kinds()
+        self.raw, self.numbered = self._number_groups(self.raw)
         self.atlas = self.raw
         self.drawn = self._drawn_before()
         self._restore()
@@ -591,6 +611,34 @@ class Dataset:
             self.notes.append(f"{layer} was normalised, but no logarithms were taken of it. The analysis "
                               "needs raw counts or log-normalised values, as sc.pp.log1p makes them.")
 
+    @staticmethod
+    def _number_groups(atlas):
+        """The columns that number clusters or samples as groups, and the code that makes them so.
+        Seurat and others write whole numbers there, which are names and nothing measured."""
+        import polars as pl
+
+        quoted = functools.partial(json.dumps, ensure_ascii=False)
+        code = []
+        for column in atlas.schema()["cells"]["columns"]:
+            name = column["name"]
+            if "Int" not in column["dtype"] or not numbers_groups(name):
+                continue
+            values = atlas.pull(name).drop_nulls().unique().sort()
+            if len(values) > MAX_GROUPS and not (
+                    re.search(SAMPLES, name, re.IGNORECASE) and are_samples(len(values), atlas.count_cells())):
+                continue
+            code += [
+                "numbered = pl.DataFrame({",
+                '    "cell_id": atlas.cell_ids(),',
+                f"    {quoted(name)}: atlas.pull({quoted(name)}).cast(pl.String)",
+                f"        .cast(pl.Enum({quoted(values.cast(pl.String).to_list())})),",
+                "})",
+                'atlas = atlas.join_cells(numbered, on="cell_id")',
+            ]
+        names = {"atlas": atlas, "pl": pl}
+        exec("\n".join(code), names)  # noqa: S102 (written here, from quoted names)
+        return names["atlas"], code
+
     def velocities(self) -> list[str]:
         """The velocities of an .h5ad, which go with the map in the file and no other."""
         if self.format not in ("H5AD", "Zarr"):
@@ -614,7 +662,7 @@ class Dataset:
                     for name in found:
                         del file["obsm"][name]
                 os.replace(part, copy)
-            self.start = cp.scan(copy, **self.scan_arguments)
+            self.start, _ = self._number_groups(cp.scan(copy, **self.scan_arguments))
         return self.start or self.raw
 
     def _first(self, kind: str, prefer=()) -> str | None:
@@ -649,7 +697,7 @@ class Dataset:
                     # Made by a cellview that took them for genes.
                     self.names = {}
                     return
-                self.atlas = atlas
+                self.atlas, _ = self._number_groups(atlas)
                 self.params = state.get("params")
                 self._note_other_start(state)
                 self.splits = state.get("splits", {})
@@ -1364,8 +1412,10 @@ class Dataset:
     def batches(self) -> list[str]:
         """The columns of the file that could say which sample a cell is from."""
         read = {c["name"] for c in self.raw.schema()["cells"]["columns"]}
-        return [c["name"] for c in self.columns()
-                if c["kind"] == "groups" and c["groups"] > 1 and c["name"] in read]
+        cells = self.shown.count_cells()
+        # Only a name is chosen of them, so there may be more than a legend can hold.
+        return [c["name"] for c in self.columns() if c["name"] in read
+                and c["kind"] != "numbers" and c["groups"] > 1 and are_samples(c["groups"], cells)]
 
     def doublets_found(self) -> int | None:
         """How many doublets the analysis shown found, whether they are marked or gone."""
@@ -2219,13 +2269,7 @@ class Dataset:
     def samples_for(self, spec: dict) -> dict:
         """The columns that could say which sample a cell is from, the one to go by, and those
         that are left for its condition."""
-        # Donors are often called by numbers, which elsewhere are something measured.
-        numbered = [
-            c["name"] for c in self.raw.schema()["cells"]["columns"]
-            if "Int" in c["dtype"] and re.search(SAMPLES, c["name"], re.IGNORECASE)
-            and 1 < self.column(c["name"]).n_unique() <= MAX_GROUPS
-        ]
-        columns = [c for c in (*self.batches(), *numbered) if c != spec.get("group")]
+        columns = [c for c in self.batches() if self._groups_things(c) and c != spec.get("group")]
         if not columns:
             return {"samples": [], "sample": None, "conditions": []}
         likely = [c for c in columns if re.search(SAMPLES, c, re.IGNORECASE)]
@@ -2852,6 +2896,7 @@ class Dataset:
                 source = copy
             options = "".join(f", {k}={quoted(v)}" for k, v in self.scan_arguments.items())
             out.append(f"atlas = cp.scan({source}{options})")
+        out += self.numbered
         if self.params is not None:
             store = quoted(self.path.stem + "-analysis.cpx")
             out += ["", *self.steps({**DEFAULTS, **self.params})]
