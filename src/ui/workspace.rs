@@ -885,7 +885,7 @@ impl Workspace {
     }
 
     fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // The tabs begin where their plots do, beside the panel.
+        // The analysis and the tabs after it begin where the plots do, beside the panel.
         const GAP: f32 = 2.;
         const LEFT: f32 = 4.;
         let before = if self.active().read(cx).has_panel() {
@@ -916,13 +916,8 @@ impl Workspace {
                     .h(px(1.))
                     .bg(theme::border()),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .min_w(px(before))
-                    .child(self.analysis_button(cx)),
-            )
+            .child(div().flex_none().w(px(before)))
+            .child(self.analysis_button(cx))
             .children(
                 self.tabs
                     .iter()
@@ -3140,11 +3135,11 @@ mod tests {
         view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
         click(cx, "tab-0");
-        // They begin where the plots do, however wide the panel is.
-        assert_eq!(
-            cx.debug_bounds("tab-0").unwrap().left(),
-            px(theme::side_width())
-        );
+        // The analysis comes first, where the plots begin however wide the panel is, and the
+        // tabs follow it.
+        let analysis = cx.debug_bounds("analysis").unwrap();
+        assert_eq!(analysis.left(), px(theme::side_width() + 8.));
+        assert!(cx.debug_bounds("tab-0").unwrap().left() > analysis.right());
 
         // The analysis is there in every tab, one of which is closed over it.
         cx.simulate_keystrokes("secondary-t");

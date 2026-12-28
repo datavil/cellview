@@ -20,7 +20,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   log values kept in `.raw` are read if the genes are the same. Where X is scaled, as a processed
   scanpy file has it, all genes of `.raw` are shown in its place, with the maps, clusters and columns
   of the cells, and a note says what is left out. Of any other `.raw` a note says what is there.
-- **One window, one dataset.** The Analysis tab is always there, with the cutoffs, the steps
+- **One window, one dataset.** The Analysis tab is always there, before the plots, with the cutoffs, the steps
   and the plots they are judged by. The tabs after it are for plots, each with its own genes,
   settings and grid; the one in front has its name, the others an icon. The analysis, the cutoffs and the names of groups are the same in all. Opening
   another file replaces the data for every tab; `⌘N` opens a window for a second one.
