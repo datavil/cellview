@@ -122,7 +122,7 @@ pub fn tab(id: &'static str, text: &'static str, open: bool) -> Stateful<gpui::D
         .id(id)
         .debug_selector(move || format!("menu-{id}"))
         .on_mouse_down(MouseButton::Left, swallow)
-        .px(px(9.))
+        .px(px(6.5))
         .py(px(3.))
         .rounded(px(5.))
         .text_size(px(11.5))

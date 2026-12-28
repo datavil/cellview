@@ -2214,20 +2214,16 @@ impl Viewer {
             .children(list.map(|list| deferred(list).with_priority(2)))
     }
 
-    /// The menus and what is open, which the window draws in its title bar.
+    /// The menus, which the window draws in its title bar.
     pub fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let info = self.info.clone();
         let idle = self.busy.is_none();
-        let roomy = !self.has_panel() || theme::side_width() < 480.;
         div()
             .id("toolbar")
             .flex()
-            .flex_1()
-            .min_w_0()
+            .flex_none()
             .h_full()
             .items_center()
-            .gap(px(2.))
-            .pr(px(10.))
             // In line with the window's buttons on either side.
             .pt(px(4.))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.shut = None))
@@ -2248,45 +2244,6 @@ impl Viewer {
                     cx,
                     Self::save_menu,
                 ))
-            })
-            .child(
-                div()
-                    .debug_selector(|| "window-drag".into())
-                    .flex_1()
-                    .h_full()
-                    .window_control_area(gpui::WindowControlArea::Drag)
-                    .when(cfg!(windows), |d| d.occlude()),
-            )
-            .when_some(info.filter(|_| roomy), |d, info| {
-                d.child(
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(
-                            div()
-                                .text_size(px(9.))
-                                .text_color(theme::faint())
-                                .child("ZOOM"),
-                        )
-                        .child(
-                            div()
-                                .font_family(theme::MONO)
-                                .text_size(px(10.5))
-                                .text_color(theme::muted())
-                                .mr(px(12.))
-                                .child(format!("{:.2}×", self.zoom)),
-                        )
-                        .child(
-                            div()
-                                .font_family(theme::MONO)
-                                .text_size(px(10.))
-                                .text_color(theme::faint())
-                                .child(clip(&info.title, 24)),
-                        ),
-                )
             })
     }
 

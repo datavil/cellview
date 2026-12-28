@@ -17,7 +17,7 @@ use crate::data::{View, KINDS};
 use crate::settings::{self, Settings};
 use crate::theme;
 use crate::ui::dataset::{origin_name, shown_in, Dataset};
-use crate::ui::parts::{swallow, Tip};
+use crate::ui::parts::{clip, swallow, Tip};
 use crate::ui::viewer::grid::JUDGED_BY;
 use crate::ui::viewer::Viewer;
 
@@ -66,14 +66,11 @@ actions!(
 #[action(namespace = cellview, no_json)]
 pub struct ShowPlot(pub View);
 
-/// The title bar, which has the menus.
-const TITLE_BAR: f32 = 40.;
-/// The tabs under it.
-const TAB_BAR: f32 = 36.;
-/// Both, which is where a tab's own part of the window begins.
-pub const TOP: f32 = TITLE_BAR + TAB_BAR;
+/// The bar at the top, which has the menus and the tabs. A tab's own part of the window begins
+/// under it.
+pub const TOP: f32 = 40.;
 /// Room at its left for a Mac's window buttons.
-const LIGHTS: f32 = if cfg!(target_os = "macos") { 88. } else { 12. };
+const LIGHTS: f32 = if cfg!(target_os = "macos") { 82. } else { 12. };
 
 pub fn bind_keys(cx: &mut App) {
     use gpui::KeyBinding;
@@ -269,6 +266,8 @@ pub struct Workspace {
     tabs: Vec<Entity<Viewer>>,
     active: usize,
     focus: FocusHandle,
+    /// Where the tabs are in the bar, where they do not all fit.
+    along: gpui::ScrollHandle,
     /// The tabs as last written down, so they are written only when they change.
     saved: Value,
 }
@@ -313,6 +312,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: 0,
             focus: cx.focus_handle(),
+            along: Default::default(),
             saved: Value::Null,
         };
         // Another window has them already.
@@ -371,6 +371,9 @@ impl Workspace {
     }
 
     fn focus_front(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // The analysis is the first in the bar.
+        let at = if self.analysing { 0 } else { self.active + 1 };
+        self.along.scroll_to_item(at);
         self.active().update(cx, |tab, cx| {
             if tab.is_blank() {
                 tab.focus_input(window, cx)
@@ -813,7 +816,7 @@ fn frame_within(kept: &Value, room: gpui::Size<Pixels>) -> Option<Bounds<Pixels>
     let held = bounds.origin.x > -bounds.size.width / 2.
         && bounds.center().x < room.width
         && bounds.origin.y >= px(0.)
-        && bounds.origin.y + px(TITLE_BAR) < room.height
+        && bounds.origin.y + px(TOP) < room.height
         && bounds.size.width >= px(100.)
         && bounds.size.height >= px(100.);
     held.then_some(bounds)
@@ -847,26 +850,94 @@ impl Focusable for Workspace {
 // ---------------------------------------------------------------------------
 
 impl Workspace {
+    /// The one bar of the window: the menus at the left, over the panel, then the analysis and the
+    /// tabs, and what changes the window at the right.
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The system's buttons are not there in full screen, nor is the room for them.
         let left = if window.is_fullscreen() { 12. } else { LIGHTS };
-        let menus = self
-            .active()
-            .update(cx, |tab, cx| tab.toolbar(cx).into_any_element());
+        let front = self.active();
+        let panel = front.read(cx).has_panel();
+        let menus = front.update(cx, |tab, cx| tab.toolbar(cx).into_any_element());
+        let side = if panel { theme::side_width() } else { 0. };
+        // What is open is said where that leaves the tabs enough room.
+        let roomy = f32::from(window.viewport_size().width) - side > 640.;
+        let origin = self.set.read(cx).known().origin.as_ref();
+        let name = origin.filter(|_| roomy).map(|o| clip(&origin_name(o), 28));
         div()
             .id("title-bar")
+            .relative()
             .flex()
             .flex_none()
             .items_end()
-            .gap(px(2.))
-            .h(px(TITLE_BAR))
-            .pl(px(left))
+            .h(px(TOP))
             .pr(px(12.))
             .bg(theme::bar())
             // Dragging it moves the window.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-            .child(menus)
-            .child(self.panel_button(cx))
+            // The hairline is drawn first, under the tabs, so the tab in front covers it
+            // and runs into its plot beneath.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(theme::border()),
+            )
+            // The analysis and the tabs after it begin where the plots do, beside the panel.
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .h_full()
+                    .items_end()
+                    .min_w(px(side))
+                    .pl(px(left))
+                    .child(self.panel_button(cx))
+                    .child(menus),
+            )
+            .child(
+                div()
+                    .id("tabs")
+                    .flex()
+                    .min_w_0()
+                    .h_full()
+                    .items_end()
+                    .gap(px(2.))
+                    .overflow_x_scroll()
+                    .track_scroll(&self.along)
+                    .child(self.analysis_button(cx))
+                    .children(
+                        self.tabs
+                            .iter()
+                            .enumerate()
+                            .map(|(i, tab)| self.tab(i, tab, cx).into_any_element()),
+                    ),
+            )
+            .when(!self.analysis.read(cx).is_blank(), |d| {
+                d.child(self.add_button(cx))
+            })
+            .child(
+                div()
+                    .debug_selector(|| "window-drag".into())
+                    .flex_1()
+                    // Always enough to take the window by.
+                    .min_w(px(32.))
+                    .h_full()
+                    .window_control_area(gpui::WindowControlArea::Drag)
+                    .when(cfg!(windows), |d| d.occlude()),
+            )
+            .children(name.map(|name| {
+                div()
+                    .flex_none()
+                    .mb(px(9.))
+                    .mr(px(8.))
+                    .font_family(theme::MONO)
+                    .text_size(px(10.))
+                    .text_color(theme::faint())
+                    .child(name)
+            }))
             .child(self.sidebar_button(cx))
             .child(self.theme_button(cx))
             .child(
@@ -881,51 +952,6 @@ impl Workspace {
             )
             .when(cfg!(not(target_os = "macos")), |d| {
                 d.children(window_buttons(window))
-            })
-    }
-
-    fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        // The analysis and the tabs after it begin where the plots do, beside the panel.
-        const GAP: f32 = 2.;
-        const LEFT: f32 = 4.;
-        let before = if self.active().read(cx).has_panel() {
-            theme::side_width() - LEFT - GAP
-        } else {
-            0.
-        };
-        div()
-            .id("tab-bar")
-            .flex()
-            .flex_none()
-            .items_end()
-            .gap(px(GAP))
-            .h(px(TAB_BAR))
-            .pl(px(LEFT))
-            .pr(px(12.))
-            .relative()
-            .bg(theme::bar())
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-            // The hairline is drawn first, under the tabs, so the tab in front covers it
-            // and runs into its plot beneath.
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(theme::border()),
-            )
-            .child(div().flex_none().w(px(before)))
-            .child(self.analysis_button(cx))
-            .children(
-                self.tabs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, tab)| self.tab(i, tab, cx).into_any_element()),
-            )
-            .when(!self.analysis.read(cx).is_blank(), |d| {
-                d.child(self.add_button(cx))
             })
     }
 
@@ -1105,7 +1131,7 @@ fn window_buttons(window: &Window) -> Option<impl IntoElement> {
         div()
             .id(id)
             .w(px(40.))
-            .h(px(TITLE_BAR))
+            .h(px(TOP))
             .flex()
             .items_center()
             .justify_center()
@@ -1311,7 +1337,6 @@ impl Render for Workspace {
                 this.open_paths(paths.paths().to_vec(), cx);
             }))
             .child(self.title_bar(window, cx))
-            .child(self.tab_bar(cx))
             .child(
                 div()
                     .flex_1()
@@ -3218,6 +3243,11 @@ mod tests {
         let analysis = cx.debug_bounds("analysis").unwrap();
         assert_eq!(analysis.left(), px(theme::side_width()));
         assert!(cx.debug_bounds("tab-0").unwrap().left() > analysis.right());
+        // All in one bar, the two panels' buttons each on the side of theirs.
+        let at = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).unwrap();
+        assert!(at(cx, "panel-toggle").right() <= at(cx, "menu-open").left());
+        assert!(at(cx, "menu-save").right() <= analysis.left());
+        assert!(at(cx, "sidebar-toggle").left() > at(cx, "new-tab").right());
 
         // The analysis is there in every tab, one of which is closed over it.
         cx.simulate_keystrokes("secondary-t");
@@ -3349,6 +3379,35 @@ mod tests {
         // One closed from elsewhere opens at the first press.
         click(cx, "menu-open");
         assert!(seen(&view, cx).menu);
+    }
+
+    #[gpui::test]
+    fn the_tab_in_front_is_in_sight_among_many(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("many");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(800.), px(700.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        for _ in 0..14 {
+            cx.simulate_keystrokes("secondary-t");
+        }
+        cx.run_until_parked();
+        let last = cx.debug_bounds("tab-14").unwrap();
+        let buttons = cx.debug_bounds("sidebar-toggle").unwrap();
+        assert!(last.right() < buttons.left(), "{last:?} {buttons:?}");
+        assert!(last.left() > px(theme::side_width()));
+        assert!(buttons.right() < px(800.));
+        cx.simulate_keystrokes("secondary-1");
+        cx.run_until_parked();
+        let analysis = cx.debug_bounds("analysis").unwrap();
+        assert_eq!(analysis.left(), px(theme::side_width()));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Windows moves, sizes and closes the window itself, on the presses that are left
