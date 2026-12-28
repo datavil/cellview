@@ -61,6 +61,9 @@ Every file says at its head what it is for. Beyond that:
 - Groups that were split are columns the engine joins in `_apply_splits`, from the code
   `_split_step` writes. The steps are kept, not the cells, by the names Leiden gave the groups, and
   dropped with the clusters or the graph they were made on.
+- Names given to groups are columns the engine joins in `_apply_names`, from the code `_naming`
+  writes, one for each column that has any. What each is called only the engine knows, as a file can
+  have the name already: the window reads it from `named`.
 - Colours of groups come from `groups()` in the engine, so the panel and plots agree.
 
 ### Plots

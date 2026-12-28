@@ -22,4 +22,6 @@ theme to add to a plot, by its name or by what it does, and
 every file opening again with the tabs, plots and settings it was left with, and
 notes that say which layer was taken for the counts, whether values are certain to be logarithms, and
 what `.raw` holds, which is read where its genes are the same, and
-clusters and samples that are named by numbers read as groups, and more than 100 samples to correct for.
+clusters and samples that are named by numbers read as groups, and more than 100 samples to correct for, and
+names for the groups of several columns at once, beside those that came with the file, which a saved script
+gives in the order and colours of the window, also with an emoji in them.

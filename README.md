@@ -101,7 +101,9 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   Those worth a look for the plot come first. `↵` adds one, after you have changed its value if it
   has one. What was added is listed in the panel, each with a × that takes it away.
 - **Marker genes** of each group; press one to see it on the cells. Double-click a
-  cluster to name it.
+  cluster to name it. The names are in a column of their own, `annotation`, and the clusters stay as
+  they were found. Those of a second column are in `<column>_annotation`. A file that has a column
+  of that name keeps it, and the new names are in `annotation_2`.
 - **Saves** the plot (PNG, SVG, PDF), the data (h5ad, cpx), the markers (CSV), and the
   whole analysis as a Python script that runs without cellview.
 

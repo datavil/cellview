@@ -1377,6 +1377,30 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Gives a group of the list another name, as a double-click on it does.
+    #[track_caller]
+    fn name(cx: &mut VisualTestContext, group: &'static str, name: &str) {
+        let position = cx.debug_bounds(group).unwrap().center();
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            });
+        }
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+    }
+
     fn seen(view: &Entity<Workspace>, cx: &mut VisualTestContext) -> Seen {
         view.read_with(cx, |w, cx| w.active().read(cx).seen())
     }
@@ -1681,24 +1705,7 @@ mod tests {
         until(&view, cx, "the plot", |_| true);
 
         // A cluster is named; the names are a grouping of their own.
-        let row = cx.debug_bounds("group-0").unwrap().center();
-        for click_count in [1, 2] {
-            cx.simulate_event(gpui::MouseDownEvent {
-                position: row,
-                button: MouseButton::Left,
-                click_count,
-                ..Default::default()
-            });
-            cx.simulate_event(gpui::MouseUpEvent {
-                position: row,
-                button: MouseButton::Left,
-                click_count,
-                ..Default::default()
-            });
-        }
-        cx.run_until_parked();
-        cx.simulate_input("T cells");
-        cx.simulate_keystrokes("enter");
+        name(cx, "group-0", "T cells");
         let now = until(&view, cx, "the name", |s| {
             s.groups.first().is_some_and(|g| g == "T cells")
         });
@@ -2264,6 +2271,66 @@ mod tests {
         }
         // Each took the place of the last.
         assert_eq!(tabs(&view, cx).0, 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn new_names_are_shown_beside_those_of_the_file(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("named");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "tab-0");
+        let first = |s: &Seen, name: &str| s.groups.first().is_some_and(|g| g == name);
+        name(cx, "group-0", "OLD T cells");
+        until(&view, cx, "the name", |s| first(s, "OLD T cells"));
+        save(&view, cx, "save-h5ad", &folder.join("again.h5ad"));
+
+        // The file has names now, and its clusters are given others.
+        view.update(cx, |w, cx| {
+            w.open_paths(vec![folder.join("again.h5ad")], cx)
+        });
+        until(&view, cx, "the export", |s| {
+            s.saved.is_none() && s.passing.is_some()
+        });
+        click(cx, "tab-0");
+        until(&view, cx, "its names", |s| first(s, "OLD T cells"));
+        let color_by = |cx: &mut VisualTestContext, column: &str| {
+            let front = view.read_with(cx, |w, _| w.active().clone());
+            front.update(cx, |v, cx| v.color_by(column.into(), cx));
+        };
+        color_by(cx, "leiden");
+        until(&view, cx, "the clusters", |s| first(s, "0"));
+        name(cx, "group-0", "New T cells");
+        let now = until(&view, cx, "the new name", |s| first(s, "New T cells"));
+        assert_eq!(now.grouping.as_deref(), Some("annotation_2"));
+        assert_eq!((&now.by, now.error), (&now.grouping, None));
+        // Those can be changed, and so can those of the file, which does not touch them.
+        name(cx, "group-0", "T cells");
+        until(&view, cx, "another name", |s| first(s, "T cells"));
+        color_by(cx, "annotation");
+        until(&view, cx, "the names of the file", |s| {
+            first(s, "OLD T cells")
+        });
+        name(cx, "group-0", "Old");
+        let now = until(&view, cx, "a name for the old", |s| first(s, "Old"));
+        assert_eq!(now.grouping.as_deref(), Some("annotation_annotation"));
+        color_by(cx, "annotation_2");
+        until(&view, cx, "the names given first", |s| first(s, "T cells"));
+
+        // New clusters have no names, and are not shown by those of the file.
+        cx.simulate_keystrokes("secondary-r");
+        let now = until(&view, cx, "new clusters", |s| first(s, "0"));
+        assert_eq!(now.grouping.as_deref(), Some("leiden"));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

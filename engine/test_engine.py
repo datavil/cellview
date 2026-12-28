@@ -994,6 +994,75 @@ print(top["feature_id"][:20].to_list())
     def names_of(self, ask, column):
         return [g["name"] for g in ask("groups", column=column)["groups"]]
 
+    def test_names_go_beside_those_that_came_with_the_file(self):
+        import anndata
+
+        folder = Path(self.folder.name) / "beside"
+        folder.mkdir()
+        copy, saved = folder / "cells.h5ad", folder / "saved.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="beside")
+        ask("open", path=str(copy))
+        ask("analyse", params=TUTORIAL)
+        self.assertEqual(ask("name", column="leiden", names={"0": "OLD T cells"})["named"], {"leiden": "annotation"})
+        ask("save_data", path=str(saved))
+
+        ask("open", path=str(saved))
+        named = ask("name", column="leiden", names={"0": "New T cells"})
+        self.assertEqual(named["named"], {"leiden": "annotation_2"})
+        self.assertEqual(self.names_of(ask, "annotation")[0], "OLD T cells")
+        self.assertEqual(self.names_of(ask, "annotation_2")[0], "New T cells")
+        # A split goes by the clusters that were named, and back to their names.
+        ask("split", column="annotation_2", group="New T cells", resolution=1)
+        self.assertIn("New T cells,0", self.names_of(ask, "leiden_split"))
+        back = ask("join_again", column="leiden_split", group="New T cells,0")
+        self.assertEqual((back["column"], back["chosen"]), ("annotation_2", "New T cells"))
+        # Both are saved, and the script makes them.
+        script = folder / "again.py"
+        self.ran(ask, script, **spec("sizes", group="annotation_2"))
+        self.assertIn('"annotation_2": atlas.pull("leiden")', script.read_text("utf-8"))
+        ask("save_data", path=str(folder / "twice.h5ad"))
+        cells = anndata.read_h5ad(folder / "twice.h5ad").obs
+        self.assertEqual((cells["annotation"] == "OLD T cells").to_list(), (cells["leiden"] == "0").to_list())
+        self.assertEqual((cells["annotation_2"] == "New T cells").to_list(), (cells["leiden"] == "0").to_list())
+        # It outlives the window. The file's own can be given other names like any column.
+        self.assertEqual(ask("open", path=str(saved))["named"], {"leiden": "annotation_2"})
+        both = ask("name", column="annotation", names={"OLD T cells": "T"})
+        self.assertEqual(both["named"], {"leiden": "annotation_2", "annotation": "annotation_annotation"})
+
+    def test_names_of_each_column_are_kept(self):
+        import anndata
+
+        folder = Path(self.folder.name) / "each"
+        folder.mkdir()
+        copy = folder / "cells.h5ad"
+        data = anndata.read_h5ad(SAMPLE)
+        data.obs["donor"] = ["a", "b"] * (data.n_obs // 2)
+        data.write_h5ad(copy)
+        ask = functools.partial(self.engine.ask, data="each")
+        ask("open", path=str(copy))
+        ask("analyse", params=TUTORIAL)
+        ask("name", column="leiden", names={"0": "T cells"})
+        both = ask("name", column="donor", names={"a": "Anna"})
+        self.assertEqual(both["names"], {"leiden": {"0": "T cells"}, "donor": {"a": "Anna"}})
+        self.assertEqual(both["named"], {"leiden": "annotation", "donor": "donor_annotation"})
+        for asked in (lambda: None, lambda: ask("open", path=str(copy))):
+            asked()
+            self.assertIn("T cells", self.names_of(ask, "annotation"))
+            self.assertEqual(self.names_of(ask, "donor_annotation"), ["Anna", "b"])
+        ask("score", name="Cell cycle", genes=[])
+        wrong = self.engine.wait(self.engine.post("name", data="each", column="phase", names={"S": "x"}))
+        self.assertIn("made of a score", wrong["error"])
+        # New clusters take their names away. Those of the other column stay where they were.
+        self.assertEqual(ask("cluster", resolution=0.8)["named"], {"donor": "donor_annotation"})
+        self.assertEqual(ask("name", column="leiden", names={"0": "B"})["named"], both["named"])
+        # An analysis kept by a cellview that had the names of one column.
+        for path in self.cache.glob("*/analysis.json"):
+            state = json.loads(path.read_text("utf-8"))
+            if "donor" in state["names"]:
+                path.write_text(json.dumps({**state, "names": {"donor": {"a": "Anna"}}}), "utf-8")
+        self.assertEqual(ask("open", path=str(copy))["named"], {"donor": "annotation"})
+
     def test_the_script_has_named_groups_in_the_order_and_colours_shown(self):
         folder = Path(self.folder.name) / "order"
         folder.mkdir()
@@ -1027,8 +1096,9 @@ print(top["feature_id"][:20].to_list())
                  if line["label"] == "Barcode"][0]["values"][:50]
         ask("keep_cells", name="mine \U0001f44d", cells=cells)
         ask("name", column="leiden", names={"0": "T \U0001f642"})
+        named = ask("name", column="donor \U0001f9d1", names={"b": "Bo \U0001f43b"})["named"]
         self.assertTrue(info["analysed"])
-        for number, column in enumerate(["annotation", "selection"]):
+        for number, column in enumerate(["annotation", "selection", *named.values()]):
             made, _ = self.ran(ask, folder / f"{number} \U0001f4dc.py", **spec("sizes", group=column))
             self.assertIn(self.names_of(ask, column)[0], made)
 

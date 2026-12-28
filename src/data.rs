@@ -33,6 +33,9 @@ pub struct Info {
     pub params: Params,
     /// Names given to groups, by the column they are the groups of.
     pub names: BTreeMap<String, BTreeMap<String, String>>,
+    /// The column those names are in, by the column they are of. A file can have one of the
+    /// name it would have, so only the engine knows it.
+    pub named: BTreeMap<String, String>,
     /// The column with the groups of cells that were drawn on a map, if there are any.
     #[serde(default)]
     pub picked: Option<String>,
@@ -111,9 +114,6 @@ pub fn palette_key(list: &[Palette], name: &str) -> String {
         .map_or("cellestial".into(), |p| p.key.clone())
 }
 
-/// The column the engine puts named groups in.
-pub const NAMED: &str = "annotation";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -130,6 +130,12 @@ pub struct Column {
 }
 
 impl Info {
+    /// The column whose groups are shown by their names in this one.
+    pub fn named_of(&self, column: &str) -> Option<&String> {
+        let mut named = self.named.iter();
+        named.find(|(_, c)| *c == column).map(|(of, _)| of)
+    }
+
     pub fn kind(&self, column: &str) -> Option<Kind> {
         self.columns
             .iter()
@@ -146,7 +152,8 @@ impl Info {
             .filter(|c| c.kind == Kind::Groups && c.groups.unwrap_or(0) > 1)
             .collect();
         let known = [
-            NAMED,
+            // As a file has it that was saved here.
+            "annotation",
             "cell_type",
             "celltype",
             "cell_types",
@@ -155,8 +162,13 @@ impl Info {
             "clusters",
             "cluster",
         ];
-        known
-            .iter()
+        let given = ["leiden"]
+            .into_iter()
+            .filter_map(|c| self.named.get(c))
+            .chain(self.named.values())
+            .map(String::as_str);
+        given
+            .chain(known)
             .find_map(|k| groups.iter().find(|c| c.name.eq_ignore_ascii_case(k)))
             .or_else(|| groups.first())
             .map(|c| c.name.clone())

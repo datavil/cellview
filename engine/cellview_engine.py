@@ -408,6 +408,8 @@ class Dataset:
         self.told_of: dict[tuple, dict] = {}
         self.metrics = None
         self.params: dict | None = None
+        # The names given to groups, by the column they are the groups of. The first has its names in
+        # the column `NAMES`, so one without names any more keeps its place.
         self.names: dict[str, dict[str, str]] = {}
         # The `column` those names are in and the `code` that makes it, by the column they are of.
         self.named: dict[str, dict[str, str]] = {}
@@ -803,24 +805,30 @@ class Dataset:
         ])
 
     def _apply_names(self) -> None:
+        """Makes a column of the names given to the groups of each column, beside it."""
         import polars as pl
 
         self.named = {}
         columns = {c["name"] for c in self.schema["cells"]["columns"]}
-        for column, names in self.names.items():
+        for number, (base, names) in enumerate(self.names.items()):
             names = {k: v for k, v in names.items() if v and v != k}
-            if column not in columns or not names or NAMES in columns:
+            if base not in columns or not names:
                 continue
-            values = self.atlas.pull(column)
+            values = self.atlas.pull(base)
             # Clusters given one name become one group, at the place of the first.
             order = (
                 values.dtype.categories.to_list() if isinstance(values.dtype, pl.Enum)
                 else values.drop_nulls().unique().sort().cast(pl.String).to_list()
             )
             order = list(dict.fromkeys(names.get(group, group) for group in order))
-            code = self._naming(column, NAMES, names, order)
-            self.shown = self.shown.join_cells(self._made(code, NAMES), on="cell_id")
-            self.named[column] = {"column": NAMES, "code": code}
+            column = self._free_name(f"{base}_{NAMES}" if number else NAMES)
+            code = self._naming(base, column, names, order)
+            self.shown = self.shown.join_cells(self._made(code, column), on="cell_id")
+            self.named[base] = {"column": column, "code": code}
+
+    def _named_of(self, column: str) -> str | None:
+        """The column whose groups have their names in this one."""
+        return next((base for base, one in self.named.items() if one["column"] == column), None)
 
     def _free_name(self, wanted: str) -> str:
         """What a column made here is called: a file saved with one has the name."""
@@ -998,9 +1006,9 @@ class Dataset:
             # Under the names they are shown by, several may be one.
             base, names = self.split[column]["base"], self.split[column]["names"]
             groups = [label for label, name in names.items() if name == group]
-        elif column == NAMES and column not in there:
+        elif column not in there and (of := self._named_of(column)) is not None:
             # The names given to clusters, which are split as the clusters they are.
-            base = next(iter(self.names))
+            base = of
             given = self.names[base]
             labels = self.atlas.pull(base).cast(pl.String).unique(maintain_order=True).drop_nulls()
             groups = [label for label in labels if (given.get(label) or label) == group]
@@ -1053,8 +1061,8 @@ class Dataset:
         if column in self.split:
             return {**self.info(), "column": column, "chosen": self.split[column]["names"][whole]}
         given = self.names.get(base, {})
-        named = any(c["name"] == NAMES for c in self.columns()) and any(given.values())
-        return {**self.info(), "column": NAMES if named else base, "chosen": given.get(whole) or whole}
+        shown = self.named[base]["column"] if base in self.named else base
+        return {**self.info(), "column": shown, "chosen": given.get(whole) or whole}
 
     def _rename_split(self, column: str, names: dict[str, str]) -> None:
         """Gives groups that were split other names, or without one those they had."""
@@ -1320,6 +1328,7 @@ class Dataset:
             "has_graph": self.has_graph(),
             "params": self.params or {**DEFAULTS, "min_genes": self.least_genes()},
             "names": self.names,
+            "named": {base: one["column"] for base, one in self.named.items()},
             "picked": self.picked_in,
             "splits": {column: self._split_of(column) for column in self.split},
             "scores": [{k: s.get(k) for k in ("name", "columns", "found", "missing", "why")}
@@ -1721,7 +1730,7 @@ class Dataset:
                           "this way. Choose Seurat under More.") from error
         self.params = p
         # The clusters are new ones, so names given to the old ones no longer fit.
-        self.names.pop("leiden", None)
+        self._forget_names("leiden")
         # Nor do splits of any group, as the graph they were found on is another.
         self.splits = {}
         self._settle()
@@ -1734,7 +1743,7 @@ class Dataset:
         plan = self._planned([code], self.atlas)
         store = self._run(plan, report, "Finding clusters")
         self.params = {**DEFAULTS, **(self.params or {}), "resolution": float(resolution)}
-        self.names.pop("leiden", None)
+        self._forget_names("leiden")
         # The graph is the same, so what was split of other columns stays.
         self.splits.pop("leiden", None)
         self._settle()
@@ -1748,10 +1757,20 @@ class Dataset:
         if column in self.split:
             self._rename_split(column, names)
             return self.info()
-        self.names = {column: {str(k): str(v).strip() for k, v in names.items()}}
+        if column not in {c["name"] for c in self.schema["cells"]["columns"]}:
+            raise Problem(f"The groups in {column} were made of a score, and only clusters and groups that "
+                          "came with the file are given names.")
+        if not any(self.names.values()):
+            self.names = {}
+        self.names[column] = {str(k): str(v).strip() for k, v in names.items()}
         self._settle()
         self._save(getattr(self, "store", None) or self._stored())
         return self.info()
+
+    def _forget_names(self, column: str) -> None:
+        """Without its place, the names of another column would move to `NAMES`."""
+        if column in self.names:
+            self.names[column] = {}
 
     def _stored(self) -> str | None:
         try:

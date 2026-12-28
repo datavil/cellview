@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 use crate::data::{
     drawn_key, embedding_label, palette_key, search, suggest, thousands, Column, Group, Hit, Info,
     Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Plan, Section, Shelf, Sketch, Suggested,
-    Tip, Tips, View, FLAVORS, KINDS, METRICS, NAMED, TESTS,
+    Tip, Tips, View, FLAVORS, KINDS, METRICS, TESTS,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -485,6 +485,15 @@ impl Viewer {
         if known.busy.is_some() && self.busy.is_none() {
             (self.open, self.hover) = (None, None);
             (self.error, self.saved) = (None, None);
+        }
+        if let (false, Some(old), Some(new)) = (other, &self.info, &known.info) {
+            // Without its names a group is shown as it was found, and not by names in another
+            // column, which can be those that came with the file.
+            for shown in [&mut self.by, &mut self.grouping].into_iter().flatten() {
+                if let (Some(of), None) = (old.named_of(shown), new.kind(shown)) {
+                    *shown = of.clone();
+                }
+            }
         }
         // Clusters found anew are others, whatever they are called.
         if other || changed && self.busy.is_some() {
@@ -969,8 +978,8 @@ impl Viewer {
     /// The column of the clusters shown, also where they are shown by the names given them.
     fn clusters(&self) -> Option<String> {
         let shown = self.grouping.clone()?;
-        let named = self.info.as_ref()?.names.keys().next();
-        named.filter(|_| shown == NAMED).cloned().or(Some(shown))
+        let named = self.info.as_ref()?.named_of(&shown);
+        named.cloned().or(Some(shown))
     }
 
     /// Asks what cell types of a tissue the groups look like. Its model is downloaded only
@@ -1044,16 +1053,9 @@ impl Viewer {
                 this.error = done.err().map(Into::into);
             });
         }
-        let (column, mut names) = match info.names.iter().next() {
-            // Named already: whatever is called this is called that from now on.
-            Some((column, names)) if shown == NAMED => (column.clone(), names.clone()),
-            Some((column, names)) if *column == shown => (shown, names.clone()),
-            _ if shown == NAMED => {
-                self.error = Some("These names came with the file and stay as they are.".into());
-                return cx.notify();
-            }
-            _ => (shown, Default::default()),
-        };
+        // Named already: whatever is called this is called that from now on.
+        let column = info.named_of(&shown).cloned().unwrap_or(shown);
+        let mut names = info.names.get(&column).cloned().unwrap_or_default();
         let mut hit = HashSet::new();
         for given in names.values_mut() {
             if let Some((group, name)) = called.get_key_value(given.as_str()) {
@@ -1065,14 +1067,11 @@ impl Viewer {
             names.insert(group.to_string(), name.to_string());
         }
         names.retain(|k, v| !v.is_empty() && k != v);
-        let next = if names.is_empty() {
-            column.clone()
-        } else {
-            NAMED.to_string()
-        };
         let with = json!({ "column": column, "names": names });
         self.ask_soon("name", with, cx, move |this, value, cx| match value {
             Ok(value) => {
+                let next = value["named"][&column].as_str().unwrap_or(&column);
+                let next = next.to_string();
                 if this.by == this.grouping {
                     this.by = Some(next.clone());
                 }
@@ -3148,11 +3147,11 @@ impl Viewer {
                     .on_click(cx.listener(|this, _, _, cx| this.find_markers(cx))),
             );
         }
-        // Names that came with the file are not changed here, nor are groups that were drawn.
+        // Groups that were drawn are not of a type.
         let info = self.info.as_ref();
         let fixed = self
             .clusters()
-            .is_none_or(|c| c == NAMED || info.is_some_and(|i| i.picked.as_ref() == Some(&c)));
+            .is_none_or(|c| info.is_some_and(|i| i.picked.as_ref() == Some(&c)));
         let shown = self.groups.iter().any(|g| self.types_of(&g.name).is_some());
         let mut about = None;
         let tissues = info.map_or(&[][..], |i| &i.tissues);
