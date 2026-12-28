@@ -187,9 +187,9 @@ impl Viewer {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
                     .tooltip(tip(if blank {
-                        "Choose the plot for this place"
+                        "Add a plot here"
                     } else {
-                        "Change the settings of this plot"
+                        "Settings of this plot"
                     }))
                     .child(first)
                     .children(then.map(|why| {
@@ -442,13 +442,7 @@ impl Viewer {
     /// The plots the settings of the analysis are judged by, as pictures in the bar under the
     /// view, in the order the steps are taken.
     pub(super) fn plot_icons(&self, info: &Info, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let button = |id: String,
-                      icon,
-                      name: String,
-                      view,
-                      embedding: Option<&str>,
-                      says,
-                      out: Option<_>| {
+        let button = |id: String, icon, view, embedding: Option<&str>, says, out: Option<_>| {
             let shown = self.page().is_none()
                 && self.view == view
                 && (view != View::Embedding || self.embedding.as_deref() == embedding);
@@ -468,38 +462,26 @@ impl Viewer {
                     d.cursor_pointer().hover(|s| s.bg(theme::sunken()))
                 })
                 .when(out.is_some(), |d| d.opacity(0.6))
-                .tooltip(named_tip(name, out.unwrap_or(says)))
+                .tooltip(tip(out.map_or(says, String::from)))
                 .child(crate::icons::icon(icon, 16., color))
         };
         let views = JUDGED_BY.into_iter().filter(|v| *v != View::Embedding);
         let plots: Vec<_> = views
             .map(|view| {
-                let (id, name) = (format!("view-{}", view.key()), view.label().to_string());
-                button(
-                    id,
-                    view.key(),
-                    name,
-                    view,
-                    None,
-                    view.tip(),
-                    self.why_not(view),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
-                .into_any_element()
+                let (id, says) = (format!("view-{}", view.key()), view.tip().to_string());
+                button(id, view.key(), view, None, says, self.why_not(view))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
+                    .into_any_element()
             })
             .collect();
         let mut maps = Self::maps(info);
         maps.sort_by_key(|(name, _)| !name.contains("pca"));
         let maps = maps.into_iter().map(|(name, there)| {
-            let says = match name.contains("pca") {
-                true => "The cells along the components they differ most in",
-                false => "Every cell, near those like it",
-            };
+            let says = format!("{} of the cells", embedding_label(&name));
             let why = (!there).then_some("Run the analysis first");
             button(
                 format!("view-{name}"),
                 map_icon(&name),
-                embedding_label(&name),
                 View::Embedding,
                 Some(&name),
                 says,
@@ -597,9 +579,7 @@ impl Viewer {
                         .children((0..rows).map(|_| row())),
                 )
                 .child(format!("{rows} × {columns}"))
-                .tooltip(tip(
-                    "Start with these empty cells, and choose a plot for each",
-                ))
+                .tooltip(tip("Start with an empty grid"))
                 .on_click(cx.listener(move |this, _, _, cx| this.start_grid(rows, columns, cx)))
         });
         div()
@@ -824,7 +804,7 @@ impl Viewer {
                         .child(clip(&look_name(look), 26)),
                 )
                 .children(buttons)
-                .tooltip(tip("Change the settings of this plot alone"))
+                .tooltip(tip("Settings of this plot"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.finish_editing(cx);
                     this.open = None;
@@ -842,9 +822,7 @@ impl Viewer {
                     .id("whole-grid")
                     .debug_selector(|| "whole-grid".into())
                     .child("The whole grid")
-                    .tooltip(tip(
-                        "Change what all the plots share, and how they are laid out",
-                    ))
+                    .tooltip(tip("Settings of the whole grid"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.finish_editing(cx);
                         this.open = None;

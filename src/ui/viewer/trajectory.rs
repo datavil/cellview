@@ -98,7 +98,7 @@ impl Viewer {
                 let choice = setting_row(
                     "Starts with",
                     "start-name",
-                    "The group the others come from, such as the stem cells. The data do not say which it is, and from another group the order is another",
+                    "Group the others come from",
                 )
                 .child(this.small_menu(
                     Dropdown::Start,
@@ -123,7 +123,7 @@ impl Viewer {
                                 secondary(
                                     "order-cells",
                                     "Put the cells in order",
-                                    "Diffusion pseudotime: how far each cell is from the one in the middle of that group, by steps from neighbour to neighbour",
+                                    "Order the cells by pseudotime",
                                 )
                                     .on_click(cx.listener(|this, _, _, cx| this.order_cells(cx))),
                             )
@@ -132,7 +132,7 @@ impl Viewer {
                             d.child(secondary(
                                 "drop-order",
                                 "Remove",
-                                "Take the order of the cells away",
+                                "Remove the order",
                             ).on_click(cx.listener(
                                 |this, _, _, cx| this.ask_for_order("drop_order", json!({}), cx),
                             )))
@@ -209,7 +209,7 @@ impl Viewer {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::sunken()))
                     .when(lit, |d| d.bg(theme::sunken()).text_color(theme::ink()))
-                    .tooltip(tip("Colour the cells by their place in the order"))
+                    .tooltip(tip("Colour by pseudotime"))
                     .child(div().flex_1().child("Pseudotime"))
                     .child(label("0 to 1, middle of each group"))
                     .on_click(cx.listener(move |this, _, _, cx| {

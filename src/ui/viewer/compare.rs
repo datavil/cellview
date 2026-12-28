@@ -228,17 +228,17 @@ impl Viewer {
                         secondary(
                             "use-before",
                             "Go back to the run before",
-                            "With the names, groups and scores it had. This run is kept in its place, so you can change your mind",
+                            "Swap this run with the one before",
                         )
-                            .on_click(cx.listener(|this, _, _, cx| this.use_before(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.use_before(cx))),
                     )
                     .child(
                         secondary(
                             "drop-before",
                             "Forget the run before",
-                            "Frees the room it takes on the disk. The one shown stays as it is",
+                            "Delete it and free disk space",
                         )
-                            .on_click(cx.listener(|this, _, _, cx| this.drop_before(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.drop_before(cx))),
                     ),
             )
             .child(

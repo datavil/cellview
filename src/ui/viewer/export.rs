@@ -17,13 +17,13 @@ const FORMATS: [(&str, &str); 7] = [
 /// What each format is good for.
 fn says_format(name: &str) -> &'static str {
     match name {
-        "PNG" => "A picture that keeps every detail. Good for slides and the web",
-        "JPEG" => "A small picture, not as sharp around text and lines",
-        "TIFF" => "A picture as many journals ask for it",
-        "SVG" => "Drawn in lines, sharp at any size. Can be edited in Illustrator or Inkscape",
-        "PDF" => "Drawn in lines, sharp at any size. Good for papers and print",
-        "HTML" => "A page for the browser, with what is said under the pointer",
-        _ => "The plot itself, to open and change in Python with ggrust",
+        "PNG" => "Best for slides and the web",
+        "JPEG" => "Smallest file",
+        "TIFF" => "Asked for by many journals",
+        "SVG" => "Editable in Illustrator or Inkscape",
+        "PDF" => "Best for papers and print",
+        "HTML" => "Interactive web page",
+        _ => "Editable in Python",
     }
 }
 /// Dots to the inch, and what they are for.
@@ -420,50 +420,37 @@ impl Viewer {
             .child("Advanced")
             .child(if choice.advanced { "−" } else { "+" })
             .tooltip(tip(if choice.advanced {
-                "Fold these settings away"
+                "Fewer settings"
             } else {
-                "Colours, background and proportions"
+                "More settings"
             }))
             .on_click(
                 cx.listener(|this, _, _, cx| this.change_export(|c| c.advanced = !c.advanced, cx)),
             );
         let resolution = choice.resolution;
         let names = RESOLUTIONS.map(|(_, name)| name.to_string()).to_vec();
-        let resolution = setting_row(
-            "Resolution",
-            "resolution-name",
-            "Dots to the inch. Journals ask for 300, and for 600 where there are thin lines",
-        )
-        .child(self.small_menu(
-            Dropdown::Resolution,
-            "dots",
-            format!("{resolution} dpi"),
-            names,
-            RESOLUTIONS.iter().position(|(dots, _)| *dots == resolution),
-            cx,
-            |this, i, cx| this.change_export(|c| c.resolution = RESOLUTIONS[i].0, cx),
-        ));
-        let units = setting_row(
-            "Measured in",
-            "unit-name",
-            "Text and points keep their size, so a smaller plot has less room for them. The picture shows how that looks",
-        )
-        .child(self.small_menu(
-            Dropdown::Unit,
-            "unit",
-            choice.unit.name().into(),
-            UNITS.map(|u| u.name().to_string()).to_vec(),
-            UNITS.iter().position(|u| *u == choice.unit),
-            cx,
-            |this, i, cx| this.change_export(|c| c.unit = UNITS[i], cx),
-        ));
+        let resolution = setting_row("Resolution", "resolution-name", "300 for most journals")
+            .child(self.small_menu(
+                Dropdown::Resolution,
+                "dots",
+                format!("{resolution} dpi"),
+                names,
+                RESOLUTIONS.iter().position(|(dots, _)| *dots == resolution),
+                cx,
+                |this, i, cx| this.change_export(|c| c.resolution = RESOLUTIONS[i].0, cx),
+            ));
+        let units =
+            setting_row("Measured in", "unit-name", "Size of the picture").child(self.small_menu(
+                Dropdown::Unit,
+                "unit",
+                choice.unit.name().into(),
+                UNITS.map(|u| u.name().to_string()).to_vec(),
+                UNITS.iter().position(|u| *u == choice.unit),
+                cx,
+                |this, i, cx| this.change_export(|c| c.unit = UNITS[i], cx),
+            ));
         let shades = ["Light", "Dark"].map(String::from).to_vec();
-        let colours = setting_row(
-            "Colours",
-            "shade-name",
-            "Light for paper, whichever the window is in",
-        )
-        .child(self.small_menu(
+        let colours = setting_row("Colours", "shade-name", "Light or dark").child(self.small_menu(
             Dropdown::Shade,
             "shade",
             shades[usize::from(choice.dark)].clone(),
@@ -483,7 +470,7 @@ impl Viewer {
             setting_row(
                 "Keep proportions",
                 "keep-name",
-                "One side follows the other",
+                "Lock the width to the height",
             )
             .child(switch("keep", choice.keep).on_click(
                 cx.listener(|this, _, _, cx| this.change_export(|c| c.keep = !c.keep, cx)),
@@ -492,84 +479,77 @@ impl Viewer {
             setting_row(
                 "Transparent background",
                 "clear-name",
-                "For a slide or a figure with a colour of its own behind the plot",
+                "No background colour",
             )
             .child(switch("clear", choice.transparent).on_click(cx.listener(
                 |this, _, _, cx| this.change_export(|c| c.transparent = !c.transparent, cx),
             )));
-        let quality = setting_row(
-            "Quality",
-            "quality-name",
-            "From 1 to 100. A lower one makes a smaller file with blurred text",
-        )
-        .child(self.export_field(Figure::Quality, "quality", choice, cx));
+        let quality = setting_row("Quality", "quality-name", "Lower for a smaller file")
+            .child(self.export_field(Figure::Quality, "quality", choice, cx));
         let too_large = choice.too_large();
-        let settings = div()
-            .w(px(264.))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .child(title("FORMAT"))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(3.))
-                    .pt(px(2.))
-                    .pb(px(10.))
-                    .children(formats),
-            )
-            .child(title("SIZE"))
-            .child(
-                setting_row("Width", "width-name", "How wide the plot is")
-                    .child(self.export_field(Figure::Width, "width", choice, cx)),
-            )
-            .child(
-                setting_row("Height", "height-name", "How high the plot is")
-                    .child(self.export_field(Figure::Height, "height", choice, cx)),
-            )
-            .child(units)
-            .child(keep)
-            .when(choice.in_pixels(), |d| d.child(resolution))
-            .child(div().h(px(8.)))
-            .child(title("LOOK"))
-            .child(colours)
-            .when(choice.can_be_clear(), |d| d.child(clear))
-            .when(choice.is("JPEG"), |d| d.child(quality))
-            .child(advanced)
-            .when(choice.advanced, |d| {
-                d.child(
-                    setting_row(
-                        "Plot file for ggrust",
-                        "ggrs-name",
-                        "The plot itself, to change further in Python",
-                    )
-                    .children(for_code),
+        let settings =
+            div()
+                .w(px(264.))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(title("FORMAT"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(3.))
+                        .pt(px(2.))
+                        .pb(px(10.))
+                        .children(formats),
                 )
-            })
-            .child(small().pt(px(8.)).child(choice.about()))
-            .when(too_large, |d| {
-                d.child(small().text_color(theme::danger()).child(
+                .child(title("SIZE"))
+                .child(
+                    setting_row("Width", "width-name", "Width of the plot")
+                        .child(self.export_field(Figure::Width, "width", choice, cx)),
+                )
+                .child(
+                    setting_row("Height", "height-name", "Height of the plot")
+                        .child(self.export_field(Figure::Height, "height", choice, cx)),
+                )
+                .child(units)
+                .child(keep)
+                .when(choice.in_pixels(), |d| d.child(resolution))
+                .child(div().h(px(8.)))
+                .child(title("LOOK"))
+                .child(colours)
+                .when(choice.can_be_clear(), |d| d.child(clear))
+                .when(choice.is("JPEG"), |d| d.child(quality))
+                .child(advanced)
+                .when(choice.advanced, |d| {
+                    d.child(
+                        setting_row("Plot file for ggrust", "ggrs-name", "Editable in Python")
+                            .children(for_code),
+                    )
+                })
+                .child(small().pt(px(8.)).child(choice.about()))
+                .when(too_large, |d| {
+                    d.child(small().text_color(theme::danger()).child(
                     "That is more than can be drawn. Choose a lower resolution or a smaller size.",
                 ))
-            })
-            .child(div().flex_1().min_h(px(14.)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(
-                        secondary("export-cancel", "Cancel", "Close this without saving").on_click(
-                            cx.listener(|this, _, window, cx| this.stop_exporting(window, cx)),
+                })
+                .child(div().flex_1().min_h(px(14.)))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(
+                            secondary("export-cancel", "Cancel", "Close without saving").on_click(
+                                cx.listener(|this, _, window, cx| this.stop_exporting(window, cx)),
+                            ),
+                        )
+                        .child(
+                            primary("export", "Export…", "Save the picture")
+                                .when(too_large, |d| d.opacity(0.4))
+                                .on_click(cx.listener(|this, _, _, cx| this.export_now(cx))),
                         ),
-                    )
-                    .child(
-                        primary("export", "Export…", "Choose where to save the picture")
-                            .when(too_large, |d| d.opacity(0.4))
-                            .on_click(cx.listener(|this, _, _, cx| this.export_now(cx))),
-                    ),
-            );
+                );
         let sheet = div()
             .debug_selector(|| "exporting".into())
             .flex()
@@ -689,7 +669,7 @@ impl Viewer {
                 .cursor_text()
                 .hover(|s| s.bg(theme::sunken()))
                 .child(choice.show(figure))
-                .tooltip(tip("Press to type a size"))
+                .tooltip(tip("Type a size"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.finish_editing(cx);
                     this.edit(Editing::Export(figure), window, cx)

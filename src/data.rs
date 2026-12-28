@@ -352,18 +352,16 @@ impl Knob {
 
     pub fn tip(self) -> &'static str {
         match self {
-            Knob::MinGenes => "Cells with fewer genes are taken for empty droplets",
-            Knob::MaxGenes => "Cells with more genes are taken for doublets",
-            Knob::MaxMito => "Cells with a larger share are taken for dying",
-            Knob::MinCells => "Genes seen in fewer cells are left out",
-            Knob::Doublets => {
-                "Two cells read as one, found by Scrublet. About 0.8% for every 1,000 cells of a 10x run"
-            }
-            Knob::TopGenes => "The genes that vary most, which the components are made from",
-            Knob::Components => "How many principal components the neighbours are found in",
-            Knob::Neighbors => "Fewer shows fine structure, more the broad one",
-            Knob::MinDist => "Smaller packs the UMAP tighter",
-            Knob::Resolution => "Higher finds more clusters",
+            Knob::MinGenes => "Fewest genes in a cell",
+            Knob::MaxGenes => "Most genes in a cell",
+            Knob::MaxMito => "Highest mitochondrial share",
+            Knob::MinCells => "Fewest cells with the gene",
+            Knob::Doublets => "Two cells read as one",
+            Knob::TopGenes => "Number of variable genes",
+            Knob::Components => "Number of principal components",
+            Knob::Neighbors => "Neighbours of each cell",
+            Knob::MinDist => "Lower for a tighter UMAP",
+            Knob::Resolution => "Higher for more clusters",
         }
     }
 
@@ -647,28 +645,28 @@ impl View {
 
     pub fn tip(self) -> &'static str {
         match self {
-            View::Embedding => "Every cell, near those like it",
-            View::Density => "Where on the map the cells are many",
-            View::Genes => "The chosen genes, each on a map of its own",
-            View::Blend => "Two genes on one map, and where they meet",
-            View::Elbow => "Variance each principal component explains",
-            View::Violin => "How a gene is spread within each group",
-            View::Box => "Median, quartiles and outliers in each group",
-            View::Ridge => "The spread in each group, one above another",
-            View::Histogram => "How many cells have each value",
+            View::Embedding => "Map of similar cells",
+            View::Density => "Where cells are crowded",
+            View::Genes => "One map for each gene",
+            View::Blend => "Two genes on one map",
+            View::Elbow => "Elbow plot of the PCA variance",
+            View::Violin => "Spread of a gene in each group",
+            View::Box => "Median and quartiles of each group",
+            View::Ridge => "Stacked curves of each group",
+            View::Histogram => "Number of cells at each value",
             View::Stacked => "Small violins of many genes",
-            View::Sizes => "How many cells each group has",
-            View::Shares => "How much of each sample each group is",
-            View::Dots => "Mean expression, and how many cells express",
-            View::Heatmap => "Genes in every cell, the cells in groups",
-            View::Matrix => "Mean expression of genes in each group",
-            View::Tracks => "Genes in every cell, as the height of a line",
+            View::Sizes => "Cells in each group",
+            View::Shares => "Share of each group in each sample",
+            View::Dots => "Mean and share of cells expressing",
+            View::Heatmap => "Genes across all cells",
+            View::Matrix => "Mean of each gene in each group",
+            View::Tracks => "Genes across all cells, as lines",
             View::Volcano => "One group against the rest",
-            View::Conditions => "What changes in one group, each sample counted once",
-            View::Markers => "The genes that set each group apart",
-            View::Quality => "Genes, counts and mitochondrial share of each cell",
-            View::Scatter => "Cells by their counts and genes",
-            View::Highest => "The genes that take most of a cell's counts",
+            View::Conditions => "Genes changed between conditions",
+            View::Markers => "Top marker genes of each group",
+            View::Quality => "Quality of each cell",
+            View::Scatter => "Counts against genes",
+            View::Highest => "Highest expressed genes",
             View::Grid => "Several plots in one picture",
             View::Blank => "A cell of a grid with no plot yet",
         }
@@ -856,13 +854,11 @@ impl Shelf {
 
     pub fn about(self) -> &'static str {
         match self {
-            Shelf::Plot => "What is drawn, layer by layer, and from which values",
-            Shelf::Scales => {
-                "Where the axes and colours start and end, and how values are spread on them"
-            }
-            Shelf::Labels => "The titles, and what is said of a mark under the pointer",
-            Shelf::Style => "The size of the plot, its text, legend and theme",
-            Shelf::Code => "Arguments and layers typed as Python",
+            Shelf::Plot => "Layers and data",
+            Shelf::Scales => "Axes and colours",
+            Shelf::Labels => "Titles and hover text",
+            Shelf::Style => "Size, text, legend and theme",
+            Shelf::Code => "Python arguments and layers",
         }
     }
 

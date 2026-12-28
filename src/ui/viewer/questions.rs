@@ -158,17 +158,14 @@ impl Viewer {
             .justify_between()
             .child(steps::label_row("FURTHER ANALYSIS"))
             .child(
-                secondary(
-                    "by-question",
-                    "By question",
-                    "What can be asked of these data, and what answers it",
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.finish_editing(cx);
-                    this.open = None;
-                    this.reading = Some(behind::Page::Questions);
-                    cx.notify();
-                })),
+                secondary("by-question", "By question", "Find an analysis by question").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.finish_editing(cx);
+                        this.open = None;
+                        this.reading = Some(behind::Page::Questions);
+                        cx.notify();
+                    }),
+                ),
             )
             .into_any_element()
     }

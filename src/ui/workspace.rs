@@ -430,7 +430,7 @@ impl Workspace {
             .hover(|s| s.bg(theme::border()))
             .on_mouse_down(MouseButton::Left, swallow)
             .tooltip(tip(format!(
-                "{} the panel with the steps and groups  {}",
+                "{} the left panel  {}",
                 if shown { "Hide" } else { "Show" },
                 theme::keys("⇧⌘L")
             )))
@@ -472,7 +472,7 @@ impl Workspace {
             .hover(|s| s.bg(theme::border()))
             .on_mouse_down(MouseButton::Left, swallow)
             .tooltip(tip(format!(
-                "{} the settings of the plot  {}",
+                "{} the plot settings  {}",
                 if shown { "Hide" } else { "Show" },
                 theme::keys("⇧⌘A")
             )))
@@ -514,11 +514,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(theme::border()).text_color(theme::ink()))
             .on_mouse_down(MouseButton::Left, swallow)
-            .tooltip(tip(if dark {
-                "Turn the window and the plots light"
-            } else {
-                "Turn the window and the plots dark"
-            }))
+            .tooltip(tip(if dark { "Light mode" } else { "Dark mode" }))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
             .child(if dark { "☀" } else { "☾" })
     }
@@ -965,9 +961,7 @@ impl Workspace {
             .id("analysis")
             .debug_selector(|| "analysis".into())
             .px(px(12.))
-            .tooltip(tip(
-                "The steps of the analysis, and the plots they are judged by",
-            ))
+            .tooltip(tip("Steps of the analysis"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -1060,7 +1054,7 @@ impl Workspace {
                         .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
                         .child("×")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .tooltip(tip(format!("Close this tab  {}", theme::keys("⌘W"))))
+                        .tooltip(tip(format!("Close tab  {}", theme::keys("⌘W"))))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.close(i, window, cx)),
                         ),
@@ -1084,10 +1078,7 @@ impl Workspace {
             .text_color(theme::muted())
             .cursor_pointer()
             .hover(|s| s.bg(theme::border()).text_color(theme::ink()))
-            .tooltip(tip(format!(
-                "Open a new tab for plots of the same data  {}",
-                theme::keys("⌘T")
-            )))
+            .tooltip(tip(format!("New tab  {}", theme::keys("⌘T"))))
             .on_mouse_down(MouseButton::Left, swallow)
             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
             .child("+")

@@ -116,20 +116,18 @@ impl Viewer {
                             secondary(
                                 "score-genes",
                                 "Score these genes",
-                                "How much each cell has of these genes, less what it has of others that are as high in all cells",
+                                "Score the cells by these genes",
                             )
-                                .on_click(cx.listener(|this, _, window, cx| {
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
                                     this.score_typed(cx);
                                     window.focus(&this.focus);
-                                })),
+                                },
+                            )),
                         )
                         .when(phases.is_none(), |d| {
                             d.child(
-                                secondary(
-                                    "score-phases",
-                                    PHASES,
-                                    "The phase each cell is in, by 97 genes of S and G2/M phase (Tirosh et al. 2016)",
-                                )
+                                secondary("score-phases", PHASES, "Cell cycle phase of each cell")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.score(PHASES.into(), Vec::new(), cx)
                                     })),
@@ -196,7 +194,7 @@ impl Viewer {
             .when_some(shown, |d, column| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(theme::sunken()))
-                    .tooltip(tip("Colour the cells by this score"))
+                    .tooltip(tip("Colour by this score"))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.show_column(column.clone(), cx)),
                     )
@@ -212,7 +210,7 @@ impl Viewer {
                     .cursor_pointer()
                     .hover(|s| s.text_color(theme::ink()))
                     .child("×")
-                    .tooltip(tip("Take this score away"))
+                    .tooltip(tip("Remove this score"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.drop_score(&gone, cx)

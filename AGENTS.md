@@ -25,6 +25,9 @@ Its users are biologists, so what it shows has to be right before it is fast or 
 
 Update `CHANGELOG.md` and `README.md` when what a user sees changes.
 
+The window is made for the human gaze. Say the least that is enough, in a phrase and not in a
+sentence: a person glances at it, and does not read it as a model would.
+
 ## Where things are
 
 Every file says at its head what it is for. Beyond that:
@@ -39,8 +42,9 @@ Every file says at its head what it is for. Beyond that:
   them unless asked, but do not close the way to them needlessly.
 - Never change a file the user opened. Results go in the cache folder.
 - Never block the main thread. Slow work goes to the engine or `cx.background_executor()`.
-- What can be pressed says what it does while the pointer rests on it, in a sentence or a few words
-  (`tip` in `parts.rs`). A new option of a plot has its sentence in `ABOUT` of `cellview_options.py`.
+- What can be pressed says what it does while the pointer rests on it (`tip` in `parts.rs`): one phrase on
+  one line, at most 40 letters, with no reasons or background. That of a plot's option is in `ABOUT` of
+  `cellview_options.py`.
 - A `RenderImage` that is replaced, or comes too late, goes through `window.drop_image`, or
   memory climbs with every plot (`stale` in `viewer.rs`).
 - Files are written beside their place and moved there when whole.

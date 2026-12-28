@@ -124,7 +124,7 @@ impl Viewer {
             Some(page) => format!("Report: {} ▾", page.label()),
             None => "Report ▾".into(),
         };
-        let says = "Read what was done: the code, the plan, the data and the methods in words";
+        let says = "Code, methods and more";
         Some(
             self.pill_with_menu(Dropdown::Report, "report", name, says, cx, |this, cx| {
                 let line = |page: Page| {
@@ -161,7 +161,7 @@ impl Viewer {
     pub(super) fn behind(&self, page: Page, cx: &mut Context<Self>) -> gpui::AnyElement {
         let copy = |id, name, text: &str| {
             let text = text.to_string();
-            secondary(id, name, "Copy it, to paste elsewhere").on_click(move |_, _, cx| {
+            secondary(id, name, "Copy to the clipboard").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
             })
         };

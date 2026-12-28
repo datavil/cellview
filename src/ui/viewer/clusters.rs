@@ -388,9 +388,7 @@ impl Viewer {
                             .child(said),
                     ),
             )
-            .tooltip(tip(
-                "Look at the clusters this resolution gives. Nothing is changed yet",
-            ))
+            .tooltip(tip("Preview this resolution"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.clustering.chosen = Some(at);
                 cx.notify();
@@ -446,7 +444,7 @@ impl Viewer {
                         primary(
                             "use-clusters",
                             "Use these clusters",
-                            "Put these in the place of the clusters in use",
+                            "Replace the current clusters",
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.use_clusters(cx))),
                     ),
@@ -486,9 +484,9 @@ impl Viewer {
                         secondary(
                             "find-again",
                             "Look for them again",
-                            "Try other settings one by one, to see which clusters stay. Nothing is changed",
+                            "Check how stable the clusters are",
                         )
-                            .on_click(cx.listener(|this, _, _, cx| this.find_again(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.find_again(cx))),
                     ),
                 )
             })

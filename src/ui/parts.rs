@@ -50,15 +50,9 @@ pub fn group(children: Vec<gpui::AnyElement>) -> gpui::Div {
         .children(children)
 }
 
-/// What is said of a button while the pointer rests on it: what it is called where it has only
-/// a picture, and what it does.
-struct Tip {
-    name: Option<SharedString>,
-    about: SharedString,
-}
-
-/// About as many letters as fit on a line of a tip. What is longer goes over several.
-const TIP_LINE: usize = 46;
+/// What is said of a button while the pointer rests on it: a phrase on one line, to be read
+/// at a glance.
+struct Tip(SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -66,40 +60,28 @@ impl Render for Tip {
             .debug_selector(|| "tip".into())
             .px(px(8.))
             .py(px(4.))
-            // gpui asks for the least width there can be, so one that wraps needs its own.
-            .when(self.about.chars().count() > TIP_LINE, |d| d.w(px(270.)))
             .rounded(px(6.))
             .bg(theme::ink())
             .shadow_md()
             .text_size(px(11.))
-            .line_height(px(15.))
             .text_color(theme::on_ink())
-            .children(
-                self.name
-                    .clone()
-                    .map(|name| div().font_weight(gpui::FontWeight::SEMIBOLD).child(name)),
-            )
-            .child(self.about.clone())
+            .whitespace_nowrap()
+            .child(self.0.clone())
     }
 }
 
-pub fn tip(about: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
-    let about = about.into();
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    let text = text.into();
+    // Longer ones are not read. Every button drawn in a test comes by here. The place of a
+    // file is as long as it is.
+    #[cfg(test)]
+    assert!(
+        text.chars().count() <= 44 || text.starts_with('/'),
+        "too long for a tip: {text}"
+    );
     move |_, cx| {
-        let about = about.clone();
-        cx.new(|_| Tip { name: None, about }).into()
-    }
-}
-
-/// The tip of a button that is only a picture.
-pub fn named_tip(
-    name: impl Into<SharedString>,
-    about: impl Into<SharedString>,
-) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
-    let (name, about) = (Some(name.into()), about.into());
-    move |_, cx| {
-        let (name, about) = (name.clone(), about.clone());
-        cx.new(|_| Tip { name, about }).into()
+        let text = text.clone();
+        cx.new(|_| Tip(text)).into()
     }
 }
 

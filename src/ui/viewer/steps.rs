@@ -229,35 +229,33 @@ impl Viewer {
             Part::Filtering => body
                 .children(Knob::CUTOFFS.map(|k| self.knob_row(k, cx)))
                 .children(self.suggestion(cx)),
-            Part::Doublets => body.child(self.knob_row(Knob::Doublets, cx)).when(
-                self.params.doublets.is_some(),
-                |d| d.child(self.doublet_part(info, cx)),
-            ),
+            Part::Doublets => body
+                .child(self.knob_row(Knob::Doublets, cx))
+                .when(self.params.doublets.is_some(), |d| {
+                    d.child(self.doublet_part(info, cx))
+                }),
             Part::Features => {
                 let flavors = &FLAVORS[..if info.has_counts { 3 } else { 2 }];
                 body.child(self.knob_row(Knob::TopGenes, cx)).child(
-                    setting_row(
-                        "Found by",
-                        "flavor-name",
-                        "Seurat and Cell Ranger compare the normalised values of genes with a like mean. Seurat v3 compares raw counts, so it needs them",
-                    )
-                    .child(self.named_choices(
-                        Dropdown::Flavor,
-                        "flavor",
-                        flavors,
-                        |p| &mut p.flavor,
-                        cx,
-                    )),
+                    setting_row("Found by", "flavor-name", "How variable genes are picked").child(
+                        self.named_choices(
+                            Dropdown::Flavor,
+                            "flavor",
+                            flavors,
+                            |p| &mut p.flavor,
+                            cx,
+                        ),
+                    ),
                 )
             }
-            Part::Components => body
-                .child(self.knob_row(Knob::Components, cx))
-                .when(!info.batches.is_empty(), |d| {
+            Part::Components => body.child(self.knob_row(Knob::Components, cx)).when(
+                !info.batches.is_empty(),
+                |d| {
                     d.child(
                         setting_row(
                             "Correct for batch",
                             "batch-name",
-                            "Harmony brings the groups of this column together on the map and in the clusters. It can also hide what truly differs between them",
+                            "Align samples with Harmony",
                         )
                         .child(self.batch_choices(
                             Dropdown::Batch,
@@ -268,22 +266,20 @@ impl Viewer {
                             cx,
                         )),
                     )
-                }),
+                },
+            ),
             Part::Neighbours => body
                 .child(self.knob_row(Knob::Neighbors, cx))
                 .child(
-                    setting_row(
-                        "Distance",
-                        "metric-name",
-                        "How far apart two cells are when neighbours are found, for the map and the clusters. Cosine goes by direction only, not by size",
-                    )
-                    .child(self.named_choices(
-                        Dropdown::Metric,
-                        "metric",
-                        &METRICS,
-                        |p| &mut p.metric,
-                        cx,
-                    )),
+                    setting_row("Distance", "metric-name", "Distance between two cells").child(
+                        self.named_choices(
+                            Dropdown::Metric,
+                            "metric",
+                            &METRICS,
+                            |p| &mut p.metric,
+                            cx,
+                        ),
+                    ),
                 )
                 .child(self.knob_row(Knob::MinDist, cx)),
             _ => body.child(self.knob_row(Knob::Resolution, cx)),
@@ -307,12 +303,8 @@ impl Viewer {
         let text = format!("Suggested: {}", words.join(", "));
         Some(
             div().pt(px(6.)).flex().child(
-                secondary(
-                    "use-suggested",
-                    text,
-                    "Use these cutoffs: 5 and 3 deviations from the middle cell",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.use_suggested(cx))),
+                secondary("use-suggested", text, "5 and 3 deviations from the median")
+                    .on_click(cx.listener(|this, _, _, cx| this.use_suggested(cx))),
             ),
         )
     }
@@ -340,29 +332,26 @@ impl Viewer {
                 primary(
                     "cluster",
                     "Find the clusters again",
-                    "Only the resolution was changed, so only the clusters are found again",
+                    "Update the clusters only",
                 )
-                    .on_click(cx.listener(|this, _, _, cx| this.cluster(cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.cluster(cx)))
             } else {
                 let text = if analysed {
                     "Run it again"
                 } else {
                     "Run the analysis"
                 };
-                primary(
-                    "analyse",
-                    text,
-                    "Do the steps above, first to last, with these settings",
-                ).on_click(cx.listener(|this, _, _, cx| this.analyse(cx)))
+                primary("analyse", text, "Run all the steps")
+                    .on_click(cx.listener(|this, _, _, cx| this.analyse(cx)))
             })
             .when(analysed, |d| {
                 d.child(
                     secondary(
                         "forget",
                         "Back to the file",
-                        "Show the data as they are in the file. The analysis is kept, and can be brought back",
+                        "Undo the analysis, but keep it",
                     )
-                        .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
                 )
             })
             .when(info.can_bring_back, |d| {
@@ -370,22 +359,15 @@ impl Viewer {
                     secondary(
                         "bring-back",
                         "Bring the analysis back",
-                        "As it was before you went back to the file, with the names, groups and scores. It is kept until you run another",
+                        "Restore the last analysis",
                     )
-                        .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
                 )
             })
             .when(self.params != usual, |d| {
-                d.child(
-                    secondary(
-                        "defaults",
-                        "Reset",
-                        "The settings of all steps as they were at first",
-                    )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_params(usual.clone(), cx)
-                        })),
-                )
+                d.child(secondary("defaults", "Reset", "Reset all steps").on_click(
+                    cx.listener(move |this, _, _, cx| this.set_params(usual.clone(), cx)),
+                ))
             })
             .into_any_element()
     }
@@ -455,9 +437,9 @@ impl Viewer {
                             ),
                     )
                     .tooltip(tip(if open {
-                        "Fold its settings away"
+                        "Hide settings"
                     } else {
-                        "Open its settings"
+                        "Show settings"
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| press(this, cx))),
             )
@@ -509,10 +491,10 @@ fn circle(mark: Mark) -> impl IntoElement {
     };
     let about = match mark {
         Mark::New(_) => "Not run yet",
-        Mark::Off => "Not part of the analysis",
+        Mark::Off => "Skipped",
         Mark::Done => "Done",
-        Mark::Changed => "Changed since it was run",
-        Mark::Again => "To be run again, as a step before it is changed",
+        Mark::Changed => "Changed since the last run",
+        Mark::Again => "Needs to run again",
     };
     div()
         .id("mark")

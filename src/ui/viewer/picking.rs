@@ -260,7 +260,7 @@ impl Viewer {
                                 .cursor_pointer()
                                 .hover(|s| s.text_color(theme::ink()))
                                 .child("×")
-                                .tooltip(tip("Let these cells go. Escape does it too"))
+                                .tooltip(tip("Clear the selection"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.picked = None;
                                     window.focus(&this.focus);
@@ -288,12 +288,12 @@ impl Viewer {
                         secondary(
                             "keep-cells",
                             "Keep as a group",
-                            "In a column of its own, for every plot. A name it has already gets these cells too",
+                            "Save these cells as a group",
                         )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.keep_picked(cx);
-                                window.focus(&this.focus);
-                            })),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.keep_picked(cx);
+                            window.focus(&this.focus);
+                        })),
                     ),
                 ),
         )

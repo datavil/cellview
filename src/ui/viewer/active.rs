@@ -167,7 +167,7 @@ impl Viewer {
                 let kind = setting_row(
                     "Look for",
                     "network-name",
-                    "Pathways by the genes that change when they are at work, or transcription factors by the genes they turn on and off",
+                    "Pathways or transcription factors",
                 )
                 .child(this.small_menu(
                     Dropdown::Network,
@@ -213,9 +213,9 @@ impl Viewer {
                 secondary(
                     "find-active",
                     "Find what is active",
-                    "Tell from the genes it moves how active each is in a group, against the other cells",
+                    "Activity of each group",
                 )
-                    .on_click(cx.listener(|this, _, _, cx| this.find_active(false, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.find_active(false, cx))),
             )
         };
         let body = div().flex().flex_col().gap(px(8.));
@@ -238,20 +238,16 @@ impl Viewer {
                 .child(
                     row()
                         .child(
-                            secondary(
-                                "get-genes",
-                                "Download it",
-                                "Download the table once, and look for what is active",
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.find_active(true, cx))),
+                            secondary("get-genes", "Download it", "Download the gene table")
+                                .on_click(cx.listener(|this, _, _, cx| this.find_active(true, cx))),
                         )
                         .child(
-                            secondary("no-genes", "Not now", "Go on without the table").on_click(
-                                cx.listener(|this, _, _, cx| {
+                            secondary("no-genes", "Not now", "Skip").on_click(cx.listener(
+                                |this, _, _, cx| {
                                     this.activity.forget();
                                     cx.notify();
-                                }),
-                            ),
+                                },
+                            )),
                         ),
                 ),
             State::Failed(why) => body
@@ -272,7 +268,7 @@ impl Viewer {
                     setting_row(
                         "More active in",
                         "active-in-name",
-                        "The number says by how many standard deviations of all cells the group is above the others. It is no test: look at the map before you trust it",
+                        "Standard deviations above other cells",
                     )
                     .child(self.small_menu(
                         Dropdown::ActiveIn,
@@ -348,7 +344,7 @@ impl Viewer {
                     .text_size(px(10.5))
                     .child(format!("{:+.1}", activity.by)),
             )
-            .tooltip(tip("Colour the cells by how active it is in each"))
+            .tooltip(tip("Colour by this activity"))
             .on_click(cx.listener(move |this, _, _, cx| match &column {
                 Some(column) => this.show_column(column.clone(), cx),
                 None => this.change_active("show_active", key.clone(), name.clone(), cx),
@@ -379,7 +375,7 @@ impl Viewer {
                 .when_some(column, |d, column| {
                     d.cursor_pointer()
                         .hover(|s| s.bg(theme::sunken()))
-                        .tooltip(tip("Colour the cells by it"))
+                        .tooltip(tip("Colour by this activity"))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.show_column(column.clone(), cx)),
                         )
@@ -400,7 +396,7 @@ impl Viewer {
                         .cursor_pointer()
                         .hover(|s| s.text_color(theme::ink()))
                         .child("×")
-                        .tooltip(tip("Take this column away"))
+                        .tooltip(tip("Remove"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.change_active("drop_active", key.clone(), name.clone(), cx)
