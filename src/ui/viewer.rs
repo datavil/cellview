@@ -1330,7 +1330,7 @@ impl Viewer {
         let text = field.read(cx).text().trim().to_string();
         match what {
             Editing::Knob(knob) => {
-                let value: Option<f64> = text.replace(',', "").parse().ok();
+                let value = knob.read(&text);
                 // Emptied, a cutoff is off; anything else unreadable changes nothing.
                 if value.is_some() || text.is_empty() || text == "off" {
                     let mut params = self.params.clone();

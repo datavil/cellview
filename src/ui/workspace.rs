@@ -1729,6 +1729,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_comma_can_be_typed_for_the_decimals(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("commas");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        for (knob, text) in [
+            ("max-mito-value", "7,5"),
+            ("resolution-value", "0,5"),
+            ("max-genes-value", "2,400"),
+        ] {
+            click(cx, knob);
+            cx.simulate_input(text);
+            cx.simulate_keystrokes("enter");
+        }
+        let typed = seen(&view, cx).params;
+        assert_eq!(
+            (typed.max_mito, typed.resolution, typed.max_genes),
+            (Some(7.5), 0.5, Some(2400.))
+        );
+
+        // An option of a plot is read alike.
+        click(cx, "tab-0");
+        click(cx, "view-scatter");
+        until(&view, cx, "the plot", |s| s.view == View::Scatter);
+        for (text, meant) in [("0,5", json!(0.5)), ("2,500", json!(2500))] {
+            set(cx, "option-y_to");
+            cx.simulate_input(text);
+            cx.simulate_keystrokes("enter");
+            assert_eq!(seen(&view, cx).tune["y_to"], meant);
+        }
+        until(&view, cx, "the axis", |_| true);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn a_plot_is_adjusted_in_the_panel(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

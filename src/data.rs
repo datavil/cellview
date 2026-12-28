@@ -378,17 +378,18 @@ impl Knob {
         self.set(p, Some(next));
     }
 
+    /// What was typed for it, or nothing if it is no number.
+    pub fn read(self, text: &str) -> Option<f64> {
+        let (step, _, most) = self.range();
+        read_number(text, (step < 1.).then_some(most))
+    }
+
     pub fn show(self, p: &Params) -> String {
         match self.get(p) {
             None => "off".into(),
             Some(v) if v.fract() == 0. && self.range().0 >= 1. => thousands(v as usize),
-            Some(v) => {
-                let text = format!("{v:.2}");
-                match text.strip_suffix('0') {
-                    Some(short) => short.to_string(),
-                    None => text,
-                }
-            }
+            // All the decimals `set` keeps, or 0.125 would look like 0.12.
+            Some(v) => format!("{:?}", (v * 1000.).round() / 1000.),
         }
     }
 }
@@ -844,6 +845,38 @@ pub struct Choice {
     pub name: String,
 }
 
+/// A number as it was typed, with a comma for the decimals or between thousands.
+///
+/// `2,500` can be either. It is 2500, as the window writes thousands with a comma, unless that
+/// is more than `most`, which is given for what is set in parts of one: a resolution of `1,500`
+/// is 1.5. What is no number either way, as `1,23,456`, is not guessed at.
+pub fn read_number(text: &str, most: Option<f64>) -> Option<f64> {
+    let (whole, point) = match text.split_once('.') {
+        Some((whole, _)) => (whole, true),
+        None => (text, false),
+    };
+    let mut parts = whole.trim_start_matches(['-', '+']).split(',');
+    let first = parts.next().unwrap_or("");
+    // No number of thousands starts with a zero, so `0,500` is a half.
+    let grouped = (1..=3).contains(&first.len())
+        && !first.starts_with('0')
+        && parts.all(|p| p.len() == 3 && p.chars().all(|c| c.is_ascii_digit()));
+    let number = |text: String| text.parse().ok().filter(|v: &f64| v.is_finite());
+    let as_decimals = || number(text.replace(',', "."));
+    match whole.matches(',').count() {
+        0 => number(text.into()),
+        commas if grouped => {
+            let v = number(text.replace(',', ""))?;
+            if commas == 1 && !point && most.is_some_and(|most| v > most) {
+                return as_decimals();
+            }
+            Some(v)
+        }
+        1 if !point => as_decimals(),
+        _ => None,
+    }
+}
+
 /// A number without the `.0` of a whole one.
 pub fn figure(v: f64) -> Value {
     if v.fract() == 0. && v.abs() < 1e15 {
@@ -880,8 +913,8 @@ impl Opt {
             OptKind::Text | OptKind::Code => Some(json!(text)),
             OptKind::Color => hex(text).map(Value::String),
             _ => {
-                let v: f64 = text.replace(',', "").parse().ok()?;
-                v.is_finite().then(|| self.within(v))
+                let fine = self.step.is_some_and(|step| step.fract() != 0.);
+                read_number(text, self.high.filter(|_| fine)).map(|v| self.within(v))
             }
         }
     }
@@ -1376,6 +1409,64 @@ mod tests {
     }
 
     #[test]
+    fn a_comma_is_read_as_it_was_meant() {
+        for (text, meant) in [
+            ("0,5", Some(0.5)),
+            ("7,5", Some(7.5)),
+            (",5", Some(0.5)),
+            ("0,500", Some(0.5)),
+            ("-0,5", Some(-0.5)),
+            ("12,3456", Some(12.3456)),
+            ("2500,5", Some(2500.5)),
+            ("2,500", Some(2500.)),
+            ("-2,500", Some(-2500.)),
+            ("1,234,567", Some(1_234_567.)),
+            ("1,234.5", Some(1234.5)),
+            ("0.5", Some(0.5)),
+            ("1e3", Some(1000.)),
+            ("1,23,456", None),
+            ("0,123,456", None),
+            ("1.234,5", None),
+            ("2,5.5", None),
+            (",", None),
+            ("", None),
+            ("nan", None),
+            ("high", None),
+        ] {
+            assert_eq!(read_number(text, None), meant, "{text}");
+        }
+        // Where thousands are out of the question, they were not meant.
+        assert_eq!(Knob::Resolution.read("1,500"), Some(1.5));
+        assert_eq!(Knob::MaxMito.read("12,345"), Some(12.345));
+        assert_eq!(Knob::MaxGenes.read("2,500"), Some(2500.));
+        // Nobody asks for 60 genes and a half: this is too many, not 60.
+        assert_eq!(Knob::MaxGenes.read("60,500"), Some(60_500.));
+
+        let option = |high: f64, step: f64| Opt {
+            kind: OptKind::Number,
+            high: Some(high),
+            step: Some(step),
+            ..serde_json::from_value(json!({
+                "key": "size", "label": "Size", "kind": "number", "default": null
+            }))
+            .unwrap()
+        };
+        assert_eq!(option(12., 0.5).read("7,5"), Some(json!(7.5)));
+        assert_eq!(option(12., 0.5).read("2,500"), Some(json!(2.5)));
+        assert_eq!(option(4000., 20.).read("2,500"), Some(json!(2500)));
+        assert_eq!(option(4000., 20.).read("10,000"), Some(json!(4000)));
+    }
+
+    #[test]
+    fn what_a_knob_shows_is_what_it_is_set_to() {
+        let mut p = Params::default();
+        for (typed, shown) in [("0,5", "0.5"), ("0,125", "0.125"), ("1", "1.0")] {
+            Knob::Resolution.set(&mut p, Knob::Resolution.read(typed));
+            assert_eq!(Knob::Resolution.show(&p), shown);
+        }
+    }
+
+    #[test]
     fn settings_kept_before_there_were_as_many_are_read() {
         let mut kept = json!(Params::default());
         let fields = kept.as_object_mut().unwrap();
@@ -1517,7 +1608,7 @@ mod tests {
         assert_eq!(size.stepped(&json!(0.1), true), json!(0.3));
         assert_eq!(size.stepped(&json!(0.9), true), json!(1));
         assert_eq!(size.stepped(&json!(0.2), false), json!(0.1));
-        assert_eq!(size.read("0,.4"), Some(json!(0.4)));
+        assert_eq!(size.read("0,4"), Some(json!(0.4)));
         assert_eq!(size.read("40"), Some(json!(1)));
         assert_eq!(size.read(""), Some(Value::Null));
         assert_eq!((size.read("wide"), size.read("inf")), (None, None));
