@@ -86,6 +86,9 @@ Every file says at its head what it is for. Beyond that:
 - The page of further analyses by question (`questions.rs`) works out nothing: each question leads to a part of
   the panel or to a plot, or says in `unanswered` what the data lack. List there only what the app can do. A
   new analysis gets a question.
+- The methods text is written in `engine/cellview_methods.py` from what was run and what came of it, never from the
+  settings in the panel. A new step or setting needs its words there and in its test, and what cannot be known is
+  said in `left`. A work it cites is in `WORKS`: check its DOI.
 - Colours of groups come from `groups()` in the engine, so the panel and plots agree.
 
 ### Plots
@@ -169,7 +172,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `flavor`, `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `methods`, `flavor`, `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

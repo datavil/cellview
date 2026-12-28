@@ -1572,6 +1572,10 @@ print(top["feature_id"][:20].to_list())
         self.assertEqual(made["shown"], "collectri_PAX5")
         self.assertIn({"name": "collectri_PAX5", "kind": "numbers"}, made["columns"])
         refused("Too few", op="show_active", key="collectri", name="FEW")
+        told = ask("methods")
+        self.assertIn("The activity of transcription factors (PAX5) was told in each cell from the genes of CollecTRI "
+                      "(Müller-Dott et al., 2023) with a univariate linear model, as in decoupler (Badia-i-Mompel "
+                      "et al., 2022).", told["paragraphs"])
         saved = Path(self.folder.name) / "active-saved.h5ad"
         ask("save_data", path=str(saved))
         data = anndata.read_h5ad(saved)
@@ -2307,6 +2311,16 @@ print(top["feature_id"][:20].to_list())
         again = self.engine.ask("open", data="velocyto3", path=str(path))
         self.assertIn("started from ambiguous, and would now from spliced", " ".join(again["notes"]))
 
+        # Nor is it told of in the methods, also after a name was given and the file opened again.
+        self.engine.ask("name", data="velocyto3", column="leiden", names={"0": "Named"})
+        self.engine.post("close", data="velocyto3")
+        again = self.engine.ask("open", data="velocyto4", path=str(path))
+        self.assertIn("started from ambiguous", " ".join(again["notes"]))
+        refused = self.engine.wait(self.engine.post("methods", data="velocyto4"))
+        self.assertIn("started from another layer", refused["error"])
+        self.engine.ask("analyse", data="velocyto4", params={})
+        self.assertIn("paragraphs", self.engine.ask("methods", data="velocyto4"))
+
     def test_values_that_were_never_logged_are_told_from_logarithms(self):
         import numpy as np
 
@@ -2565,6 +2579,107 @@ print(top["feature_id"][:20].to_list())
             layer="counts", batch_key="donor", expected_doublet_rate=0.05, seed=0)
         self.assertEqual(found, alone.pull("predicted_doublet").sum())
 
+    def test_the_methods_say_what_was_done(self):
+        import anndata
+        import cytoplex as cp
+
+        copy = Path(self.folder.name) / "methods.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="methods")
+        ask("open", path=str(copy))
+        refused = self.engine.wait(self.engine.post("methods", data="methods"))
+        self.assertIn("Run the analysis first", refused["error"])
+        done = ask("analyse", params=TUTORIAL)
+        # Counted anew, and not by what the engine says of it.
+        file = anndata.read_h5ad(copy)
+        genes, mito = (file.X > 0).sum(1).A1, file.var_names.str.startswith("MT-")
+        share = 100 * file[:, mito].X.sum(1).A1 / file.X.sum(1).A1
+        keep = (genes >= 200) & (genes <= 2499) & (share <= 5)
+        left = int(((file.X[keep] > 0).sum(0).A1 >= 3).sum())
+        groups = len(ask("groups", column="leiden")["groups"])
+        told = ask("methods")
+        self.assertEqual(told["paragraphs"], [
+            "Cells with fewer than 200 or more than 2,499 genes detected, or with more than 5% of their counts "
+            "from mitochondrial genes (those whose names start with MT-), were removed. "
+            f"This left {keep.sum():,} of 2,700 cells. Genes detected in fewer than 3 of these cells were "
+            f"removed, which left {left:,} of 32,738 genes.",
+            "The counts of each cell were scaled to a total of 10,000 and log-transformed (the natural logarithm "
+            "of one plus the value). The 2,000 most variable genes were chosen by the method of Seurat (Satija et "
+            "al., 2015). On their log-transformed values, centred but not scaled, 50 principal components were "
+            "computed.",
+            "The 15 nearest neighbours of each cell, itself counted as one, were found by Euclidean distance in "
+            "the components. On the graph of these neighbours, the cells were laid out with UMAP (McInnes et al., "
+            "2018) at a minimum distance of 0.5, and clustered with the Leiden algorithm (Traag et al., 2019) at "
+            f"a resolution of 1.0, which gave {groups} clusters.",
+            f"The analysis was run in cellview with Cytoplex {cp.__version__}. Every step that draws random "
+            "numbers started from the seed 0.",
+        ])
+        self.assertEqual([r.split(" ")[0] for r in told["references"]], ["Satija", "McInnes", "Traag"])
+        self.assertFalse(any("called" in line for line in told["left"]))
+
+        # What was made of the clusters since is in it, and what the user has to say themselves is not.
+        ask("name", column="leiden", names={"4": "Kept"})
+        ask("split", column="leiden", group="4", resolution=SPLIT["resolution"])
+        ask("score", name="T cells", genes=["CD3D", "cd3e", "NOSUCH"])
+        ask("score", name="Cell cycle", genes=[])
+        first = ask("order_cells", column="leiden", group="0")
+        told = ask("methods")
+        text = " ".join(told["paragraphs"])
+        self.assertIn("Cluster 4 (Kept) was clustered again apart from the other cells, on the same graph, with "
+                      "the Leiden algorithm at a resolution of 0.3, which gave 2 groups.", text)
+        self.assertIn("The score “T cells” is of CD3D and CD3E.", text)
+        self.assertIn(f"told by {SCORED['found']} genes of S and G2/M phase", text)
+        self.assertRegex(text, r"starting from the cell [ACGT]+-1, of the group 0\.")
+        self.assertEqual(first["trajectory"]["group"], "0")
+        self.assertTrue(any("called" in line for line in told["left"]))
+        # Each work is cited once, and listed.
+        names = [r.split(" ")[0] for r in told["references"]]
+        self.assertEqual(names, ["Satija", "McInnes", "Traag", "Tirosh", "Haghverdi"])
+
+        # It is about the run, with the numbers there are where fewer came of it than were asked for.
+        again = ask("analyse", params={"min_genes": None, "min_cells": None, "doublets": 5, "flavor": "seurat_v3",
+                                       "remove_doublets": True, "metric": "cosine", "n_components": 20})
+        text = " ".join(ask("methods")["paragraphs"])
+        self.assertTrue(text.startswith(
+            "Doublets were looked for with Scrublet (Wolock et al., 2019) at an expected rate of 5%; the "
+            f"{again['doublets']} found were removed. This left {2700 - again['doublets']:,} of 2,700 cells. The counts"
+        ), text)
+        self.assertIn("the method of Seurat v3 (Stuart et al., 2019), on the raw counts.", text)
+        self.assertIn("20 principal components", text)
+        self.assertIn("by cosine distance", text)
+        self.assertNotIn("clustered again", text)
+        # Of the file itself there is nothing to tell.
+        ask("forget")
+        self.assertIn("error", self.engine.wait(self.engine.post("methods", data="methods")))
+        ask("bring_back")
+        self.assertEqual(" ".join(ask("methods")["paragraphs"]), text)
+        self.assertNotEqual(done["cells"], again["cells"])
+
+    def test_the_methods_name_the_samples_and_what_is_not_known(self):
+        path = self.with_samples("methods-of-two.h5ad", lambda i: "ab"[i % 2])
+        self.engine.ask("open", data="two", path=str(path))
+        params = {"batch": "donor", "doublets": 5, "doublet_batch": "donor"}
+        done = self.engine.ask("analyse", data="two", params=params)
+        text = " ".join(self.engine.ask("methods", data="two")["paragraphs"])
+        self.assertIn("looked for within each donor with Scrublet", text)
+        self.assertIn(f"the {done['doublets']} found were marked and kept. All 2,700 cells were kept.", text)
+        self.assertIn("(Satija et al., 2015), within each donor and then combined.", text)
+        self.assertIn("corrected for donor with Harmony (Korsunsky et al., 2019)", text)
+        self.assertIn("in the corrected components", text)
+
+        # Without counts nothing is said of cutoffs, and how the values were made is left to the user.
+        def logs(data):
+            data.X = self.normalised(data.X).log1p()
+
+        self.made_of_sample("methods-log", logs, cells=400)
+        self.engine.ask("analyse", data="methods-log", params={"n_neighbors": 10})
+        told = self.engine.ask("methods", data="methods-log")
+        self.assertTrue(told["paragraphs"][0].startswith(
+            "The analysis started from the log-normalised values that came with the data, of 400 cells and "
+            "32,738 genes, none of which were removed."), told["paragraphs"][0])
+        self.assertIn("The 10 nearest neighbours", told["paragraphs"][1])
+        self.assertTrue(any("normalised before" in line for line in told["left"]))
+
     def test_batches_are_corrected_as_harmony_does(self):
         import cytoplex as cp
         import numpy as np
@@ -2651,7 +2766,7 @@ print(top["feature_id"][:20].to_list())
         self.engine.ask("open", data="scarce", path=str(path))
         params = {"flavor": "seurat_v3", "batch": "donor"}
         said = self.engine.wait(self.engine.post("analyse", data="scarce", params=params))["error"]
-        self.assertIn("Choose Seurat under More", said)
+        self.assertIn("Choose Seurat in Feature selection", said)
 
     def test_a_sample_too_small_for_doublets_is_named(self):
         path = self.with_samples("small.h5ad", lambda i: "few" if i < 20 else "many")

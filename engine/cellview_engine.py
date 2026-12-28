@@ -41,6 +41,7 @@ from pathlib import Path
 
 # Started with `-I`, it is not told to look beside itself.
 sys.path.append(str(Path(__file__).resolve().parent))
+import cellview_methods as methods  # noqa: E402
 import cellview_options as tuning  # noqa: E402
 import cellview_samples as samples  # noqa: E402
 
@@ -561,6 +562,8 @@ class Dataset:
         self._name_layers()
         self._read_raw(report)
         self.counts = self._first("counts", COUNTED)
+        # The counts the analysis shown started from, which may be others than one would now.
+        self.began = self.counts
         self._note_kinds()
         self.raw, self.numbered = self._number_groups(self.raw)
         self.atlas = self.raw
@@ -870,6 +873,7 @@ class Dataset:
         import cytoplex as cp
 
         self.atlas, self.params, self.store = self.raw, None, state.get("store")
+        self.began = self.counts
         self.names = state.get("names", {})
         self.picked = state.get("picked", {})
         self.scores = state.get("scores", {})
@@ -908,13 +912,14 @@ class Dataset:
         usual = next((n for n in ("counts", "raw_counts") if n in whole), whole[0] if whole else None)
         before = state.get("counts", usual)
         if before != self.counts:
+            self.began = before
             self.notes.append(f"The last analysis started from {before or 'values that are no counts'}, and "
                               f"would now from {self.counts or self._start_layer() or 'nothing in the file'}. "
                               "Run it again.")
 
     def _kept(self) -> dict:
         """All there is to keep of what is shown."""
-        return {"store": self.store, "counts": self.counts, "from_raw": self.from_raw,
+        return {"store": self.store, "counts": self.began, "from_raw": self.from_raw,
                 "params": self.params, "names": self.names,
                 "picked": self.picked, "splits": self.splits, "scores": self.scores,
                 "trajectory": self.trajectory, "activity": self.activity}
@@ -2068,7 +2073,6 @@ class Dataset:
         """The analysis as Python, which makes `plan` of the `atlas` that was opened."""
         out, plan = [], []
         if self.counts is not None:
-            kept = self.passing(p)
             symbol = "symbol" if "symbol" in self.raw.features.columns else "feature_id"
             name = f'feature_col("{symbol}").str.starts_with'
             out += ["mito = (", f'    {name}("MT-")', f'    | {name}("mt-")',
@@ -2105,12 +2109,8 @@ class Dataset:
             ]
             layer = "log1p"
         else:
-            kept = self.raw.count_cells()
             layer = self._start_layer()
-        # No more than the data have.
-        genes = min(int(p["n_top_genes"]), len(self.raw_genes()))
-        width = max(min(int(p["n_components"]), kept - 1, int(p["n_top_genes"]) - 1), 2)
-        near = max(min(int(p["n_neighbors"]), kept - 1), 2)
+        genes, width, near = self.sizes(p)
         batch, close = p["batch"], "X_pca"
         within = f", batch_key={quoted(batch)}" if batch else ""
         flavor, metric = p["flavor"], p["metric"]
@@ -2131,6 +2131,14 @@ class Dataset:
             self.leiden(p["resolution"]),
         ]
         return [*out, "plan = (", "    atlas", *("    " + line for line in plan), ")"]
+
+    def sizes(self, p: dict) -> tuple[int, int, int]:
+        """How many variable genes, components and neighbours are asked for: no more than the data
+        have."""
+        kept = self.raw.count_cells() if self.counts is None else self.passing(p)
+        return (min(int(p["n_top_genes"]), len(self.raw_genes())),
+                max(min(int(p["n_components"]), kept - 1, int(p["n_top_genes"]) - 1), 2),
+                max(min(int(p["n_neighbors"]), kept - 1), 2))
 
     @staticmethod
     def leiden(resolution: float) -> str:
@@ -2240,6 +2248,15 @@ class Dataset:
             return None
         return "\n".join(self.steps(p))
 
+    def methods(self) -> dict:
+        """What the analysis shown did, in words for a paper."""
+        if self.params is None:
+            raise Problem("Run the analysis first. The text says what it did.")
+        if self.began != self.counts:
+            raise Problem("The last analysis started from another layer than it would now, so not all of what "
+                          "it did is known. Run it again.")
+        return methods.written(self, {**DEFAULTS, **self.params})
+
     def raw_genes(self):
         return self.raw.feature_ids()
 
@@ -2279,8 +2296,8 @@ class Dataset:
             print(f"variable genes were not found: {error}", file=sys.stderr)
             within = f" of each {p['batch']}" if p["batch"] else ""
             raise Problem(f"The cells{within} are too few or too alike to find variable genes "
-                          "this way. Choose Seurat under More.") from error
-        self.params = p
+                          "this way. Choose Seurat in Feature selection.") from error
+        self.params, self.began = p, self.counts
         # The clusters are new ones, so names given to the old ones no longer fit.
         self._forget_names("leiden")
         # Nor do splits of any group or the order of the cells, as the graph they were found on is
@@ -4279,6 +4296,8 @@ def perform(request: dict, worker: Worker, report) -> dict:
             "cells": cells, "code": data.code(params), "plan": data.outline(params),
             "sketch": data.sketch(),
         }
+    if op == "methods":
+        return data.methods()
     if op == "analyse":
         return data.analyse(request["params"], report)
     if op == "cluster":

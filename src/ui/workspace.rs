@@ -1581,6 +1581,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_methods_say_what_was_run_and_not_what_is_set(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("methods");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1000.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the cells", |s| s.leaving.is_some());
+        // Nothing was done yet that could be told.
+        assert!(cx.debug_bounds("view-methods").is_none());
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "view-methods");
+        let now = until(&view, cx, "the text", |s| s.methods.is_some());
+        let before = now.methods.unwrap();
+        assert!(before.contains("resolution of 1.0"), "{before}");
+        click(cx, "copy-methods");
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied.as_ref(), Some(&before));
+
+        // A setting is not in it before it is run, and is then.
+        click(cx, "step-clustering");
+        until(&view, cx, "the clusters", |s| s.page == Some("clusters"));
+        click(cx, "resolution-more");
+        click(cx, "view-methods");
+        let now = until(&view, cx, "the text", |s| s.methods.is_some());
+        assert_eq!(now.methods.as_ref(), Some(&before));
+        click(cx, "cluster");
+        until(&view, cx, "the new clusters", |s| s.params.resolution > 1.);
+        click(cx, "view-methods");
+        let now = until(&view, cx, "the new text", |s| s.methods.is_some());
+        assert!(now.methods.unwrap().contains("resolution of 1.1"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn a_question_leads_to_what_answers_it(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

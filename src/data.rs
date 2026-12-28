@@ -731,6 +731,23 @@ impl View {
     }
 }
 
+/// What the analysis shown did, in words for a paper.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Methods {
+    pub paragraphs: Vec<String>,
+    pub references: Vec<String>,
+    /// What only the user can add to it.
+    pub left: Vec<String>,
+}
+
+impl Methods {
+    /// All that goes into the paper.
+    pub fn text(&self) -> String {
+        let text = self.paragraphs.join("\n\n");
+        format!("{text}\n\nReferences\n\n{}\n", self.references.join("\n"))
+    }
+}
+
 /// How an analysis would run, as Cytoplex plans it. Without stages there is a reason.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
