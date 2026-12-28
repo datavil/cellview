@@ -154,7 +154,7 @@ impl Viewer {
         } else {
             theme::bar()
         };
-        let bar = div().flex_none().flex().justify_center().bg(behind);
+        let bar = div().flex_none().flex().bg(behind);
         Some(bar.px(px(16.)).pb(px(10.)).pt(px(4.)).child(group(pills)))
     }
 

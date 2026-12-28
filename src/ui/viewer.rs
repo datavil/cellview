@@ -4834,11 +4834,12 @@ impl Viewer {
     fn controls(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let info = self.info.clone()?;
         let mut pills: Vec<gpui::AnyElement> = Vec::new();
+        // What is there for every plot comes first, so that the rest moves nothing.
         if self.analysing {
             pills.push(self.plot_icons(&info, cx));
-            let line = div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.));
-            pills.push(line.bg(theme::border()).into_any_element());
+            pills.extend(self.report(cx));
         }
+        let always = pills.len();
         let by = self.by.clone().unwrap_or_else(|| "nothing".into());
         let columns = |kinds: &'static [Kind]| {
             info.columns
@@ -5044,9 +5045,6 @@ impl Viewer {
                     .into_any_element(),
             );
         }
-        if self.analysing {
-            pills.extend(self.report(cx));
-        }
         if (self.zoom - 1.).abs() > 0.001 {
             pills.push(
                 pill(
@@ -5065,6 +5063,10 @@ impl Viewer {
         }
         if pills.is_empty() {
             return None;
+        }
+        if always > 0 && pills.len() > always {
+            let line = div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.));
+            pills.insert(always, line.bg(theme::border()).into_any_element());
         }
         // The plot keeps clear of them. Not while it is magnified, when there is a pill more
         // and the plot goes under them anyway.
@@ -5091,7 +5093,15 @@ impl Viewer {
                 .gap(px(5.))
                 .children(self.pager(cx))
                 .child(
-                    group(pills).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    group(pills)
+                        // It begins at the left, and a second row goes above the first: so the
+                        // icons are where they were, whatever the plot has beside them.
+                        .when(self.analysing, |d| {
+                            let mut d = d.justify_start().flex_wrap_reverse();
+                            d.style().align_self = Some(gpui::AlignItems::FlexStart);
+                            d
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                 ),
         )
     }

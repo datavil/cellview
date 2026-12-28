@@ -1598,6 +1598,19 @@ mod tests {
         until(&view, cx, "the cells", |s| s.leaving.is_some());
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        // The icons stay in their place, whatever is beside them.
+        let place = cx.debug_bounds("view-elbow").unwrap();
+        for id in [
+            "view-elbow",
+            "view-X_pca",
+            "view-quality",
+            "view-code",
+            "view-X_umap",
+        ] {
+            click(cx, id);
+            until(&view, cx, id, |_| true);
+            assert_eq!(cx.debug_bounds("view-elbow").unwrap(), place, "{id}");
+        }
         // There is nothing to compare one run with.
         click(cx, "report");
         assert!(cx.debug_bounds("view-code").is_some());
