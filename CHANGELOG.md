@@ -30,4 +30,5 @@ panels at the left and the right that can be put away to leave the plot more roo
 a file open in one window at a time, which comes to the front when the file is opened again, and
 the cells put in order along a trajectory from the group it starts with, under “Further analysis”, and
 the pathways and regulators that are active in each group, told by the genes of PROGENy and CollecTRI, and
-one bar at the top for the menus and the tabs, with the button of each panel on its side.
+one bar at the top for the menus and the tabs, with the button of each panel on its side, and
+a card to export a plot from in seven formats, at the size, resolution and background you set, with a picture of it.

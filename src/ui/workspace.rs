@@ -159,7 +159,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("New Tab", NewTab),
                 MenuItem::action("Open…", OpenFile),
                 MenuItem::separator(),
-                MenuItem::action("Save Plot…", SavePlot),
+                MenuItem::action("Export Plot…", SavePlot),
                 MenuItem::action("Save Data…", SaveData),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
@@ -1287,9 +1287,8 @@ impl Render for Workspace {
                         this.active()
                             .update(cx, |tab, cx| tab.start_adding(window, cx))
                     }))
-                    .on_action(cx.listener(|this, _: &SavePlot, _, cx| {
-                        this.active()
-                            .update(cx, |tab, cx| tab.save_plot("plot.png", cx))
+                    .on_action(cx.listener(|this, _: &SavePlot, window, cx| {
+                        this.active().update(cx, |tab, cx| tab.export(window, cx))
                     }))
                     .on_action(cx.listener(|this, _: &SaveData, _, cx| {
                         this.active()
@@ -2107,7 +2106,7 @@ mod tests {
         // With nothing open, the menu bar shows grey what needs data, and only that.
         let grey = dead(cx);
         for name in [
-            "Save Plot…",
+            "Export Plot…",
             "Run the Analysis",
             "Zoom In",
             "Violin",
@@ -2238,6 +2237,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// Picks a line of the Save menu, or a format of the card that exports a plot.
+    #[track_caller]
+    fn choose_saving(cx: &mut VisualTestContext, item: &'static str) {
+        click(cx, "menu-save");
+        if item.starts_with("format-") {
+            click(cx, "save-plot");
+            click(cx, item);
+            click(cx, "export");
+        } else {
+            click(cx, item);
+        }
+    }
+
     /// Picks a line of the Save menu, names the file, and waits until it is there.
     #[track_caller]
     fn save(
@@ -2246,8 +2258,7 @@ mod tests {
         item: &'static str,
         path: &std::path::Path,
     ) {
-        click(cx, "menu-save");
-        click(cx, item);
+        choose_saving(cx, item);
         let to = path.to_path_buf();
         cx.simulate_new_path_selection(move |_| Some(to));
         let there = path.with_extension(path.extension().unwrap_or("png".as_ref()));
@@ -2289,9 +2300,9 @@ mod tests {
         assert_eq!(now.params.resolution, 1.5);
 
         // Without an ending, a file gets that of its kind.
-        save(&view, cx, "save-png", &folder.join("plot"));
-        save(&view, cx, "save-svg", &folder.join("plot.svg"));
-        save(&view, cx, "save-pdf", &folder.join("plot.pdf"));
+        save(&view, cx, "format-png", &folder.join("plot"));
+        save(&view, cx, "format-svg", &folder.join("plot.svg"));
+        save(&view, cx, "format-pdf", &folder.join("plot.pdf"));
         save(&view, cx, "save-markers", &folder.join("markers.csv"));
         save(&view, cx, "save-script", &folder.join("again.py"));
         save(&view, cx, "save-cpx", &folder.join("again.cpx"));
@@ -2475,17 +2486,16 @@ mod tests {
         until(&view, cx, "the plot", |s| s.view == View::Scatter);
 
         for (item, typed, file) in [
-            ("save-png", "plot.v2", "plot.v2.png"),
-            ("save-svg", "sample1.5", "sample1.5.svg"),
+            ("format-png", "plot.v2", "plot.v2.png"),
+            ("format-svg", "sample1.5", "sample1.5.svg"),
             ("save-script", "again.v2", "again.v2.py"),
             ("save-h5ad", "again.v2", "again.v2.h5ad"),
             ("save-cpx", "sample1.5", "sample1.5.cpx"),
             // What the save can write as well is left as typed.
-            ("save-png", "plot.PDF", "plot.PDF"),
-            ("save-png", "plot.jpg", "plot.jpg"),
+            ("format-png", "plot.PDF", "plot.PDF"),
+            ("format-png", "plot.jpg", "plot.jpg"),
         ] {
-            click(cx, "menu-save");
-            click(cx, item);
+            choose_saving(cx, item);
             let to = folder.join(typed);
             cx.simulate_new_path_selection(move |_| Some(to));
             let there = folder.join(file);
@@ -2501,8 +2511,7 @@ mod tests {
         let taken = folder.join("taken.v2.png");
         for answer in [None, Some(taken.clone())] {
             std::fs::write(&taken, "mine").unwrap();
-            click(cx, "menu-save");
-            click(cx, "save-png");
+            choose_saving(cx, "format-png");
             let to = folder.join("taken.v2");
             cx.simulate_new_path_selection(move |_| Some(to));
             cx.run_until_parked();
@@ -2515,6 +2524,91 @@ mod tests {
             });
             assert_eq!(std::fs::read(&taken).unwrap() != b"mine", replaced);
         }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn a_plot_is_exported_from_a_card(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("exported");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "tab-0");
+        click(cx, "view-scatter");
+        until(&view, cx, "the plot", |s| {
+            s.view == View::Scatter && s.picture.is_some()
+        });
+
+        // A press with the other button opens a menu, and that the card, with a picture of the file.
+        let middle = cx.debug_bounds("stage").unwrap().center();
+        cx.simulate_mouse_down(middle, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(middle, MouseButton::Right, Modifiers::none());
+        let ready = |s: &Seen| s.export.is_some_and(|e| e.2);
+        assert_eq!(seen(&view, cx).export, None);
+        // Export is the last of its lines.
+        let last = cx.debug_bounds("plot-export").unwrap().top();
+        for line in ["plot-change", "plot-beside", "plot-layer"] {
+            assert!(cx.debug_bounds(line).unwrap().top() < last, "{line}");
+        }
+        click(cx, "plot-export");
+        let first = until(&view, cx, "the picture", ready).export.unwrap();
+        assert_eq!(first.0, "PNG");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(seen(&view, cx).export, None);
+
+        // ⌘S opens the same. A width is typed in a unit, and the height follows.
+        cx.simulate_keystrokes("secondary-s");
+        until(&view, cx, "the picture", ready);
+        click(cx, "format-tiff");
+        click(cx, "unit");
+        click(cx, "unit-1");
+        click(cx, "export-width");
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("85");
+        cx.simulate_keystrokes("enter");
+        click(cx, "dots");
+        click(cx, "dots-3");
+        click(cx, "clear");
+        let set = until(&view, cx, "the smaller picture", ready)
+            .export
+            .unwrap();
+        assert_eq!((set.0, set.1 .0), ("TIFF", 2008.));
+        // Enter exports, and a dialog that is put away leaves the card there.
+        cx.simulate_keystrokes("enter");
+        cx.simulate_new_path_selection(|_| None);
+        cx.run_until_parked();
+        assert!(seen(&view, cx).export.is_some());
+        cx.simulate_keystrokes("enter");
+        let there = folder.join("plot.tiff");
+        let to = there.clone();
+        cx.simulate_new_path_selection(move |_| Some(to));
+        let now = until(&view, cx, "the file", |s| {
+            s.error.is_some() || s.saved.as_ref() == Some(&there)
+        });
+        assert_eq!((now.error, now.export), (None, None));
+        assert!(std::fs::read(&there).unwrap().starts_with(b"II*"));
+
+        // The next is as the last was, but of the size of the plot in the window.
+        cx.simulate_keystrokes("secondary-s");
+        let next = until(&view, cx, "the picture", ready).export.unwrap();
+        assert_eq!(next.0, "TIFF");
+        assert!(next.1 .0 > first.1 .0);
+        // What few need is folded.
+        assert!(cx.debug_bounds("format-ggrs").is_none());
+        click(cx, "advanced");
+        click(cx, "format-ggrs");
+        let code = until(&view, cx, "the picture", ready).export.unwrap();
+        assert_eq!(code.0, "ggrs");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(seen(&view, cx).export, None);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

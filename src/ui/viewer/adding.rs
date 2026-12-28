@@ -81,7 +81,7 @@ fn found(all: &[Addition], text: &str) -> Vec<(SharedString, usize)> {
 
 impl Viewer {
     /// The option that holds what is added to the plot shown, or to the chosen one of a grid.
-    fn layers_option(&self) -> Option<Opt> {
+    pub(super) fn layers_option(&self) -> Option<Opt> {
         let (_, sections) = self.options.as_ref().filter(|(v, _)| *v == self.view)?;
         let sections = match self.chosen_panel() {
             Some(i) => self.panel_options.get(i)?,

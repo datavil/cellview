@@ -169,6 +169,8 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
                         "more",
                         "trajectory",
                         "active",
+                        "export",
+                        "plot",
                     ]
                     .contains(&&*what)
                     {

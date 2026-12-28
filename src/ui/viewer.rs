@@ -37,6 +37,7 @@ mod active;
 mod adding;
 pub mod behind;
 mod closer;
+mod export;
 pub mod grid;
 mod pages;
 mod picking;
@@ -116,6 +117,12 @@ enum Dropdown {
     /// What the activity of is looked for, and the group it is listed for.
     Network,
     ActiveIn,
+    /// Of the card a plot is exported from.
+    Unit,
+    Resolution,
+    Shade,
+    /// What can be done with the plot, where it was pressed.
+    Plot,
     /// The choices of an option, by its section and its place there.
     Option(usize, usize),
 }
@@ -157,6 +164,7 @@ enum Editing {
     Knob(Knob),
     Group(String),
     Option(Box<Opt>),
+    Export(export::Figure),
 }
 
 /// The set of genes being typed, to score the cells for.
@@ -248,6 +256,9 @@ pub struct Viewer {
     splitting: splits::Splitting,
     ordering: trajectory::Ordering,
     activity: active::Looking,
+    /// The card a plot is exported from, and what was chosen in it last.
+    exporting: Option<export::Exporting>,
+    exported: Option<export::Choice>,
 
     picture: Option<Picture>,
     /// Pictures no longer shown, to be taken out of the window's memory.
@@ -284,6 +295,8 @@ pub struct Viewer {
     open: Option<Dropdown>,
     /// The menu this press closed, so that a press on its own title leaves it closed.
     shut: Option<Dropdown>,
+    /// Where in the window the plot was pressed for its menu.
+    pressed_at: Point<Pixels>,
     parts: HashSet<Part>,
     editing: Option<(Editing, Entity<TextInput>, Subscription)>,
     hits: Vec<Hit>,
@@ -421,6 +434,8 @@ impl Viewer {
             splitting: Default::default(),
             ordering: Default::default(),
             activity: Default::default(),
+            exporting: None,
+            exported: None,
             picture: None,
             stale: Vec::new(),
             drawing: None,
@@ -444,6 +459,7 @@ impl Viewer {
             hover: None,
             open: None,
             shut: None,
+            pressed_at: Point::default(),
             parts: HashSet::from([Part::Groups, Part::Genes]),
             editing: None,
             hits: Vec::new(),
@@ -497,6 +513,7 @@ impl Viewer {
         if known.busy.is_some() && self.busy.is_none() {
             (self.open, self.hover) = (None, None);
             (self.error, self.saved) = (None, None);
+            self.forget_export();
         }
         if let (false, Some(old), Some(new)) = (other, &self.info, &known.info) {
             // Without its names a group is shown as it was found, and not by names in another
@@ -1305,6 +1322,7 @@ impl Viewer {
                 Value::Null => String::new(),
                 value => o.show(value),
             },
+            Editing::Export(figure) => self.export_figure(*figure),
         };
         let field = cx.new(|cx| {
             let mut field = TextInput::new("", cx);
@@ -1326,7 +1344,7 @@ impl Viewer {
         });
         let focus = field.read(cx).focus_handle(cx);
         window.focus(&focus);
-        if matches!(what, Editing::Option(_)) {
+        if matches!(what, Editing::Option(_) | Editing::Export(_)) {
             // A title is done with a press anywhere else, as with Enter.
             let this = cx.entity().downgrade();
             let id = field.entity_id();
@@ -1361,6 +1379,7 @@ impl Viewer {
                 }
             }
             Editing::Group(name) => self.rename(&[(name, text)], cx),
+            Editing::Export(figure) => self.read_export(figure, &text),
             Editing::Option(o) => {
                 if let Some(value) = o.read(&text) {
                     self.tune(&o, value, cx);
@@ -1886,18 +1905,6 @@ impl Viewer {
         spec
     }
 
-    pub fn save_plot(&mut self, ending: &'static str, cx: &mut Context<Self>) {
-        if self.info.is_none() || self.nothing_to_save(cx) {
-            return;
-        }
-        self.save_as(ending, cx, |this, path, cx| {
-            let spec = this.plot_to(&path, cx);
-            this.ask_soon("save_plot", json!({ "spec": spec }), cx, |this, r, _| {
-                this.saved(path, r)
-            });
-        });
-    }
-
     /// Says so where there is no plot, before a name is asked for one.
     fn nothing_to_save(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((_, why)) = &self.refused else {
@@ -2014,6 +2021,12 @@ impl Viewer {
                 }
                 if what == "scores" {
                     this.parts = HashSet::from([Part::Scores]);
+                }
+                if what == "plot" {
+                    this.open_plot_menu(this.painted.get().center(), cx);
+                }
+                if what == "export" {
+                    this.export(window, cx);
                 }
                 if what == "active" {
                     this.parts = HashSet::from([Part::Active]);
@@ -2147,6 +2160,18 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
     })
 }
 
+/// The parts of a menu that have anything, with a line between them.
+fn divided(parts: Vec<Vec<gpui::AnyElement>>) -> Vec<gpui::AnyElement> {
+    let mut lines: Vec<gpui::AnyElement> = Vec::new();
+    for part in parts.into_iter().filter(|p| !p.is_empty()) {
+        if !lines.is_empty() {
+            lines.push(divide().into_any_element());
+        }
+        lines.extend(part);
+    }
+    lines
+}
+
 /// Whether text is a path to a file, rather than a gene: no gene has a slash and an
 /// existing file at the end of it.
 fn looks_like_path(text: &str) -> bool {
@@ -2273,11 +2298,114 @@ impl Viewer {
 
     /// What can be changed of the plot shown, and nothing that would leave it as it is.
     fn image_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut parts = vec![self.look_items(cx), self.palette_items(cx)];
+        parts.push(self.reset_item(cx));
+        menu(260.).child(
+            div()
+                .id("image-items")
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .max_h(px(380.))
+                .overflow_y_scroll()
+                .children(divided(parts)),
+        )
+    }
+
+    fn open_plot_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.picture.is_none() || self.is_empty() || self.busy.is_some() {
+            return;
+        }
+        self.finish_editing(cx);
+        self.hover = None;
+        self.pressed_at = at;
+        self.open = Some(Dropdown::Plot);
+        cx.notify();
+    }
+
+    /// What can be done with the plot, over it where it was pressed.
+    fn plot_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut first = Vec::new();
+        if !self.analysing {
+            if self.view != View::Grid {
+                first.push(
+                    item("plot-change", "Change the plot…", false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.filling = None;
+                            this.open = Some(Dropdown::ChangePlot);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            if self.taken.is_none() {
+                first.push(
+                    item("plot-beside", "Add a plot beside it…", false)
+                        .child(keys("⌘G"))
+                        .on_click(cx.listener(|this, _, _, cx| this.add_a_plot(cx)))
+                        .into_any_element(),
+                );
+            }
+            if self.layers_option().is_some() {
+                first.push(
+                    item("plot-layer", "Add a layer, scale or theme…", false)
+                        .child(keys("⌘L"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open = None;
+                            this.start_adding(window, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        let mut look = self.look_items(cx);
+        if self.can_pick() {
+            look.push(
+                item("plot-pick", "Select cells by drawing", self.picking)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open = None;
+                        this.picking = !this.picking;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let export = item("plot-export", "Export…", false)
+            .child(keys("⌘S"))
+            .on_click(cx.listener(|this, _, window, cx| this.export(window, cx)));
+        let parts = vec![
+            first,
+            look,
+            self.reset_item(cx),
+            vec![export.into_any_element()],
+        ];
+        menu(250.)
+            .relative()
+            .top_0()
+            .left_0()
+            .children(divided(parts))
+    }
+
+    fn reset_item(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        if (self.zoom - 1.).abs() <= 0.001 {
+            return Vec::new();
+        }
+        vec![item("menu-reset", "Reset the view", false)
+            .child(keys("⌘0"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open = None;
+                this.reset_zoom();
+                cx.notify();
+            }))
+            .into_any_element()]
+    }
+
+    /// The switches of the plot, but for its colours.
+    fn look_items(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let (labels, arrows) = {
             let s = cx.global::<Settings>();
             (s.labels, s.arrows)
         };
-        let mut parts: Vec<Vec<gpui::AnyElement>> = Vec::new();
         let mut first = Vec::new();
         if self.names_cells() {
             first.push(
@@ -2308,36 +2436,7 @@ impl Viewer {
                     .into_any_element(),
             );
         }
-        parts.push(first);
-        parts.push(self.palette_items(cx));
-        if (self.zoom - 1.).abs() > 0.001 {
-            parts.push(vec![item("menu-reset", "Reset the view", false)
-                .child(keys("⌘0"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open = None;
-                    this.reset_zoom();
-                    cx.notify();
-                }))
-                .into_any_element()]);
-        }
-        parts.retain(|p| !p.is_empty());
-        let mut lines: Vec<gpui::AnyElement> = Vec::new();
-        for part in parts {
-            if !lines.is_empty() {
-                lines.push(divide().into_any_element());
-            }
-            lines.extend(part);
-        }
-        menu(260.).child(
-            div()
-                .id("image-items")
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .max_h(px(380.))
-                .overflow_y_scroll()
-                .children(lines),
-        )
+        first
     }
 
     /// Whether the names of groups can be written on the cells.
@@ -2415,17 +2514,9 @@ impl Viewer {
         menu(250.)
             .child(heading("PLOT"))
             .child(
-                item("save-png", "Picture (PNG)…", false)
+                item("save-plot", "Export the plot…", false)
                     .child(keys("⌘S"))
-                    .on_click(cx.listener(|this, _, _, cx| this.save_plot("plot.png", cx))),
-            )
-            .child(
-                item("save-svg", "Vector (SVG)…", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_plot("plot.svg", cx))),
-            )
-            .child(
-                item("save-pdf", "Document (PDF)…", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_plot("plot.pdf", cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
             )
             .child(divide())
             .child(heading("DATA"))
@@ -5394,6 +5485,10 @@ impl Viewer {
                 theme::paper()
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_stage_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, _, cx| this.open_plot_menu(e.position, cx)),
+            )
             .on_mouse_move(cx.listener(Self::on_stage_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .on_hover(cx.listener(|this, over: &bool, _, cx| {
@@ -5517,6 +5612,7 @@ impl Viewer {
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_up(window, cx);
+        self.keep_preview(window, cx);
         let mut focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         // With data the field is there only while the search is open. Keys pressed in one
         // that is not drawn would go nowhere, and a search left by its tab is over.
@@ -5570,6 +5666,14 @@ impl Render for Viewer {
             // Before anything under the pointer hears of the press.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.shut = None))
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                if this.exporting.is_some() && this.focus.is_focused(window) {
+                    match e.keystroke.key.as_str() {
+                        "escape" => this.stop_exporting(window, cx),
+                        "enter" => this.export_now(cx),
+                        _ => {}
+                    }
+                    return;
+                }
                 if e.keystroke.key == "escape" && (this.picking || this.picked.is_some()) {
                     this.stop_picking(cx);
                 }
@@ -5601,6 +5705,15 @@ impl Render for Viewer {
             .when(self.listing, |d| {
                 d.child(deferred(self.search_card(cx)).with_priority(3))
             })
+            .when(self.open == Some(Dropdown::Plot), |d| {
+                let place = gpui::anchored()
+                    .position(self.pressed_at)
+                    .snap_to_window_with_margin(px(8.));
+                let list = self.closing(self.plot_menu(cx), cx);
+                d.child(deferred(place.child(list)).with_priority(2))
+            })
+            // Not deferred, as its own menus are.
+            .children(self.export_card(cx))
     }
 }
 
@@ -5654,6 +5767,7 @@ impl Viewer {
                     .collect(),
                 self.scoring.error.as_ref().map(|e| e.to_string()),
             ),
+            export: self.exporting.as_ref().map(|e| e.seen()),
             active: self.activity.seen(self.chosen.as_ref()),
             order: self.info.as_ref().and_then(|i| {
                 let made = i.trajectory.as_ref()?;
@@ -5721,6 +5835,8 @@ pub struct Seen {
     pub hits: Vec<String>,
     /// The scores there are, and what was wrong with the last one asked for.
     pub scored: (Vec<String>, Option<String>),
+    /// The format and pixels chosen for export, and whether its picture is there.
+    pub export: Option<(&'static str, (f64, f64), bool)>,
     /// How far looking for what is active is, and what was found in the group listed.
     pub active: (&'static str, Vec<String>),
     /// The groups in the order of the cells along a trajectory.
@@ -5735,7 +5851,7 @@ fn with_ending(typed: &Path, suggested: &str) -> PathBuf {
     let kind = suggested.rsplit('.').next().unwrap_or("");
     let kinds: &[&str] = match kind {
         // Those of `ggsave`, which says itself that a .gif needs an animated plot.
-        "png" | "svg" | "pdf" => &[
+        "png" | "jpg" | "tiff" | "svg" | "pdf" | "html" | "ggrs" => &[
             "png", "svg", "pdf", "jpg", "jpeg", "tif", "tiff", "html", "htm", "gif", "ggrs",
         ],
         "h5ad" | "cpx" => &["h5ad", "cpx"],
@@ -5765,6 +5881,7 @@ mod tests {
             ("/a/plot.PNG", "plot.png", "/a/plot.PNG"),
             ("/a/plot.pdf", "plot.png", "/a/plot.pdf"),
             ("/a/plot.h5ad", "plot.png", "/a/plot.h5ad.png"),
+            ("/a/plot.v2", "plot.html", "/a/plot.v2.html"),
             ("/a/cells.cpx", "cellview.h5ad", "/a/cells.cpx"),
             // It would be a .cpx by another name, which cellview does not open again.
             ("/a/cells.zarr", "cellview.cpx", "/a/cells.zarr.cpx"),

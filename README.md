@@ -123,7 +123,11 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   cluster to name it. The names are in a column of their own, `annotation`, and the clusters stay as
   they were found. Those of a second column are in `<column>_annotation`. A file that has a column
   of that name keeps it, and the new names are in `annotation_2`.
-- **Saves** the plot (PNG, SVG, PDF), the data (h5ad, cpx), the markers (CSV), and the
+- **Exports the plot** with `⌘S`, or from the menu of a right-click on it: PNG, JPEG, TIFF, SVG, PDF, an HTML
+  page that says what a mark is under the pointer, or, under “Advanced”, a `.ggrs` that ggrust opens again. Set its size in pixels,
+  mm, cm or inches, the resolution, light or dark colours, a transparent background and the quality of a JPEG,
+  beside a picture of what will be written. Text and points keep their size when the plot gets smaller.
+- **Saves** the data (h5ad, cpx), the markers (CSV), and the
   whole analysis as a Python script that runs without cellview.
 
 The files you open are never changed. Close the window whenever you like: at the next start it
@@ -155,7 +159,7 @@ samples, models and tables of genes to download do.
 | `⌘F` | search genes and columns (`Ctrl F` works on a Mac too) |
 | `⌘L` | add a layer, a scale or a theme to the plot |
 | `⌘R` | run the analysis |
-| `⌘S` `⇧⌘S` | save the plot, save the data |
+| `⌘S` `⇧⌘S` | export the plot, save the data |
 | `⌥⌘1` to `⌥⌘9`, `⌥⌘0` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality; add a plot |
 | `⌘0` `⌘=` `⌘-` | reset the view, zoom in, zoom out |
 | `⇧⌘D` `⇧⌘L` | dark or light, show or hide the left panel |

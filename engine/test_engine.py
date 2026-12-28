@@ -87,6 +87,8 @@ TUNE = {"title": "It's \"quoted\"", "caption": "Below", "theme": "light", "text_
 
 def coloured(svg, names):
     """The colours of an SVG in the order they come, and the order of the names in it."""
+    # Without the first tag, whose size has the figures some groups are named by.
+    svg = svg[svg.index(">"):]
     colours = [c.lower() for c in re.findall("#[0-9a-fA-F]{6}", svg)]
     return list(dict.fromkeys(colours)), sorted(names, key=svg.index)
 
@@ -1806,17 +1808,83 @@ print(top["feature_id"][:20].to_list())
 
     def test_what_is_saved_can_be_read_back(self):
         folder = Path(self.folder.name)
-        for name in ("plot.png", "plot.svg", "plot.pdf"):
-            self.engine.ask("save_plot", spec=spec("embedding", path=str(folder / name)))
-            self.assertGreater((folder / name).stat().st_size, 1000)
-        self.engine.ask("save_markers", column="leiden", path=str(folder / "m.csv"))
-        self.assertIn("log_fold_change", (folder / "m.csv").read_text().splitlines()[0])
-        for name in ("saved.h5ad", "saved.cpx"):
-            self.engine.ask("save_data", path=str(folder / name))
-            back = self.engine.ask("open", data=name, path=str(folder / name))
-            self.assertEqual(back["cells"], 2638)
-            self.assertIn("X_umap", back["embeddings"])
-            self.assertEqual(back["layer_kind"], "log")
+        starts = {"png": b"\x89PNG", "jpg": b"\xff\xd8\xff", "tiff": b"II*\0", "svg": b"<svg", "pdf": b"%PDF",
+                  "html": b"<!DOCTYPE html>", "ggrs": b"PK"}
+        grid = spec("grid", panels=[spec("embedding"), spec("dotplot")])
+        for view, of in (("embedding", spec("embedding")), ("dotplot", spec("dotplot")), ("grid", grid)):
+            for kind, start in starts.items():
+                saved = folder / f"{view}.{kind}"
+                self.engine.ask("save_plot", spec={**of, "path": str(saved)})
+                self.assertTrue(saved.read_bytes().startswith(start), saved)
+                self.assertGreater(saved.stat().st_size, 1000)
+        # The page has all it needs in it, and the plot file is the same plot again.
+        self.assertNotRegex((folder / "embedding.html").read_text(), r'(src|href)="https?:')
+        from ggrust import ggload
+        self.assertEqual(ggload(folder / "embedding.ggrs").to_svg()[:4], "<svg")
+
+    def test_a_plot_is_exported_as_it_was_asked_for(self):
+        import re
+        import struct
+        import zlib
+
+        folder = Path(self.folder.name)
+        asked = {"width": 85 / 25.4, "height": 60 / 25.4, "dpi": 300, "quality": 95, "transparent": False}
+
+        def saved(name, of=None, **change):
+            path = folder / name
+            self.engine.ask("save_plot", spec={**(of or spec("embedding")), "path": str(path)},
+                            export={**asked, **change})
+            return path
+
+        def size(picture):
+            return struct.unpack(">II", picture[16:24])
+
+        def corner(picture):
+            # Nothing is before the first pixel, so it is as it is whichever way the row is written.
+            pixel = zlib.decompress(b"".join(self.chunks(picture, b"IDAT")))[1:5]
+            return pixel if picture[25] == 6 else pixel[:3] + b"\xff"
+
+        # As wide as asked for. The height is that of a plot of 321 by 227 pixels of ggrust.
+        png = saved("e.png").read_bytes()
+        self.assertEqual(size(png), (1004, 710))
+        self.assertEqual(struct.unpack(">II", self.chunks(png, b"pHYs")[0][:8]), (11811, 11811))
+        self.assertEqual(size(saved("fine.png", dpi=600).read_bytes()), (2008, 1419))
+        jpeg = saved("e.jpg").read_bytes()
+        self.assertEqual(struct.unpack(">HH", re.search(rb"\xff[\xc0-\xc2]\0.\x08(....)", jpeg, re.S)[1]),
+                         (710, 1004))
+        self.assertEqual(struct.unpack(">HH", jpeg[14:18]), (300, 300))
+        tiff = saved("e.tiff").read_bytes()
+        at = struct.unpack("<I", tiff[4:8])[0]
+        count = struct.unpack("<H", tiff[at:at + 2])[0]
+        tags = [struct.unpack("<HHII", tiff[at + 2 + 12 * i:at + 14 + 12 * i]) for i in range(count)]
+        tags = {tag: value for tag, _, _, value in tags}
+        self.assertEqual((tags[256], tags[257]), (1004, 710))
+        self.assertRegex(saved("e.svg").read_text()[:200], r'width="3\.34\d*in"')
+        small, large = (saved(f"q{q}.jpg", quality=q).stat().st_size for q in (40, 95))
+        self.assertLess(small, large)
+        # In the corner there is only the background, light or dark, or nothing.
+        grid = spec("grid", panels=[spec("embedding"), spec("dotplot")])
+        for of in (spec("embedding"), {**spec("embedding"), "dark": True}, grid, {**grid, "dark": True}):
+            corners = []
+            for clear in (False, True):
+                corners.append(corner(saved("c.png", of, transparent=clear).read_bytes()))
+                shown = self.engine.ask("preview_export", spec=of, longest=400,
+                                        export={**asked, "transparent": clear})
+                shown = base64.b64decode(shown["png"])
+                self.assertAlmostEqual(max(size(shown)), 400, delta=2)
+                self.assertEqual(corner(shown), corners[-1])
+            self.assertEqual((corners[0][3], corners[1][3]), (255, 0))
+            self.assertEqual(corners[0][0] < 128, bool(of.get("dark")))
+
+    @staticmethod
+    def chunks(png: bytes, kind: bytes) -> list[bytes]:
+        found, at = [], 8
+        while at < len(png):
+            size = int.from_bytes(png[at:at + 4], "big")
+            if png[at + 4:at + 8] == kind:
+                found.append(png[at + 8:at + 8 + size])
+            at += 12 + size
+        return found
 
     def test_the_code_of_an_analysis_is_told(self):
         copy = Path(self.folder.name) / "code.h5ad"

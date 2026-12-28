@@ -31,6 +31,7 @@ import queue
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -85,6 +86,8 @@ ONCE = {"CENPU": "MLF1IP", "PIMREG": "FAM64A", "JPT1": "HN1"}
 PHASES, PHASED = "Cell cycle", ("S_score", "G2M_score", "phase")
 # The column the order of the cells along a trajectory is in, under the name scanpy gives it.
 PSEUDOTIME = "dpt_pseudotime"
+# How many pixels ggrust lays a plot out in to the inch.
+LAID_OUT = 96
 # How many regulators are listed of a group, of some 600, and how many are scored at a time.
 MOST_ACTIVE, AT_A_TIME = 12, 100
 # Layers that hold only a part of what was counted, and never the counts of a cell: what velocities
@@ -2604,6 +2607,7 @@ class Dataset:
                 min(max(int(tune.pop(key, 1) or 1), 1), 6) for key in ("grid_cols", "grid_rows")
             )
             alone = {k: v for k, v in panel.items() if k != "tune"} | {"dark": spec.get("dark", False)}
+            alone |= {"paper": spec["paper"]} if "paper" in spec else {}
             out.append((alone | ({"tune": tune} if tune else {}), span))
         return out
 
@@ -2706,7 +2710,7 @@ class Dataset:
         tune = tuning.cleaned(tuning.grid_options(len(panels), 1), spec.get("tune"))
         for call in tuning.titles(tune):
             grid = grid + call.on(grid)
-        return with_dark_paper(grid) if spec.get("dark") else grid
+        return with_dark_paper(grid, spec.get("paper", PAGE)) if spec.get("dark") else grid
 
     def script_grid(self, spec: dict) -> list[str]:
         panels = self.panels_of(spec)
@@ -3044,7 +3048,7 @@ class Dataset:
         self.themes[key] = dict(first.as_dict().get("theme", {}))
         plot = self.finished(spec, plot)
         if spec.get("dark"):
-            plot = darken(plot)
+            plot = darken(plot, spec.get("paper", PAGE))
         self.plots[key] = plot
         while len(self.plots) > 12 + tuning.PANELS:
             self.themes.pop(self.plots.popitem(last=False)[0], None)
@@ -3239,15 +3243,52 @@ class Dataset:
 
     # -- saving ----------------------------------------------------------------------------
 
-    def save_plot(self, spec: dict) -> dict:
+    def save_plot(self, spec: dict, export: dict | None = None) -> dict:
+        """Writes a plot in the format of its path. In `export` are its `width` and `height` in
+        inches, its `dpi`, the `quality` of a JPEG and whether its background is `transparent`."""
+        if export is None:
+            export = {"width": spec["width"] / LAID_OUT, "height": spec["height"] / LAID_OUT,
+                      "dpi": spec["scale"] * LAID_OUT}
+        kind = Path(spec["path"]).suffix.lower()
+        options = {}
+        if kind in (".html", ".htm"):
+            # A page of its own, not a frame to put into another.
+            options["iframe"] = False
+        elif kind == ".svg":
+            options |= {"w": export["width"], "h": export["height"], "unit": "in"}
+        elif kind != ".ggrs":
+            # A plot is laid out in whole pixels of its own, which are made as large as it takes for
+            # the file to be as wide as it was asked for.
+            dpi = 300 if kind == ".pdf" else round(export["dpi"])
+            across = int(export["width"] * dpi + 0.5) + 0.01
+            options |= {"dpi": dpi, "scale": across / dpi / (laid_out(export["width"]) / LAID_OUT)}
+        if kind in (".jpg", ".jpeg"):
+            # The usual 75 blurs the text.
+            options["quality"] = export.get("quality", 95)
+        elif export.get("transparent") and kind != ".ggrs":
+            options["bg"] = "transparent"
+        return {"path": self._write_plot(spec, export, spec["path"], options)}
+
+    def preview_export(self, spec: dict, export: dict, longest: int) -> dict:
+        """The picture `save_plot` would write, its longer side so many pixels."""
+        options = {"scale": longest / max(laid_out(export["width"]), laid_out(export["height"]))}
+        if export["transparent"]:
+            options["bg"] = "transparent"
+        with tempfile.TemporaryDirectory() as folder:
+            path = self._write_plot(spec, export, str(Path(folder) / "plot.png"), options)
+            return {"png": base64.b64encode(Path(path).read_bytes()).decode("ascii")}
+
+    def _write_plot(self, spec: dict, export: dict, path: str, options: dict) -> str:
         from ggrust import ggsave, ggsize
 
         self.refuse_faults(spec)
         if spec["view"] == "grid" and all(p["view"] == "blank" for p, _ in self.panels_of(spec)):
             raise Problem("Add plots to the grid first: it is empty.")
-        plot = self.figure(spec) + ggsize(int(spec["width"]), int(spec["height"]))
-        options = {} if spec["path"].lower().endswith(".svg") else {"scale": float(spec["scale"])}
-        return {"path": ggsave(plot, spec["path"], **options)}
+        if options.get("bg"):
+            # ggrust leaves a background alone that has a colour of its own, as the dark one has.
+            spec = {**spec, "paper": options["bg"]}
+        size = ggsize(laid_out(export["width"]), laid_out(export["height"]))
+        return ggsave(self.figure(spec) + size, path, **options)
 
     def save_data(self, path: str, report) -> dict:
         target = Path(path)
@@ -3869,29 +3910,34 @@ PAGE, INK, SOFT, FAINT = "#1c1c1b", "#d9d6ce", "#8f8b83", "#33322f"
 DARK_INKS = {"#1f1f1f", "#3f3f3f", "black", "#000000"}
 
 
-def with_dark_paper(grid):
+def laid_out(inches: float) -> int:
+    """How many pixels of its own ggrust lays a side of a plot out in."""
+    return max(1, int(inches * LAID_OUT + 0.5))
+
+
+def with_dark_paper(grid, page: str):
     """The page around the plots of a grid, and what is written on it."""
     from ggrust import element_rect, element_text, theme
 
-    paper = element_rect(fill=PAGE, color=PAGE)
+    paper = element_rect(fill=page, color=page)
     return grid + theme(plot_background=paper, text=element_text(color=INK))
 
 
-def darken(plot):
-    """The same plot on the dark page: paper and ink turned over, data left alone."""
+def darken(plot, page: str):
+    """The same plot on a dark page: paper and ink turned over, data left alone."""
     from ggrust import element_line, element_rect, element_text, theme
     from ggrust.plot.subplots import SupPlotsSpec
 
     if isinstance(plot, SupPlotsSpec):
         for index, figure in enumerate(plot.figures):
             if figure is not None:
-                plot[index] = darken(figure)
-        return with_dark_paper(plot)
+                plot[index] = darken(figure, page)
+        return with_dark_paper(plot, page)
 
     plot = plot + theme(
-        plot_background=element_rect(fill=PAGE, color=PAGE),
-        panel_background=element_rect(fill=PAGE, color=PAGE),
-        legend_background=element_rect(fill=PAGE, color=PAGE),
+        plot_background=element_rect(fill=page, color=page),
+        panel_background=element_rect(fill=page, color=page),
+        legend_background=element_rect(fill=page, color=page),
     )
     set_already = plot.as_dict().get("theme", {})
     # An element the plot styles is given the colour and keeps the rest; one it leaves
@@ -4059,7 +4105,9 @@ def perform(request: dict, worker: Worker, report) -> dict:
     if op == "bring_back":
         return data.bring_back()
     if op == "save_plot":
-        return data.save_plot(request["spec"])
+        return data.save_plot(request["spec"], request.get("export"))
+    if op == "preview_export":
+        return data.preview_export(request["spec"], request["export"], request["longest"])
     if op == "save_data":
         return data.save_data(request["path"], report)
     if op == "save_markers":
