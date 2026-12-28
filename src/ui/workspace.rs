@@ -2268,6 +2268,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_name_with_a_point_gets_the_ending_too(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("endings");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "tab-0");
+        click(cx, "view-scatter");
+        until(&view, cx, "the plot", |s| s.view == View::Scatter);
+
+        for (item, typed, file) in [
+            ("save-png", "plot.v2", "plot.v2.png"),
+            ("save-svg", "sample1.5", "sample1.5.svg"),
+            ("save-script", "again.v2", "again.v2.py"),
+            ("save-h5ad", "again.v2", "again.v2.h5ad"),
+            ("save-cpx", "sample1.5", "sample1.5.cpx"),
+            // What the save can write as well is left as typed.
+            ("save-png", "plot.PDF", "plot.PDF"),
+            ("save-png", "plot.jpg", "plot.jpg"),
+        ] {
+            click(cx, "menu-save");
+            click(cx, item);
+            let to = folder.join(typed);
+            cx.simulate_new_path_selection(move |_| Some(to));
+            let there = folder.join(file);
+            until(&view, cx, file, |s| {
+                s.error.is_some() || s.saved.as_ref() == Some(&there)
+            });
+            assert_eq!(seen(&view, cx).error, None, "{file}");
+            assert!(there.exists(), "{file}");
+        }
+
+        // The dialog asked about the name typed. That of the whole name is there already, so it
+        // is asked for again, and nothing is written until then.
+        let taken = folder.join("taken.v2.png");
+        for answer in [None, Some(taken.clone())] {
+            std::fs::write(&taken, "mine").unwrap();
+            click(cx, "menu-save");
+            click(cx, "save-png");
+            let to = folder.join("taken.v2");
+            cx.simulate_new_path_selection(move |_| Some(to));
+            cx.run_until_parked();
+            assert!(cx.did_prompt_for_new_path());
+            assert_eq!(std::fs::read(&taken).unwrap(), b"mine");
+            let replaced = answer.is_some();
+            cx.simulate_new_path_selection(move |_| answer);
+            until(&view, cx, "the answer", |s| {
+                !replaced || s.saved.as_ref() == Some(&taken)
+            });
+            assert_eq!(std::fs::read(&taken).unwrap() != b"mine", replaced);
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn cell_types_are_suggested_and_used(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

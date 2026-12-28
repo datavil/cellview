@@ -1818,16 +1818,22 @@ impl Viewer {
         .or_else(dirs::home_dir)
         .unwrap_or_default();
         let name = format!("{}-{}", info.title, ending);
-        let chosen = cx.prompt_for_new_path(&folder, Some(&name));
+        let mut chosen = cx.prompt_for_new_path(&folder, Some(&name));
         self.dialog = Some(cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(mut path))) = chosen.await {
-                // The kind of file is told by its ending, so one typed without gets it.
-                if path.extension().is_none() {
-                    if let Some(kind) = Path::new(ending).extension() {
-                        path.set_extension(kind);
-                    }
+            while let Ok(Ok(Some(typed))) = chosen.await {
+                let path = with_ending(&typed, ending);
+                if path == typed || !path.exists() {
+                    let _ = this.update(cx, |this, cx| then(this, path, cx));
+                    return;
                 }
-                let _ = this.update(cx, |this, cx| then(this, path, cx));
+                // The dialog asked about the name typed, not about the file that is there under
+                // the whole name. Asked with that, it lets the user say whether to replace it.
+                let folder = path.parent().unwrap_or(Path::new(""));
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                match cx.update(|cx| cx.prompt_for_new_path(folder, Some(&name))) {
+                    Ok(again) => chosen = again,
+                    Err(_) => return,
+                }
             }
         }));
         cx.notify();
@@ -5785,9 +5791,51 @@ pub struct Seen {
     pub unsplit: Option<String>,
 }
 
+/// The path a file is saved to: as typed, if its ending is one the save can write, or else
+/// with that of `suggested` after it. The `.v2` of `plot.v2` is a part of the name.
+fn with_ending(typed: &Path, suggested: &str) -> PathBuf {
+    let kind = suggested.rsplit('.').next().unwrap_or("");
+    let kinds: &[&str] = match kind {
+        // Those of `ggsave`, which says itself that a .gif needs an animated plot.
+        "png" | "svg" | "pdf" => &[
+            "png", "svg", "pdf", "jpg", "jpeg", "tif", "tiff", "html", "htm", "gif", "ggrs",
+        ],
+        "h5ad" | "cpx" => &["h5ad", "cpx"],
+        _ => &[kind],
+    };
+    let ending = typed.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if kinds.iter().any(|k| k.eq_ignore_ascii_case(ending)) {
+        return typed.to_path_buf();
+    }
+    let mut whole = typed.as_os_str().to_owned();
+    whole.push(".");
+    whole.push(kind);
+    whole.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_ending_that_can_be_written_is_taken_for_one() {
+        for (typed, suggested, path) in [
+            ("/a/plot", "plot.png", "/a/plot.png"),
+            ("/a.b/plot", "plot.png", "/a.b/plot.png"),
+            ("/a/plot.v2", "plot.svg", "/a/plot.v2.svg"),
+            ("/a/sample1.5", "plot.pdf", "/a/sample1.5.pdf"),
+            ("/a/plot.PNG", "plot.png", "/a/plot.PNG"),
+            ("/a/plot.pdf", "plot.png", "/a/plot.pdf"),
+            ("/a/plot.h5ad", "plot.png", "/a/plot.h5ad.png"),
+            ("/a/cells.cpx", "cellview.h5ad", "/a/cells.cpx"),
+            // It would be a .cpx by another name, which cellview does not open again.
+            ("/a/cells.zarr", "cellview.cpx", "/a/cells.zarr.cpx"),
+            ("/a/markers.1", "markers.csv", "/a/markers.1.csv"),
+            ("/a/again.py", "analysis.py", "/a/again.py"),
+        ] {
+            assert_eq!(with_ending(Path::new(typed), suggested), Path::new(path));
+        }
+    }
 
     #[test]
     fn a_magnified_plot_is_drawn_a_step_ahead() {
