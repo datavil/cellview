@@ -292,7 +292,9 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(len({one["name"] for one in tried}), 8)
 
         def clusters():
-            store = next(self.home_of(path).glob("analysis-*.cpx"))
+            # The run before is kept beside it.
+            home = self.home_of(path)
+            store = home / json.loads((home / "analysis.json").read_text("utf-8"))["store"]
             table = cp.scan(store).cells.to_polars()
             return dict(zip(table["cell_id"], table["leiden"].cast(str)))
 
