@@ -82,6 +82,11 @@ CYCLE = {
 ONCE = {"CENPU": "MLF1IP", "PIMREG": "FAM64A", "JPT1": "HN1"}
 # What the scores of the cell cycle are kept under, and the columns they make.
 PHASES, PHASED = "Cell cycle", ("S_score", "G2M_score", "phase")
+# Layers that hold only a part of what was counted, and never the counts of a cell: what velocities
+# are made of, by the names velocyto, STARsolo and kallisto give it.
+PARTS = ("ambiguous", "unspliced", "nascent")
+# Layers whose whole numbers are the counts by their name. X is what the file is about.
+COUNTED = ("counts", "raw_counts", "X")
 # What the column of the samples is likely called, that of their conditions, and the condition
 # the others are compared with.
 SAMPLES = "sample|donor|patient|subject|individual|mouse|animal|replicate|batch|orig.?ident"
@@ -321,7 +326,8 @@ class Dataset:
         # The file without its velocities, which the analysis starts from.
         self.start = None
         self._name_layers()
-        self.counts = self._first("counts", prefer=("counts", "raw_counts"))
+        self.counts = self._first("counts", COUNTED)
+        self._note_kinds()
         self.atlas = self.raw
         self.drawn = self._drawn_before()
         self._restore()
@@ -445,6 +451,13 @@ class Dataset:
                 self.raw = cp.scan(self.source, **self.scan_arguments)
                 self.kinds = {("X" if n == "counts" else n): k for n, k in self.kinds.items()}
 
+    def _note_kinds(self) -> None:
+        """Say what was taken for the counts without being certain of it."""
+        if self.counts is not None and self.counts not in COUNTED:
+            part = " It leaves out what was not spliced." if self.counts.lower() == "spliced" else ""
+            self.notes.append(f"The layer {self.counts} is taken for the raw counts, as it has whole "
+                              f"numbers and no layer is called counts.{part}")
+
     def velocities(self) -> list[str]:
         """The velocities of an .h5ad, which go with the map in the file and no other."""
         if self.format not in ("H5AD", "Zarr"):
@@ -472,7 +485,9 @@ class Dataset:
         return self.start or self.raw
 
     def _first(self, kind: str, prefer=()) -> str | None:
-        names = [name for name, k in self.kinds.items() if k == kind]
+        names = [name for name, k in self.kinds.items() if k == kind and name.lower() not in PARTS]
+        # What was spliced is a part as well, though the best one there may be.
+        names.sort(key=lambda name: name.lower() == "spliced")
         return next((n for n in prefer if n in names), names[0] if names else None)
 
     # -- what was worked out -----------------------------------------------------------
@@ -503,12 +518,24 @@ class Dataset:
                     return
                 self.atlas = atlas
                 self.params = state.get("params")
+                self._note_other_start(state)
                 self.splits = state.get("splits", {})
             except Exception as error:
                 self.notes.append(f"The last analysis could not be reopened: {explain(error)}")
 
+    def _note_other_start(self, state: dict) -> None:
+        """Say when the last analysis was made from another layer than it would be now."""
+        whole = [n for n, k in self.kinds.items() if k == "counts"]
+        # A cellview that did not write it down took the first with whole numbers.
+        usual = next((n for n in ("counts", "raw_counts") if n in whole), whole[0] if whole else None)
+        before = state.get("counts", usual)
+        if before != self.counts:
+            self.notes.append(f"The last analysis started from {before or 'values that are no counts'}, and "
+                              f"would now from {self.counts or self._start_layer() or 'nothing in the file'}. "
+                              "Run it again.")
+
     def _save(self, store: str | None) -> None:
-        text = json.dumps({"store": store, "params": self.params, "names": self.names,
+        text = json.dumps({"store": store, "counts": self.counts, "params": self.params, "names": self.names,
                            "picked": self.picked, "splits": self.splits, "scores": self.scores},
                           indent=2)
         part = self._state().with_suffix(".part")
@@ -554,7 +581,7 @@ class Dataset:
             self.layer = next(
                 (self._first(k, ("log1p", "lognorm", "X")) for k in ("log", "normalized", "counts")
                  if self._first(k)),
-                layers[0] if layers else None,
+                next((n for n in layers if n.lower() not in PARTS), layers[0] if layers else None),
             )
         else:
             kinds = {**self.kinds, "log1p": "log"}

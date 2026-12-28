@@ -1601,6 +1601,71 @@ print(top["feature_id"][:20].to_list())
         again = self.engine.ask("open", data="m", path=str(path))
         self.assertEqual((again["analysed"], again["layer"]), (True, done["layer"]))
 
+    def made_of_sample(self, name, change, cells=600):
+        """Opens a file made of the first cells of the sample, after `change` was made to it."""
+        import anndata
+        import numpy as np
+        import scipy.sparse as sparse
+
+        data = anndata.read_h5ad(SAMPLE)[:cells].copy()
+        data.X = sparse.csr_matrix(data.X, dtype=np.float32)
+        data = change(data) or data
+        path = Path(self.folder.name) / f"{name}.h5ad"
+        data.write_h5ad(path)
+        return path, self.engine.ask("open", data=name, path=str(path))
+
+    @staticmethod
+    def normalised(counts, total=1e4):
+        import numpy as np
+        import scipy.sparse as sparse
+
+        share = total / np.asarray(counts.sum(axis=1)).ravel()
+        return (sparse.diags(share.astype(np.float32)) @ counts).tocsr().astype(np.float32)
+
+    def test_a_part_of_the_counts_is_not_taken_for_them(self):
+        def velocyto(whole=None):
+            def change(data):
+                counts = data.X
+                for layer, times in (("ambiguous", 1), ("spliced", 3), ("unspliced", 2)):
+                    data.layers[layer] = counts * times
+                if whole:
+                    data.layers[whole] = counts * 6
+                data.X = self.normalised(counts).log1p()
+            return change
+
+        path, info = self.made_of_sample("velocyto", velocyto())
+        self.assertIn("layer spliced is taken for the raw counts", " ".join(info["notes"]))
+        code = self.engine.ask("passing", data="velocyto", params={})["code"]
+        self.assertIn('.with_default_layer("spliced")', code)
+        # All that was counted is better than what was spliced, and a name says it best.
+        _, info = self.made_of_sample("loom", velocyto("matrix"))
+        self.assertIn("layer matrix is taken for the raw counts", " ".join(info["notes"]))
+        _, info = self.made_of_sample("named", velocyto("counts"))
+        self.assertEqual(info["notes"], [])
+        code = self.engine.ask("passing", data="named", params={})["code"]
+        self.assertIn('.with_default_layer("counts")', code)
+
+        def without(data):
+            data.layers["unspliced"] = data.X.copy()
+            data.X = self.normalised(data.X).log1p()
+
+        _, info = self.made_of_sample("unspliced", without)
+        self.assertEqual((info["has_counts"], info["layer"]), (False, "X"))
+
+        # An analysis from before, which took the first by name, is not passed off as one of now.
+        self.engine.ask("analyse", data="velocyto", params={})
+        self.engine.post("close", data="velocyto")
+        again = self.engine.ask("open", data="velocyto2", path=str(path))
+        self.assertNotIn("Run it again", " ".join(again["notes"]))
+        self.engine.post("close", data="velocyto2")
+        for state in self.cache.glob("*/analysis.json"):
+            kept = json.loads(state.read_text("utf-8"))
+            if kept.get("counts") == "spliced":
+                del kept["counts"]
+                state.write_text(json.dumps(kept), "utf-8")
+        again = self.engine.ask("open", data="velocyto3", path=str(path))
+        self.assertIn("started from ambiguous, and would now from spliced", " ".join(again["notes"]))
+
     def with_samples(self, name, of):
         """The sample with a column that says where each cell is from."""
         import anndata
