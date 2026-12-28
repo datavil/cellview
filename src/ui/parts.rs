@@ -51,11 +51,15 @@ pub fn group(children: Vec<gpui::AnyElement>) -> gpui::Div {
 }
 
 /// What is said of a button while the pointer rests on it: a phrase on one line, to be read
-/// at a glance.
-struct Tip(SharedString);
+/// at a glance, under the name of what has only a picture.
+struct Tip {
+    name: Option<SharedString>,
+    text: SharedString,
+}
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let name = self.name.clone();
         div()
             .debug_selector(|| "tip".into())
             .px(px(8.))
@@ -64,14 +68,30 @@ impl Render for Tip {
             .bg(theme::ink())
             .shadow_md()
             .text_size(px(11.))
+            .line_height(px(15.))
             .text_color(theme::on_ink())
             .whitespace_nowrap()
-            .child(self.0.clone())
+            .children(name.map(|name| div().font_weight(gpui::FontWeight::SEMIBOLD).child(name)))
+            .child(self.text.clone())
     }
 }
 
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
-    let text = text.into();
+    said(None, text.into())
+}
+
+/// The tip of a button that is only a picture.
+pub fn named_tip(
+    name: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    said(Some(name.into()), text.into())
+}
+
+fn said(
+    name: Option<SharedString>,
+    text: SharedString,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
     // Longer ones are not read. Every button drawn in a test comes by here. The place of a
     // file is as long as it is.
     #[cfg(test)]
@@ -80,8 +100,8 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> g
         "too long for a tip: {text}"
     );
     move |_, cx| {
-        let text = text.clone();
-        cx.new(|_| Tip(text)).into()
+        let (name, text) = (name.clone(), text.clone());
+        cx.new(|_| Tip { name, text }).into()
     }
 }
 

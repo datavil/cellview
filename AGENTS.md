@@ -43,7 +43,7 @@ Every file says at its head what it is for. Beyond that:
 - Never change a file the user opened. Results go in the cache folder.
 - Never block the main thread. Slow work goes to the engine or `cx.background_executor()`.
 - What can be pressed says what it does while the pointer rests on it (`tip` in `parts.rs`): one phrase on
-  one line, at most 40 letters, with no reasons or background. That of a plot's option is in `ABOUT` of
+  one line, at most 40 letters, with no reasons or background. What is only a picture has its name over it (`named_tip`). That of a plot's option is in `ABOUT` of
   `cellview_options.py`.
 - A `RenderImage` that is replaced, or comes too late, goes through `window.drop_image`, or
   memory climbs with every plot (`stale` in `viewer.rs`).

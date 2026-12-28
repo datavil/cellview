@@ -442,7 +442,13 @@ impl Viewer {
     /// The plots the settings of the analysis are judged by, as pictures in the bar under the
     /// view, in the order the steps are taken.
     pub(super) fn plot_icons(&self, info: &Info, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let button = |id: String, icon, view, embedding: Option<&str>, says, out: Option<_>| {
+        let button = |id: String,
+                      icon,
+                      name: String,
+                      view,
+                      embedding: Option<&str>,
+                      says,
+                      out: Option<_>| {
             let shown = self.page().is_none()
                 && self.view == view
                 && (view != View::Embedding || self.embedding.as_deref() == embedding);
@@ -462,26 +468,38 @@ impl Viewer {
                     d.cursor_pointer().hover(|s| s.bg(theme::sunken()))
                 })
                 .when(out.is_some(), |d| d.opacity(0.6))
-                .tooltip(tip(out.map_or(says, String::from)))
+                .tooltip(named_tip(name, out.unwrap_or(says)))
                 .child(crate::icons::icon(icon, 16., color))
         };
         let views = JUDGED_BY.into_iter().filter(|v| *v != View::Embedding);
         let plots: Vec<_> = views
             .map(|view| {
-                let (id, says) = (format!("view-{}", view.key()), view.tip().to_string());
-                button(id, view.key(), view, None, says, self.why_not(view))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
-                    .into_any_element()
+                let (id, name) = (format!("view-{}", view.key()), view.label().to_string());
+                button(
+                    id,
+                    view.key(),
+                    name,
+                    view,
+                    None,
+                    view.tip(),
+                    self.why_not(view),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
+                .into_any_element()
             })
             .collect();
         let mut maps = Self::maps(info);
         maps.sort_by_key(|(name, _)| !name.contains("pca"));
         let maps = maps.into_iter().map(|(name, there)| {
-            let says = format!("{} of the cells", embedding_label(&name));
+            let says = match name.contains("pca") {
+                true => "Main axes of variation",
+                false => "Similar cells close together",
+            };
             let why = (!there).then_some("Run the analysis first");
             button(
                 format!("view-{name}"),
                 map_icon(&name),
+                embedding_label(&name),
                 View::Embedding,
                 Some(&name),
                 says,

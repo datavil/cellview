@@ -29,8 +29,8 @@ use crate::ui::dataset::{
 };
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
-    card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, primary,
-    secondary, spaced, swallow, swatch, tab, tip, toggle,
+    card, chip, clip, divide, group, hang, heading, item, keys, label, menu, named_tip, pill,
+    primary, secondary, spaced, swallow, swatch, tab, tip, toggle,
 };
 
 mod active;
@@ -4756,7 +4756,11 @@ impl Viewer {
 
     /// What is on or off of a plot, as small buttons in its upper right corner.
     fn switches(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let button = |id: &'static str, icon: &'static str, on: bool, says: &'static str| {
+        let button = |id: &'static str,
+                      icon: &'static str,
+                      on: bool,
+                      name: &'static str,
+                      says: &'static str| {
             let color = if on { theme::on_ink() } else { theme::muted() };
             div()
                 .id(id)
@@ -4769,7 +4773,7 @@ impl Viewer {
                 .cursor_pointer()
                 .when(on, |d| d.bg(theme::ink()))
                 .when(!on, |d| d.hover(|s| s.bg(theme::sunken())))
-                .tooltip(tip(says))
+                .tooltip(named_tip(name, says))
                 // Not a press on the plot, which would be dragged.
                 .on_mouse_down(MouseButton::Left, swallow)
                 .child(crate::icons::icon(icon, 14., color))
@@ -4779,30 +4783,48 @@ impl Viewer {
         let mut out = Vec::new();
         if self.view == View::Embedding && self.names_cells() {
             out.push(
-                button("labels", "names", labels, "Names on cells")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change_settings(cx, |s| s.labels = !labels)
-                    }))
-                    .into_any_element(),
+                button(
+                    "labels",
+                    "names",
+                    labels,
+                    "Names on cells",
+                    "Write the group names",
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_settings(cx, |s| s.labels = !labels)
+                }))
+                .into_any_element(),
             );
         }
         if self.view.on_cells() {
             out.push(
-                button("arrows", "arrows", arrows, "Arrow axes")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change_settings(cx, |s| s.arrows = !arrows)
-                    }))
-                    .into_any_element(),
+                button(
+                    "arrows",
+                    "arrows",
+                    arrows,
+                    "Arrow axes",
+                    "Small arrows in the corner",
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_settings(cx, |s| s.arrows = !arrows)
+                }))
+                .into_any_element(),
             );
         }
         if self.can_pick() {
             out.push(
-                button("pick-cells", "select", self.picking, "Select cells")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.picking = !this.picking;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                button(
+                    "pick-cells",
+                    "select",
+                    self.picking,
+                    "Select cells",
+                    "Draw around them, or hold ⇧",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.picking = !this.picking;
+                    cx.notify();
+                }))
+                .into_any_element(),
             );
         }
         out
