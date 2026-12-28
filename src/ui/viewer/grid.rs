@@ -446,10 +446,10 @@ impl Viewer {
                     cx.notify();
                 }),
             )
-            .children(self.pages(true, cx))
+            .child(div().px(px(7.)).child(label(spaced("PLOTS"))))
             .children(self.shelf_plots(info, cx))
             .child(div().flex_1().min_w(px(14.)))
-            .children(self.pages(false, cx))
+            .children(self.pages(cx))
     }
 
     /// The embeddings there are, and the two an analysis makes, with whether each is there.

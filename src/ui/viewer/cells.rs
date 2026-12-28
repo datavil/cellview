@@ -208,11 +208,11 @@ impl Viewer {
                 .text_size(px(17.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme::ink())
-                .child("Which cells to keep"),
+                .child("Filtering"),
         )
         .child(
             quiet(
-                "Drag a line. What is red would be left out. Cells with few genes are often empty \
+                "Which cells to keep: drag a line, and what is red would be left out. Cells with few genes are often empty \
                  droplets, those with many can be two read as one, and those with much \
                  mitochondrial RNA are often dying."
                     .into(),

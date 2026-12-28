@@ -285,11 +285,11 @@ impl Viewer {
                 .text_size(px(17.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme::ink())
-                .child("How finely to split the cells"),
+                .child("Clustering"),
         )
         .child(
             quiet(
-                "Each is the same map at another resolution. Press one to see it large. Nothing \
+                "How finely to split the cells: each is the same map at another resolution. Press one to see it large. Nothing \
                  is changed until you use it.",
             )
             .mt(px(3.)),

@@ -168,7 +168,7 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
                         "data",
                         "doublets",
                         "batch",
-                        "more",
+                        "flavor",
                         "trajectory",
                         "active",
                         "export",

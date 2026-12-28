@@ -1488,7 +1488,7 @@ mod tests {
         until(&view, cx, "the analysis", |s| {
             s.groups.len() > 1 && s.picture.is_some()
         });
-        click(cx, "view-cells");
+        click(cx, "step-filtering");
         until(&view, cx, "the cells again", |s| s.leaving > Some(0));
     }
 
@@ -1505,11 +1505,13 @@ mod tests {
         view.update(cx, |w, cx| w.open_paths(vec![data], cx));
         until(&view, cx, "the cells", |s| s.leaving.is_some());
         // There are no clusters to compare yet.
-        assert!(cx.debug_bounds("view-clusters").is_none());
+        click(cx, "step-clustering");
+        assert!(cx.debug_bounds("resolution-value").is_some());
+        assert!(cx.debug_bounds("page-clusters").is_none());
         click(cx, "analyse");
         let made = until(&view, cx, "the analysis", |s| s.groups.len() > 1);
 
-        click(cx, "view-clusters");
+        click(cx, "step-clustering");
         let now = until(&view, cx, "the maps", |s| s.clusters.0.len() == 5);
         assert_eq!(now.clusters.0[2], made.groups.len());
         assert!(now.clusters.0.is_sorted() && now.clusters.0[0] < now.clusters.0[4]);
@@ -1529,8 +1531,48 @@ mod tests {
         let now = until(&view, cx, "them in use", |s| s.groups.len() == finer);
         assert_eq!((now.params.resolution, now.error), (2., None));
         // The step stays, and what was said of the clusters before is not said of these.
-        assert!(cx.debug_bounds("page-clusters").is_some());
+        assert_eq!(now.page, Some("clusters"));
         assert_eq!((now.clusters.0[4], now.clusters.1.len()), (finer, 0));
+    }
+
+    #[gpui::test]
+    fn a_step_opens_to_its_settings_and_what_they_are_judged_by(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("steps");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("steps.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1100.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        // The first is open, over the page that is about it.
+        until(&view, cx, "the cells", |s| s.leaving.is_some());
+        assert!(cx.debug_bounds("min-genes-value").is_some());
+        // Pressed again it closes, and what was in sight stays.
+        click(cx, "step-filtering");
+        let now = seen(&view, cx);
+        assert_eq!((now.step, now.page), (None, Some("cells")));
+
+        click(cx, "step-features");
+        let now = until(&view, cx, "the genes", |s| s.picture.is_some());
+        assert_eq!((now.view, now.error), (View::Highest, None));
+        // There are no components yet: their settings open, with what was in sight.
+        click(cx, "step-components");
+        assert!(cx.debug_bounds("components-value").is_some());
+        assert_eq!(seen(&view, cx).step.as_deref(), Some("Components"));
+        let now = until(&view, cx, "the same plot", |_| true);
+        assert_eq!((now.view, now.error), (View::Highest, None));
+
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "step-components");
+        let now = until(&view, cx, "the elbow", |s| s.picture.is_some());
+        assert_eq!(now.view, View::Elbow);
+        click(cx, "step-neighbours");
+        let now = until(&view, cx, "the map", |s| s.picture.is_some());
+        assert_eq!((now.view, now.error), (View::Embedding, None));
     }
 
     #[gpui::test]
@@ -1573,6 +1615,7 @@ mod tests {
         assert_eq!(seen(&view, cx).params.min_genes, Some(250.));
         click(cx, "min-genes-less");
         // One is typed, and one is emptied.
+        click(cx, "step-neighbours");
         click(cx, "neighbors-value");
         cx.simulate_input("20");
         cx.simulate_keystrokes("enter");
@@ -1878,9 +1921,12 @@ mod tests {
         until(&view, cx, "the file", |s| s.passing.is_some());
         for (knob, text) in [
             ("max-mito-value", "7,5"),
-            ("resolution-value", "0,5"),
             ("max-genes-value", "2,400"),
+            ("resolution-value", "0,5"),
         ] {
+            if knob == "resolution-value" {
+                click(cx, "step-clustering");
+            }
             click(cx, knob);
             cx.simulate_input(text);
             cx.simulate_keystrokes("enter");
@@ -2386,6 +2432,7 @@ mod tests {
         cx.simulate_keystrokes("secondary-r");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
         // Finer clusters, without the rest of it again.
+        click(cx, "step-clustering");
         for _ in 0..5 {
             click(cx, "resolution-more");
         }
@@ -2720,6 +2767,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
         view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "step-clustering");
         for _ in 0..25 {
             click(cx, "resolution-more");
         }
@@ -2876,7 +2924,6 @@ mod tests {
         click(cx, "analysis");
         cx.simulate_keystrokes("secondary-r");
         until(&view, cx, "the analysis", |s| s.groups.len() > 2);
-        click(cx, "part-steps");
         click(cx, "part-active");
         // Nothing is downloaded without asking.
         click(cx, "find-active");
@@ -2972,16 +3019,19 @@ mod tests {
         until(&view, cx, "the file", |s| s.passing.is_some());
 
         // There is nothing to do with them until they are looked for.
+        click(cx, "step-doublets");
         assert!(cx.debug_bounds("remove-doublets").is_none());
         click(cx, "doublets-more");
         assert_eq!(seen(&view, cx).params.doublets, Some(5.));
         // This file has no samples to choose from.
         assert!(cx.debug_bounds("doublet-batch").is_none());
-        // What few change is folded, and is told of when it was changed.
+        // One step is open at a time, with its own settings.
         assert!(cx.debug_bounds("flavor").is_none());
-        click(cx, "more");
+        click(cx, "step-features");
+        assert_eq!(seen(&view, cx).step.as_deref(), Some("Features"));
         click(cx, "flavor");
         click(cx, "flavor-2");
+        click(cx, "step-neighbours");
         click(cx, "metric");
         click(cx, "metric-1");
         let p = seen(&view, cx).params;
@@ -2991,6 +3041,7 @@ mod tests {
         assert_eq!((marked.cells, marked.error), (marked.passing, None));
         assert_eq!(marked.params.metric, "cosine");
 
+        click(cx, "step-doublets");
         click(cx, "remove-doublets");
         click(cx, "analyse");
         let now = until(&view, cx, "fewer cells", |s| s.cells != s.passing);
@@ -3026,9 +3077,11 @@ mod tests {
         view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
 
+        click(cx, "step-doublets");
         click(cx, "doublets-more");
         click(cx, "doublet-batch");
         click(cx, "doublet-batch-1");
+        click(cx, "step-components");
         click(cx, "batch");
         assert!(seen(&view, cx).menu);
         click(cx, "batch-1");
@@ -3091,6 +3144,7 @@ mod tests {
         view.update(cx, |w, cx| w.open_paths(vec![one.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
         // A setting that is changed and not run, and two tabs.
+        click(cx, "step-neighbours");
         click(cx, "neighbors-more");
         click(cx, "tab-0");
         click(cx, "view-scatter");
@@ -3452,6 +3506,7 @@ mod tests {
         let second = until(&view, cx, "another view", |_| true);
         assert_eq!((second.cells, second.view), (Some(2700), View::Grid));
         click(cx, "analysis");
+        click(cx, "step-neighbours");
         click(cx, "neighbors-more");
         let params = seen(&view, cx).params;
         cx.simulate_keystrokes("secondary-r");

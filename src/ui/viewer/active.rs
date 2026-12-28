@@ -137,14 +137,21 @@ impl Viewer {
     }
 
     pub(super) fn active_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let note = (!info.active.is_empty()).then(|| format!("{} shown", info.active.len()));
+        let (mark, said) = match info.active.len() {
+            0 => (
+                steps::Mark::New(None),
+                "what is active in each group".into(),
+            ),
+            n => (steps::Mark::Done, format!("{n} shown")),
+        };
         let info = info.clone();
-        self.fold(
+        self.step_row(
             Part::Active,
-            "part-active",
-            "Pathways and regulators",
-            note,
+            ("part-active", "Pathways and regulators", said.into()),
+            mark,
+            false,
             cx,
+            |this, cx| this.press_further(Part::Active, cx),
             move |this, cx| {
                 let small = || div().text_size(px(10.5)).text_color(theme::muted());
                 let body = div().flex().flex_col().gap(px(8.));

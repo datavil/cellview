@@ -25,7 +25,11 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   settings and grid; the one in front has its name, the others an icon. The analysis, the cutoffs and the names of groups are the same in all. Opening
   another file replaces the data for every tab; `⌘N` opens a window for a second one.
   A file is open in one window at a time: opened again, that window comes to the front.
-- **Which cells to keep** is the first step, “Cells” in the Analysis tab, where a file without a map
+- **The steps of the analysis** are a list at the left of the Analysis tab: filtering, doublet detection, feature
+  selection, dimensionality reduction, neighbours and UMAP, and clustering. Each says how it is set or what came of
+  it, and is ticked once it was run. Press one for its settings and for what they are judged by. Change one, and it is
+  marked with those after it that will be run again. The plots are apart from them, in the row over the view.
+- **Filtering** is about which cells to keep, and where a file without a map
   opens. The cutoffs for genes and mitochondrial RNA are lines to drag over what they cut. While you do, the
   cells that would go are counted by reason and shown in red on the map, or by their counts and genes before there
   is one. Dragged to the end, a cutoff is off. Nothing is run for this until you run the analysis.
@@ -34,7 +38,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   give the share expected: in all cells together or within each sample, to be marked or removed.
 - **Analysis** in one press: normalisation, variable genes, PCA, neighbours, UMAP and
   Leiden clusters. The clusters can be found again at another resolution without the rest.
-- **How finely to split the cells** is the step “Clusters” in the Analysis tab, there once the analysis was run.
+- **How finely to split the cells** is shown by the step “Clustering”, once the analysis was run.
   It shows the map at five resolutions side by side, each with the clusters you would get. Press one to see it
   large, and use it if you like it. “Look for them again” finds the clusters in use anew with fewer and more
   variable genes, components and neighbours and at resolutions nearby, one change at a time. It then says how much
@@ -45,8 +49,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   Numbers that name clusters or samples, as in `seurat_clusters`, are read as groups.
   “Back to the file” shows the data as they were, and “Bring the analysis back” undoes that, with the
   names, drawn groups, scores and splits. The analysis is kept for it until you run another.
-  Under “More”: variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
-  by Euclidean or cosine distance, to match an analysis made elsewhere. “Put the settings back” is there too, once you changed any.
+  Variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
+  by Euclidean or cosine distance, to match an analysis made elsewhere. “Reset” puts all settings back, once you changed any.
   The Cytoplex code is under “Code” in the Analysis tab, and shown while it runs. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
 - **Trajectory**, under “Further analysis” in the Analysis tab: choose the group the others come from,
   such as the stem cells, and the cells are put in order from there by diffusion pseudotime, as scanpy's

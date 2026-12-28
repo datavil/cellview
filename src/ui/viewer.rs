@@ -45,6 +45,7 @@ mod pages;
 mod picking;
 mod scores;
 mod splits;
+mod steps;
 mod trajectory;
 
 /// The room left round a plot: above it for the hint, and below it for the pills.
@@ -135,10 +136,13 @@ type Ranked = (String, String);
 /// The parts of the panel under the card, each a row that opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Part {
-    Cutoffs,
-    Steps,
-    /// Within the steps, those few change.
-    More,
+    // The steps of the analysis, of which one is open at a time.
+    Filtering,
+    Doublets,
+    Features,
+    Components,
+    Neighbours,
+    Clustering,
     Groups,
     /// Within the groups, those past the first `FEW`.
     AllGroups,
@@ -837,7 +841,9 @@ impl Viewer {
         self.markers = None;
         self.markers_error = None;
         if std::mem::take(&mut self.fresh) {
-            self.parts = HashSet::from([Part::Groups, Part::Genes, Part::Cutoffs, Part::Steps]);
+            self.parts = HashSet::from([Part::Groups, Part::Genes]);
+            let first = self.info.as_deref().and_then(Self::first_step);
+            self.open_step(first);
             self.opened = true;
         }
         let hint = "Search genes or columns";
@@ -2020,9 +2026,11 @@ impl Viewer {
                     _ => None,
                 };
                 if what == "clusters" {
+                    this.open_step(Some(Part::Clustering));
                     this.find_again(cx);
                 }
                 if what == "cells" {
+                    this.open_step(Some(Part::Filtering));
                     // With some to be left out.
                     this.use_suggested(cx);
                 }
@@ -2030,15 +2038,15 @@ impl Viewer {
                     if this.params.doublets.is_none() {
                         this.turn(Knob::Doublets, true, cx);
                     }
-                    this.parts = HashSet::from([Part::Cutoffs]);
+                    this.parts = HashSet::from([Part::Doublets]);
                     this.open = Some(Dropdown::DoubletBatch);
                 }
                 if what == "batch" {
-                    this.parts = HashSet::from([Part::Steps]);
+                    this.parts = HashSet::from([Part::Components]);
                     this.open = Some(Dropdown::Batch);
                 }
-                if what == "more" {
-                    this.parts = HashSet::from([Part::Steps, Part::More]);
+                if what == "flavor" {
+                    this.parts = HashSet::from([Part::Features]);
                     this.open = Some(Dropdown::Flavor);
                 }
                 if what == "test" {
@@ -2921,16 +2929,9 @@ impl Viewer {
     fn sections(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut out = vec![self.summary(info).into_any_element()];
         if self.analysing {
-            if info.has_counts {
-                out.push(self.cutoff_part(info, cx));
-            }
-            out.push(self.step_part(info, cx));
-            let further = div().pt(px(14.)).pb(px(6.));
-            out.push(
-                further
-                    .child(label(spaced("FURTHER ANALYSIS")))
-                    .into_any_element(),
-            );
+            out.extend(self.steps(info, cx));
+            out.push(div().h(px(12.)).into_any_element());
+            out.push(steps::label_row("FURTHER ANALYSIS"));
             out.push(self.trajectory_part(info, cx));
             out.push(self.active_part(info, cx));
             return out;
@@ -3750,72 +3751,6 @@ impl Viewer {
             .into_any_element()
     }
 
-    fn cutoff_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let info = info.clone();
-        let read = info.cells_read;
-        let note = self.passing.map(|n| {
-            if n == read {
-                format!("all {} cells pass", thousands(n))
-            } else {
-                format!("{} of {} pass", thousands(n), thousands(read))
-            }
-        });
-        // Here, as the part is folded once the analysis is done. Only while what decides
-        // on the cells is as it was then.
-        let cells = |p: &Params| {
-            let cutoffs = (p.min_genes, p.max_genes, p.max_mito);
-            let within = p.doublet_batch.clone();
-            (cutoffs, p.doublets, p.remove_doublets, within)
-        };
-        let found = info
-            .doublets
-            .filter(|_| cells(&info.params) == cells(&self.params));
-        let note = match (note, found) {
-            (Some(note), Some(1)) => Some(format!("{note}, 1 doublet")),
-            (Some(note), Some(n)) => Some(format!("{note}, {} doublets", thousands(n))),
-            (note, _) => note,
-        };
-        let suggested = self
-            .suggested
-            .clone()
-            .filter(|s| (s.max_genes, s.max_mito) != (self.params.max_genes, self.params.max_mito));
-        self.fold(
-            Part::Cutoffs,
-            "part-cutoffs",
-            "Quality control",
-            note,
-            cx,
-            move |this, cx| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(Knob::CUTOFFS.map(|k| this.knob_row(k, cx)))
-                    .child(this.knob_row(Knob::Doublets, cx))
-                    .when(this.params.doublets.is_some(), |d| {
-                        d.child(this.doublet_part(&info, cx))
-                    })
-                    .children(suggested.map(|s| {
-                        let mut words = Vec::new();
-                        if let Some(genes) = s.max_genes {
-                            words.push(format!("≤ {} genes", thousands(genes as usize)));
-                        }
-                        if let Some(mito) = s.max_mito {
-                            words.push(format!("≤ {mito}% mito"));
-                        }
-                        div().pt(px(8.)).flex().child(
-                            secondary(
-                                "use-suggested",
-                                format!("Use suggested: {}", words.join(", ")),
-                            )
-                            .tooltip(tip("5 and 3 deviations from the middle cell"))
-                            .on_click(cx.listener(|this, _, _, cx| this.use_suggested(cx))),
-                        )
-                    }))
-                    .into_any_element()
-            },
-        )
-    }
-
     /// What is done with the doublets, once they are looked for.
     fn doublet_part(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
         let remove = self.params.remove_doublets;
@@ -3979,173 +3914,6 @@ impl Viewer {
                     })),
             )
             .children(list.map(|list| hang(list, false)))
-    }
-
-    fn step_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let info = info.clone();
-        let analysed = info.analysed;
-        // Whether only the resolution differs from the analysis shown.
-        let only_clusters = analysed && {
-            let mut same = self.params.clone();
-            same.resolution = info.params.resolution;
-            same == info.params
-        };
-        let note = analysed.then(|| {
-            if self.params == info.params {
-                "done".to_string()
-            } else {
-                "changed".to_string()
-            }
-        });
-        let changed = self.params != info.params;
-        self.fold(
-            Part::Steps,
-            "part-steps",
-            "Steps",
-            note,
-            cx,
-            move |this, cx| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(Knob::FIRST.map(|k| this.knob_row(k, cx)))
-                    .when(!info.batches.is_empty(), |d| {
-                        d.child(
-                            setting_row(
-                                "Correct for batch",
-                                "batch-name",
-                                "Harmony brings the groups of this column together on the map and in the clusters. It can also hide what truly differs between them",
-                            )
-                            .child(this.batch_choices(
-                                Dropdown::Batch,
-                                "batch",
-                                "off",
-                                &info,
-                                |p| &mut p.batch,
-                                cx,
-                            )),
-                        )
-                    })
-                    .children(Knob::THEN.map(|k| this.knob_row(k, cx)))
-                    .child(
-                        div()
-                            .pt(px(10.))
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(if only_clusters && changed {
-                                primary("cluster", "Find the clusters again")
-                                    .on_click(cx.listener(|this, _, _, cx| this.cluster(cx)))
-                            } else {
-                                primary(
-                                    "analyse",
-                                    if analysed {
-                                        "Run it again"
-                                    } else {
-                                        "Run the analysis"
-                                    },
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| this.analyse(cx)))
-                            })
-                            .when(analysed, |d| {
-                                d.child(
-                                    secondary("forget", "Back to the file")
-                                        .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
-                                )
-                            })
-                            .when(info.can_bring_back, |d| {
-                                d.child(
-                                    secondary("bring-back", "Bring the analysis back")
-                                        .tooltip(tip(
-                                            "As it was before you went back to the file, with the names, groups and scores. It is kept until you run another",
-                                        ))
-                                        .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
-                                )
-                            })
-                            .child(this.more_button(cx)),
-                    )
-                    .when(this.parts.contains(&Part::More), |d| {
-                        d.child(this.more_part(info.has_counts, cx))
-                    })
-                    .into_any_element()
-            },
-        )
-    }
-
-    /// Opens the settings few change. It says how many were, as they are out of sight.
-    fn more_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (p, usual) = (&self.params, Params::default());
-        let changed = usize::from(p.flavor != usual.flavor) + usize::from(p.metric != usual.metric);
-        let text = match (self.parts.contains(&Part::More), changed) {
-            (true, _) => "Less".to_string(),
-            (_, 0) => "More".to_string(),
-            (_, n) => format!("More, {n} changed"),
-        };
-        secondary("more", text).on_click(cx.listener(|this, _, _, cx| {
-            if !this.parts.remove(&Part::More) {
-                this.parts.insert(Part::More);
-            }
-            cx.notify();
-        }))
-    }
-
-    /// The settings few change.
-    fn more_part(&self, has_counts: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let flavors = &FLAVORS[..if has_counts { 3 } else { 2 }];
-        let least = self.info.as_ref().map(|i| i.least_genes);
-        let usual = Params::default();
-        let usual = Params {
-            min_genes: least.or(usual.min_genes),
-            ..usual
-        };
-        div()
-            .pt(px(8.))
-            .flex()
-            .flex_col()
-            .child(
-                setting_row(
-                    "Variable genes by",
-                    "flavor-name",
-                    "Seurat and Cell Ranger compare the normalised values of genes with a like mean. Seurat v3 compares raw counts, so it needs them",
-                )
-                .child(self.named_choices(
-                    Dropdown::Flavor,
-                    "flavor",
-                    flavors,
-                    |p| &mut p.flavor,
-                    cx,
-                )),
-            )
-            .child(
-                setting_row(
-                    "Distance",
-                    "metric-name",
-                    "How far apart two cells are when neighbours are found, for the map and the clusters. Cosine goes by direction only, not by size",
-                )
-                .child(self.named_choices(
-                    Dropdown::Metric,
-                    "metric",
-                    &METRICS,
-                    |p| &mut p.metric,
-                    cx,
-                )),
-            )
-            .when(self.params != usual, |d| {
-                d.child(
-                    div().pt(px(8.)).flex().child(
-                        secondary("defaults", "Put the settings back")
-                            .tooltip(tip(
-                                "All settings of quality control and the steps as they were at first",
-                            ))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.set_params(usual.clone(), cx)
-                                }),
-                            ),
-                    ),
-                )
-            })
     }
 
     /// A menu for a setting that is one of a few names.
@@ -5766,6 +5534,8 @@ impl Viewer {
             passing: self.passing,
             leaving: self.leaving(),
             clusters: self.clusters_seen(),
+            step: self.step_open().map(|s| format!("{s:?}")),
+            page: self.page().map(behind::Page::key),
             zoom: self.zoom,
             error: self
                 .error
@@ -5851,6 +5621,9 @@ pub struct Seen {
     pub leaving: Option<usize>,
     /// How many clusters each map of that step has, and how firm those in use are.
     pub clusters: (Vec<usize>, Vec<f64>),
+    /// The step that is open, and the page read in the place of the plot.
+    pub step: Option<String>,
+    pub page: Option<&'static str>,
     pub zoom: f32,
     pub error: Option<String>,
     pub picture: Option<String>,

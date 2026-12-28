@@ -317,9 +317,6 @@ impl Knob {
         Knob::MaxMito,
         Knob::MinCells,
     ];
-    /// Before the batches are corrected, and after.
-    pub const FIRST: [Knob; 2] = [Knob::TopGenes, Knob::Components];
-    pub const THEN: [Knob; 3] = [Knob::Neighbors, Knob::MinDist, Knob::Resolution];
 
     pub fn id(self) -> &'static str {
         match self {

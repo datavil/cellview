@@ -1,7 +1,7 @@
 //! What is behind the plots of the analysis: the code its settings write, how Cytoplex would
 //! run it, and what the data are made of. Each is read in a window of its own over the stage.
-//! The steps that choose the cells and the clusters are pages too, first in the row, and drawn by
-//! `cells` and `clusters`.
+//! The steps that choose the cells and the clusters are pages too, drawn by `cells` and `clusters`.
+//! They are opened from the list of steps, and not from the row of plots.
 
 use super::*;
 use crate::data::Part;
@@ -45,8 +45,8 @@ impl Page {
 
     fn label(self) -> &'static str {
         match self {
-            Page::Cells => "Cells",
-            Page::Clusters => "Clusters",
+            Page::Cells => "Filtering",
+            Page::Clusters => "Clustering",
             Page::Code => "Code",
             Page::Plan => "Plan",
             Page::Data => "Data",
@@ -75,7 +75,7 @@ fn bytes(n: f64) -> String {
 
 impl Viewer {
     /// Whether there is anything to read there.
-    fn has_page(&self, page: Page) -> bool {
+    pub(super) fn has_page(&self, page: Page) -> bool {
         match page {
             Page::Cells => self.info.as_ref().is_some_and(|i| i.has_counts),
             // Its clusters are found on the graph of the analysis and drawn on its map.
@@ -95,12 +95,11 @@ impl Viewer {
             .filter(|page| self.analysing && self.busy.is_none() && self.has_page(*page))
     }
 
-    /// The ways there: to the steps, before the plots over the view, or to the others, at the
-    /// end of that row.
-    pub(super) fn pages(&self, steps: bool, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let there = Page::ALL.into_iter().filter(|p| self.has_page(*p));
-        there
-            .filter(|page| page.is_step() == steps)
+    /// The ways to what is behind the steps, at the end of the row over the view.
+    pub(super) fn pages(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        Page::ALL
+            .into_iter()
+            .filter(|page| !page.is_step() && self.has_page(*page))
             .map(|page| {
                 let standing = if self.page() == Some(page) {
                     Standing::Shown

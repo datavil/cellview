@@ -70,13 +70,17 @@ impl Viewer {
     ) -> gpui::AnyElement {
         let made = info.trajectory.clone();
         let has_graph = info.has_graph;
-        let note = made.as_ref().map(|_| "done".to_string());
-        self.fold(
+        let (mark, said) = match &made {
+            Some(_) => (steps::Mark::Done, "the cells are in order"),
+            None => (steps::Mark::New(None), "put the cells in order"),
+        };
+        self.step_row(
             Part::Trajectory,
-            "part-trajectory",
-            "Trajectory",
-            note,
+            ("part-trajectory", "Trajectory", said.into()),
+            mark,
+            false,
             cx,
+            |this, cx| this.press_further(Part::Trajectory, cx),
             move |this, cx| {
                 let small = || div().text_size(px(10.5)).text_color(theme::muted());
                 let body = div().flex().flex_col().gap(px(8.));
