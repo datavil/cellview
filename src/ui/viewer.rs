@@ -94,7 +94,6 @@ struct Picture {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Dropdown {
     Open,
-    Analysis,
     Image,
     Save,
     By,
@@ -1962,7 +1961,6 @@ impl Viewer {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.open = match what.as_str() {
                     "open" => Some(Dropdown::Open),
-                    "analysis" => Some(Dropdown::Analysis),
                     "image" => Some(Dropdown::Image),
                     "save" => Some(Dropdown::Save),
                     "by" => Some(Dropdown::By),
@@ -2229,21 +2227,8 @@ impl Viewer {
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.shut = None))
             .child(self.tab_with_menu(Dropdown::Open, "open", "Open", cx, Self::open_menu))
             .when(info.is_some() && idle, |d| {
-                d.child(self.tab_with_menu(
-                    Dropdown::Analysis,
-                    "analysis",
-                    "Analysis",
-                    cx,
-                    Self::analysis_menu,
-                ))
-                .child(self.tab_with_menu(Dropdown::Image, "image", "Image", cx, Self::image_menu))
-                .child(self.tab_with_menu(
-                    Dropdown::Save,
-                    "save",
-                    "Save",
-                    cx,
-                    Self::save_menu,
-                ))
+                d.child(self.tab_with_menu(Dropdown::Image, "image", "Image", cx, Self::image_menu))
+                    .child(self.tab_with_menu(Dropdown::Save, "save", "Save", cx, Self::save_menu))
             })
     }
 
@@ -2282,56 +2267,6 @@ impl Viewer {
                         item(("recent", i), clip(&origin_name(&origin), 38), false)
                             .on_click(cx.listener(move |this, _, _, cx| this.reopen(&origin, cx)))
                     }),
-                )
-            })
-    }
-
-    fn analysis_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let info = self.info.as_ref();
-        menu(230.)
-            .child(
-                item("menu-analyse", "Run the analysis", false)
-                    .child(keys("⌘R"))
-                    .on_click(cx.listener(|this, _, _, cx| this.analyse(cx))),
-            )
-            .when(self.can_cluster(), |d| {
-                d.child(
-                    item("menu-cluster", "Find the clusters again", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.cluster(cx))),
-                )
-            })
-            .when(self.suggested.is_some(), |d| {
-                d.child(
-                    item("menu-suggested", "Use the suggested cutoffs", false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.open = None;
-                            this.parts.insert(Part::Cutoffs);
-                            this.use_suggested(cx);
-                        }),
-                    ),
-                )
-            })
-            .child(
-                item("menu-defaults", "Put the settings back", false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.open = None;
-                        let least = this.info.as_ref().map(|i| i.least_genes);
-                        let usual = Params::default();
-                        let min_genes = least.or(usual.min_genes);
-                        this.set_params(Params { min_genes, ..usual }, cx);
-                    },
-                )),
-            )
-            .when(info.is_some_and(|i| i.analysed), |d| {
-                d.child(divide()).child(
-                    item("menu-forget", "Go back to the file", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
-                )
-            })
-            .when(info.is_some_and(|i| i.can_bring_back), |d| {
-                d.child(divide()).child(
-                    item("menu-bring-back", "Bring the analysis back", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
                 )
             })
     }
@@ -4037,6 +3972,12 @@ impl Viewer {
     /// The settings few change.
     fn more_part(&self, has_counts: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let flavors = &FLAVORS[..if has_counts { 3 } else { 2 }];
+        let least = self.info.as_ref().map(|i| i.least_genes);
+        let usual = Params::default();
+        let usual = Params {
+            min_genes: least.or(usual.min_genes),
+            ..usual
+        };
         div()
             .pt(px(8.))
             .flex()
@@ -4069,6 +4010,21 @@ impl Viewer {
                     cx,
                 )),
             )
+            .when(self.params != usual, |d| {
+                d.child(
+                    div().pt(px(8.)).flex().child(
+                        secondary("defaults", "Put the settings back")
+                            .tooltip(tip(
+                                "All settings of quality control and the steps as they were at first",
+                            ))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.set_params(usual.clone(), cx)
+                                }),
+                            ),
+                    ),
+                )
+            })
     }
 
     /// A menu for a setting that is one of a few names.

@@ -2807,6 +2807,12 @@ mod tests {
         let now = until(&view, cx, "fewer cells", |s| s.cells != s.passing);
         assert!(now.cells < marked.cells);
         assert_eq!(now.error, None);
+
+        // All of it is put back at once.
+        click(cx, "defaults");
+        let p = seen(&view, cx).params;
+        assert_eq!((&*p.flavor, &*p.metric), ("seurat", "euclidean"));
+        assert_eq!((p.doublets, p.min_genes), (None, Some(200.)));
     }
 
     #[gpui::test]

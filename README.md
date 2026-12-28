@@ -36,7 +36,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   “Back to the file” shows the data as they were, and “Bring the analysis back” undoes that, with the
   names, drawn groups, scores and splits. The analysis is kept for it until you run another.
   Under “More”: variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
-  by Euclidean or cosine distance, to match an analysis made elsewhere.
+  by Euclidean or cosine distance, to match an analysis made elsewhere. “Put the settings back” is there too, once you changed any.
   The Cytoplex code is under “Code” in the Analysis tab, and shown while it runs. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
 - **Trajectory**, under “Further analysis” in the Analysis tab: choose the group the others come from,
   such as the stem cells, and the cells are put in order from there by diffusion pseudotime, as scanpy's
