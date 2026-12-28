@@ -76,7 +76,8 @@ Every file says at its head what it is for. Beyond that:
   writes, one for each column that has any. What each is called only the engine knows, as a file can
   have the name already: the window reads it from `named`.
 - The steps of the analysis are listed in the panel by `steps.rs`, by the name of what is done (Filtering,
-  Clustering), each with its settings. The row over the view has plots only. A new setting goes in the step that
+  Clustering), each with its settings. The list beside the view has the plots, and
+  under them the pages about the analysis. A new setting goes in the step that
   uses it, and in `marks`, or the step does not say that it changed.
 - The step that chooses the cells (`cells.rs`) asks the engine for `measures` once for the data and for
   `lost` as a line moves, one question at a time. Both only compare numbers measured before: nothing

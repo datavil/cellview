@@ -420,24 +420,28 @@ impl Viewer {
         cx.notify();
     }
 
-    // -- over the view ---------------------------------------------------------------
+    // -- beside the view -------------------------------------------------------------
 
-    /// The plots the settings of the analysis are judged by, over the view.
+    /// The plots the settings of the analysis are judged by, one below the other beside the view,
+    /// and under them what is behind the analysis.
     pub(super) fn shelves(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
+        let head = |text: &str| div().px(px(8.)).pb(px(5.)).child(label(spaced(text)));
+        let list = || div().flex().flex_col().gap(px(2.));
+        let pages = self.pages(cx);
         div()
             .id("plots")
             .debug_selector(|| "plots".into())
             .flex_none()
-            .w_full()
-            .h(px(SHELVES))
+            .w(px(SHELVES))
+            .h_full()
             .flex()
-            .items_center()
-            .gap(px(2.))
+            .flex_col()
             .px(px(9.))
+            .py(px(12.))
             .bg(theme::surface())
-            .border_b_1()
+            .border_r_1()
             .border_color(theme::border())
-            .overflow_x_scroll()
+            .overflow_y_scroll()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -446,10 +450,12 @@ impl Viewer {
                     cx.notify();
                 }),
             )
-            .child(div().px(px(7.)).child(label(spaced("PLOTS"))))
-            .children(self.shelf_plots(info, cx))
-            .child(div().flex_1().min_w(px(14.)))
-            .children(self.pages(cx))
+            .child(head("PLOTS"))
+            .child(list().children(self.shelf_plots(info, cx)))
+            .when(!pages.is_empty(), |d| {
+                d.child(head("DETAILS").pt(px(18.)))
+                    .child(list().children(pages))
+            })
     }
 
     /// The embeddings there are, and the two an analysis makes, with whether each is there.

@@ -301,7 +301,7 @@ impl Viewer {
             )
             .child(div().flex_1().min_w_0().child(match &came.matched {
                 Some(name) => clip(&was(name), 32),
-                None => "none, it is new".into(),
+                None => "none".into(),
             }))
             .child(div().flex_1().min_w_0().child(parts.join(", ")))
     }

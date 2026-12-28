@@ -28,7 +28,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **The steps of the analysis** are a list at the left of the Analysis tab: filtering, doublet detection, feature
   selection, dimensionality reduction, neighbours and UMAP, and clustering. Each says how it is set or what came of
   it, and is ticked once it was run. Press one for its settings and for what they are judged by. Change one, and it is
-  marked with those after it that will be run again. The plots are apart from them, in the row over the view.
+  marked with those after it that will be run again. The plots are apart from them, in a list beside the view.
 - **Filtering** is about which cells to keep, and where a file without a map
   opens. The cutoffs for genes and mitochondrial RNA are lines to drag over what they cut. While you do, the
   cells that would go are counted by reason and shown in red on the map, or by their counts and genes before there
@@ -51,11 +51,11 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   names, drawn groups, scores and splits. The analysis is kept for it until you run another.
   Variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
   by Euclidean or cosine distance, to match an analysis made elsewhere. “Reset” puts all settings back, once you changed any.
-  The Cytoplex code is under “Code” in the Analysis tab, and shown while it runs. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
-- **Methods**, beside “Code” in the Analysis tab: what the analysis shown did, in words for a paper, with its cutoffs,
+  The Cytoplex code is under “Code” in the Analysis tab, below the plots, and shown while it runs. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
+- **Methods**, below “Code” in the Analysis tab: what the analysis shown did, in words for a paper, with its cutoffs,
   how many cells and genes were left, the settings of each step, what was made since (splits, scores, trajectory, activity)
   and the works to cite. It goes by what was run and not by settings changed since, and lists what only you can add.
-- **Compare**, beside “Methods” once you ran the analysis again with another setting: the two runs side by side, what was
+- **Compare**, below “Methods” once you ran the analysis again with another setting: the two runs side by side, what was
   set otherwise, how many cells changed cluster and where the cells of each cluster were. “Go back to the run before”
   swaps them, with the names, groups and scores each had. The last two runs are kept, which takes room on the disk for
   both; “Forget the run before” frees it.

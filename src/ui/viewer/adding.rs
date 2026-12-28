@@ -410,7 +410,7 @@ impl Viewer {
         Some(
             div()
                 .absolute()
-                .top(px(self.shelves_height()))
+                .top_0()
                 .left_0()
                 .right_0()
                 .flex()

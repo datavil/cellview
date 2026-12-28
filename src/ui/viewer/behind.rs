@@ -1,7 +1,7 @@
 //! What is behind the plots of the analysis: the code its settings write, how Cytoplex would
 //! run it, what the data are made of, what was done in words for a paper, and the run before. Each is read in a window of its own over the stage.
 //! The steps that choose the cells and the clusters are pages too, drawn by `cells` and `clusters`.
-//! They are opened from the panel, as the questions of `questions` are, and not from the row of plots.
+//! They are opened from the panel, as the questions of `questions` are, and not from the list of plots.
 
 use super::*;
 use crate::data::Part;
@@ -113,7 +113,7 @@ impl Viewer {
             .filter(|page| self.analysing && self.busy.is_none() && self.has_page(*page))
     }
 
-    /// The ways to what is behind the steps, at the end of the row over the view.
+    /// The ways to what is behind the steps, under the plots beside the view.
     pub(super) fn pages(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         Page::ALL
             .into_iter()

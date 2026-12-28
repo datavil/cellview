@@ -58,8 +58,8 @@ const FEW: usize = 12;
 const SPARE: usize = 2;
 /// A button over the plot, in that strip.
 const SWITCH: f32 = 24.;
-/// The row over the analysis, with the plots it is judged by.
-const SHELVES: f32 = 34.;
+/// How wide the list beside the analysis is, with the plots it is judged by.
+const SHELVES: f32 = 150.;
 /// How wide the panel is that adjusts the plot.
 const SIDEBAR: f32 = 300.;
 const BELOW: f32 = 56.;
@@ -1531,8 +1531,8 @@ impl Viewer {
         }
     }
 
-    /// Only over the analysis is there a row of plots. A tab has its own in the middle.
-    fn shelves_height(&self) -> f32 {
+    /// Only beside the analysis is there a list of plots. A tab has its own in the middle.
+    fn shelves_width(&self) -> f32 {
         if self.analysing {
             SHELVES
         } else {
@@ -1552,19 +1552,20 @@ impl Viewer {
         theme::panel() || self.info.is_none()
     }
 
-    /// How much of the window the panel at the left and its line take.
+    /// How much of the window is left of the view: the panel and its line, and the list of plots.
     fn aside(&self) -> f32 {
-        if self.has_panel() {
+        let panel = if self.has_panel() {
             theme::side_width() + 1.
         } else {
             0.
-        }
+        };
+        panel + self.shelves_width()
     }
 
     /// The view, without the tabs over it and the panels at its sides.
     fn stage_size(&self, window: &Window) -> gpui::Size<Pixels> {
         let whole = window.viewport_size();
-        let top = crate::ui::workspace::TOP + self.shelves_height();
+        let top = crate::ui::workspace::TOP;
         let list = if self.has_sidebar() { SIDEBAR } else { 0. };
         size(
             whole.width - px(self.aside() + list),
@@ -2824,7 +2825,7 @@ impl Viewer {
             );
         div()
             .absolute()
-            .top(px(self.shelves_height()))
+            .top_0()
             .left_0()
             .right_0()
             .flex()
@@ -2852,8 +2853,8 @@ impl Viewer {
             .child("×");
         let card = card()
             .absolute()
-            .top(px(self.shelves_height() + 28.))
-            .left(px(12.))
+            .top(px(28.))
+            .left(px(self.shelves_width() + 12.))
             .flex_row()
             .gap(px(8.))
             .occlude()
@@ -5097,7 +5098,7 @@ impl Viewer {
             .as_ref()
             .filter(|(tip, _)| !tip.lines.is_empty())?;
         let stage = self.stage_size(window);
-        let top = crate::ui::workspace::TOP + self.shelves_height();
+        let top = crate::ui::workspace::TOP;
         let at = *at - point(px(self.aside()), px(top));
         let mut tip = div().absolute();
         tip = if at.x > stage.width * 0.6 {
@@ -5473,12 +5474,12 @@ impl Render for Viewer {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .children(shelves)
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
+                    .children(shelves)
                     .child(match self.page() {
                         Some(page) => self.behind(page, cx),
                         None => self.stage(window, cx).into_any_element(),

@@ -1590,7 +1590,7 @@ mod tests {
         let data = folder.join("cells.h5ad");
         std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
         let (view, cx) = open(cx);
-        cx.simulate_resize(gpui::size(px(1400.), px(1500.)));
+        cx.simulate_resize(gpui::size(px(980.), px(1500.)));
         view.update(cx, |w, cx| w.open_paths(vec![data], cx));
         until(&view, cx, "the cells", |s| s.leaving.is_some());
         click(cx, "analyse");
