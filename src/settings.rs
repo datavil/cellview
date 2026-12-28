@@ -12,12 +12,11 @@ use serde_json::Value;
 pub struct Settings {
     /// Drawn dark rather than light.
     pub dark: bool,
-    /// The panel under the view rather than beside it.
-    pub vertical: bool,
+    /// The panel at the left of the view.
+    pub panel: bool,
     /// The panel that adjusts the plot, at the right of the view.
     pub sidebar: bool,
     pub side_width: f32,
-    pub band_height: f32,
     /// Group names written on the cells rather than beside them.
     pub labels: bool,
     /// Short arrows in the corner instead of whole axes.
@@ -33,10 +32,9 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             dark: false,
-            vertical: false,
+            panel: true,
             sidebar: true,
             side_width: crate::theme::SIDE_WIDTH,
-            band_height: crate::theme::BAND_HEIGHT,
             labels: false,
             arrows: false,
             palette: "cellestial".into(),
@@ -137,10 +135,9 @@ pub fn change(cx: &mut gpui::App, with: impl FnOnce(&mut Settings)) {
     let mut settings = cx.global::<Settings>().clone();
     with(&mut settings);
     settings.dark = crate::theme::dark();
-    settings.vertical = crate::theme::vertical();
+    settings.panel = crate::theme::panel();
     settings.sidebar = crate::theme::sidebar();
     settings.side_width = crate::theme::side_width();
-    settings.band_height = crate::theme::band_height();
     settings.save();
     cx.set_global(settings);
 }

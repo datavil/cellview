@@ -144,7 +144,7 @@ samples to download do.
 | `⌘S` `⇧⌘S` | save the plot, save the data |
 | `⌥⌘1` to `⌥⌘9`, `⌥⌘0` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality; add a plot |
 | `⌘0` `⌘=` `⌘-` | reset the view, zoom in, zoom out |
-| `⇧⌘D` `⇧⌘L` | dark or light, panel under or beside |
+| `⇧⌘D` `⇧⌘L` | dark or light, show or hide the left panel |
 | `⇧⌘A` | show or hide the panel that adjusts the plot |
 | `⌘G` | add a plot beside the one shown |
 

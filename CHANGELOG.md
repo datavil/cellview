@@ -26,4 +26,5 @@ clusters and samples that are named by numbers read as groups, and more than 100
 names for the groups of several columns at once, beside those that came with the file, which a saved script
 gives in the order and colours of the window, also with an emoji in them, and
 going back to the file and bringing the analysis back, and
+panels at the left and the right that can be put away to leave the plot more room, and
 a file open in one window at a time, which comes to the front when the file is opened again.

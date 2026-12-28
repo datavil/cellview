@@ -42,8 +42,6 @@ mod picking;
 mod scores;
 mod splits;
 
-/// A column of the panel, where there is room for more than one.
-const COLUMN: f32 = 320.;
 /// The room left round a plot: above it for the hint, and below it for the pills.
 const ABOVE: f32 = 30.;
 /// How many groups are listed before the rest is asked for, and how many are too few to hide.
@@ -1467,23 +1465,30 @@ impl Viewer {
         theme::sidebar() && self.info.is_some() && !self.is_empty() && !self.analysing
     }
 
-    /// The view beside the panel, or over it, without the tabs over it and the panel at its
-    /// right.
+    /// Whether the panel at the left is shown. Without data it always is, as it is where a file
+    /// is opened.
+    pub fn has_panel(&self) -> bool {
+        theme::panel() || self.info.is_none()
+    }
+
+    /// How much of the window the panel at the left and its line take.
+    fn aside(&self) -> f32 {
+        if self.has_panel() {
+            theme::side_width() + 1.
+        } else {
+            0.
+        }
+    }
+
+    /// The view, without the tabs over it and the panels at its sides.
     fn stage_size(&self, window: &Window) -> gpui::Size<Pixels> {
         let whole = window.viewport_size();
         let top = crate::ui::workspace::TOP + self.shelves_height();
         let list = if self.has_sidebar() { SIDEBAR } else { 0. };
-        if theme::vertical() {
-            size(
-                whole.width - px(list),
-                whole.height - px(top + MASTHEAD + 1.) - px(theme::band_height()),
-            )
-        } else {
-            size(
-                whole.width - px(theme::side_width() + 1. + list),
-                whole.height - px(top),
-            )
-        }
+        size(
+            whole.width - px(self.aside() + list),
+            whole.height - px(top),
+        )
     }
 
     /// The room for the plot, from the stage's top left corner.
@@ -1717,11 +1722,7 @@ impl Viewer {
 
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.resizing {
-            if theme::vertical() {
-                theme::set_band_height(f32::from(window.viewport_size().height - e.position.y));
-            } else {
-                theme::set_side_width(f32::from(e.position.x));
-            }
+            theme::set_side_width(f32::from(e.position.x));
             return cx.notify();
         }
         if self.sizing.is_some() {
@@ -2121,9 +2122,6 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
     })
 }
 
-/// The strip with the app's name, where the panel is under the view.
-const MASTHEAD: f32 = 53.;
-
 /// Whether text is a path to a file, rather than a gene: no gene has a slash and an
 /// existing file at the end of it.
 fn looks_like_path(text: &str) -> bool {
@@ -2193,7 +2191,7 @@ impl Viewer {
     pub fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let info = self.info.clone();
         let idle = self.busy.is_none();
-        let roomy = theme::vertical() || theme::side_width() < 480.;
+        let roomy = !self.has_panel() || theme::side_width() < 480.;
         div()
             .id("toolbar")
             .flex()
@@ -2754,11 +2752,41 @@ impl Viewer {
             .child(card)
     }
 
+    /// What went wrong or was saved, over the view while the panel that says so is away.
+    fn told(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.has_panel() || self.error.is_none() && self.saved.is_none() {
+            return None;
+        }
+        let close = div()
+            .id("dismiss")
+            .debug_selector(|| "dismiss".into())
+            .px(px(3.))
+            .text_size(px(11.))
+            .text_color(theme::faint())
+            .cursor_pointer()
+            .hover(|s| s.text_color(theme::ink()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                (this.error, this.saved) = (None, None);
+                cx.notify();
+            }))
+            .child("×");
+        let card = card()
+            .absolute()
+            .top(px(self.shelves_height() + 28.))
+            .left(px(12.))
+            .flex_row()
+            .gap(px(8.))
+            .occlude()
+            .children(self.status(cx))
+            .child(close);
+        Some(card)
+    }
+
     fn status(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let notes = self
             .info
             .as_ref()
-            .filter(|i| !i.notes.is_empty())
+            .filter(|i| self.has_panel() && !i.notes.is_empty())
             .map(|i| i.notes.join(" "));
         if self.error.is_none() && notes.is_none() && self.saved.is_none() {
             return None;
@@ -4079,117 +4107,65 @@ impl Viewer {
         )
     }
 
-    fn panel(&self, focused: bool, vertical: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn panel(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let sections = match &self.info {
             Some(info) => self.sections(info, cx),
             None if self.busy.is_some() => Vec::new(),
             None => vec![self.examples(cx)],
         };
         let status = self.status(cx);
-        if !vertical {
-            let inner = theme::side_width() - 40.;
-            return div()
-                .id("side")
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(px(16.))
-                .pt(px(20.))
-                .w(px(theme::side_width()))
-                .h_full()
-                .bg(theme::surface())
-                .child(self.masthead())
-                .when(self.info.is_none(), |d| {
-                    d.child(self.path_field(focused, cx))
-                })
-                .child(
-                    div()
-                        .id("panel")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(
-                            div()
-                                .w(px(inner + 40.))
-                                .px(px(20.))
-                                .pb(px(24.))
-                                .flex()
-                                .flex_col()
-                                .children(status.map(|s| div().pb(px(12.)).child(s)))
-                                .children(sections),
-                        ),
-                );
-        }
-        // The first column is for the path and what went wrong: gone when there is neither.
-        let first = (self.info.is_none() || status.is_some()).then(|| {
-            div()
-                .id("band-search")
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(px(14.))
-                .w(px(COLUMN))
-                .h_full()
-                .pt(px(18.))
-                .pb(px(16.))
-                .border_r_1()
-                .border_color(theme::border())
-                .when(self.info.is_none(), |d| {
-                    d.child(self.path_field(focused, cx))
-                })
-                .children(status.map(|s| div().px(px(20.)).child(s)))
-        });
+        let inner = theme::side_width() - 40.;
         div()
             .id("side")
             .flex()
+            .flex_col()
             .flex_none()
-            .w_full()
-            .h(px(theme::band_height()))
+            .gap(px(16.))
+            .pt(px(20.))
+            .w(px(theme::side_width()))
+            .h_full()
             .bg(theme::surface())
-            .children(first)
+            .child(self.masthead())
+            .when(self.info.is_none(), |d| {
+                d.child(self.path_field(focused, cx))
+            })
             .child(
                 div()
                     .id("panel")
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
+                    .min_h_0()
                     .overflow_y_scroll()
-                    .child(div().flex().flex_wrap().items_start().pb(px(20.)).children(
-                        sections.into_iter().map(|section| {
-                            div().w(px(COLUMN)).px(px(20.)).pt(px(18.)).child(section)
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .w(px(inner + 40.))
+                            .px(px(20.))
+                            .pb(px(24.))
+                            .flex()
+                            .flex_col()
+                            .children(status.map(|s| div().pb(px(12.)).child(s)))
+                            .children(sections),
+                    ),
             )
     }
 
     /// The line between the panel and the view, which can be dragged to give one more
     /// room and the other less. A double-click puts it back.
-    fn divider(&self, vertical: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn divider(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let grip = div()
             .id("divider")
             .debug_selector(|| "divider".into())
             .absolute()
-            .when(vertical, |d| {
-                d.left_0()
-                    .right_0()
-                    .top(px(-3.))
-                    .h(px(7.))
-                    .cursor_row_resize()
-            })
-            .when(!vertical, |d| {
-                d.top_0()
-                    .bottom_0()
-                    .left(px(-3.))
-                    .w(px(7.))
-                    .cursor_col_resize()
-            })
+            .top_0()
+            .bottom_0()
+            .left(px(-3.))
+            .w(px(7.))
+            .cursor_col_resize()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     if e.click_count >= 2 {
                         theme::set_side_width(theme::SIDE_WIDTH);
-                        theme::set_band_height(theme::BAND_HEIGHT);
                         settings::change(cx, |_| {});
                         cx.notify();
                         return;
@@ -4205,8 +4181,8 @@ impl Viewer {
             } else {
                 theme::border()
             })
-            .when(vertical, |d| d.w_full().h(px(1.)))
-            .when(!vertical, |d| d.h_full().w(px(1.)))
+            .h_full()
+            .w(px(1.))
             .child(grip)
     }
 }
@@ -5251,15 +5227,8 @@ impl Viewer {
             .as_ref()
             .filter(|(tip, _)| !tip.lines.is_empty())?;
         let stage = self.stage_size(window);
-        let left = if theme::vertical() {
-            0.
-        } else {
-            theme::side_width() + 1.
-        };
-        let top = crate::ui::workspace::TOP
-            + self.shelves_height()
-            + if theme::vertical() { MASTHEAD } else { 0. };
-        let at = *at - point(px(left), px(top));
+        let top = crate::ui::workspace::TOP + self.shelves_height();
+        let at = *at - point(px(self.aside()), px(top));
         let mut tip = div().absolute();
         tip = if at.x > stage.width * 0.6 {
             tip.right(stage.width - at.x + px(14.))
@@ -5613,15 +5582,17 @@ impl Render for Viewer {
                 focused = false;
             }
         }
-        let vertical = theme::vertical();
-        let panel = self.panel(focused, vertical, cx).into_any_element();
-        let divider = self.divider(vertical, cx).into_any_element();
+        let panel = self.has_panel().then(|| {
+            let panel = self.panel(focused, cx).into_any_element();
+            [panel, self.divider(cx).into_any_element()]
+        });
         let shelves = self.info.clone().filter(|_| self.analysing);
         let shelves = shelves.map(|info| self.shelves(&info, cx).into_any_element());
         let sidebar = self
             .has_sidebar()
             .then(|| self.sidebar(cx).into_any_element());
         let stage = div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -5639,24 +5610,7 @@ impl Render for Viewer {
                     })
                     .children(sidebar),
             )
-            .into_any_element();
-        let parts = if vertical {
-            // The name of the app over the view, as a page's masthead is over its
-            // picture.
-            let masthead = div()
-                .flex_none()
-                .w_full()
-                .h(px(MASTHEAD))
-                .pt(px(13.))
-                .bg(theme::surface())
-                .border_b_1()
-                .border_color(theme::border())
-                .child(self.masthead())
-                .into_any_element();
-            vec![masthead, stage, divider, panel]
-        } else {
-            vec![panel, divider, stage]
-        };
+            .children(self.told(cx));
         div()
             .relative()
             .flex()
@@ -5686,11 +5640,11 @@ impl Render for Viewer {
             .child(
                 div()
                     .flex()
-                    .when(vertical, |d| d.flex_col())
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .children(parts),
+                    .children(panel.into_iter().flatten())
+                    .child(stage),
             )
             .children(
                 self.adding_card(cx)
@@ -5704,6 +5658,11 @@ impl Render for Viewer {
 
 #[cfg(test)]
 impl Viewer {
+    pub fn fail(&mut self, why: &'static str, cx: &mut Context<Self>) {
+        self.error = Some(why.into());
+        cx.notify();
+    }
+
     /// What the tests look at, in one line.
     pub fn seen(&self) -> Seen {
         Seen {

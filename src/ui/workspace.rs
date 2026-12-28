@@ -52,7 +52,7 @@ actions!(
         ZoomIn,
         ZoomOut,
         ToggleDark,
-        ToggleLayout,
+        TogglePanel,
         AdjustPlot,
         AddToGrid,
         ToggleFullScreen,
@@ -109,7 +109,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-=", ZoomIn, None),
         KeyBinding::new("secondary--", ZoomOut, None),
         KeyBinding::new("secondary-shift-d", ToggleDark, None),
-        KeyBinding::new("secondary-shift-l", ToggleLayout, None),
+        KeyBinding::new("secondary-shift-l", TogglePanel, None),
         KeyBinding::new("secondary-shift-a", AdjustPlot, None),
         KeyBinding::new("secondary-g", AddToGrid, None),
         KeyBinding::new("alt-secondary-0", ShowPlot(View::Grid), None),
@@ -215,12 +215,12 @@ pub fn menus() -> Vec<Menu> {
                     ToggleDark,
                 ),
                 MenuItem::action(
-                    if theme::vertical() {
-                        "Panel Beside the View"
+                    if theme::panel() {
+                        "Hide the Left Panel"
                     } else {
-                        "Panel Under the View"
+                        "Show the Left Panel"
                     },
-                    ToggleLayout,
+                    TogglePanel,
                 ),
                 MenuItem::action(
                     if theme::sidebar() {
@@ -319,10 +319,9 @@ impl Workspace {
         if !cx.has_global::<Settings>() {
             let settings = Settings::load();
             theme::set_dark(settings.dark);
-            theme::set_vertical(settings.vertical);
+            theme::set_panel(settings.panel);
             theme::set_sidebar(settings.sidebar);
             theme::set_side_width(settings.side_width);
-            theme::set_band_height(settings.band_height);
             cx.set_global(settings);
         }
         cx.set_menus(menus());
@@ -387,9 +386,9 @@ impl Workspace {
         self.redrawn(cx);
     }
 
-    /// Move the panel under the view, or back beside it.
-    fn toggle_layout(&mut self, cx: &mut Context<Self>) {
-        theme::set_vertical(!theme::vertical());
+    /// Put away the panel at the left, or bring it back.
+    fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        theme::set_panel(!theme::panel());
         self.redrawn(cx);
     }
 
@@ -411,14 +410,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The panel beside the view or under it, drawn as a little window with
-    /// the panel's side of it filled in.
-    fn layout_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let vertical = theme::vertical();
+    /// The panel at the left, there or not, as a little window with that side filled in.
+    fn panel_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = theme::panel();
         div()
-            .id("layout")
-            .debug_selector(|| "layout".into())
-            .group("layout")
+            .id("panel-toggle")
+            .debug_selector(|| "panel-toggle".into())
+            .group("panel-toggle")
             .flex_none()
             .mb(px(6.))
             .px(px(7.))
@@ -428,30 +426,29 @@ impl Workspace {
             .hover(|s| s.bg(theme::border()))
             .on_mouse_down(MouseButton::Left, swallow)
             .tooltip(move |_, cx| {
-                let side = if vertical { "beside" } else { "under" };
+                let what = if shown { "Hide" } else { "Show" };
                 let keys = theme::keys("⇧⌘L");
-                cx.new(|_| Tip(format!("Panel {side} the view  {keys}").into()))
+                cx.new(|_| Tip(format!("{what} the left panel  {keys}").into()))
                     .into()
             })
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_layout(cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx)))
             .child(
                 div()
                     .w(px(14.))
                     .h(px(11.))
                     .flex()
-                    .when(vertical, |d| d.flex_col_reverse())
                     .rounded(px(2.))
                     .border_1()
                     .border_color(theme::faint())
-                    .group_hover("layout", |s| s.border_color(theme::ink()))
+                    .group_hover("panel-toggle", |s| s.border_color(theme::ink()))
                     .overflow_hidden()
                     .child(
                         div()
                             .flex_none()
-                            .when(vertical, |d| d.w_full().h(px(4.)))
-                            .when(!vertical, |d| d.h_full().w(px(5.)))
+                            .h_full()
+                            .w(px(if shown { 5. } else { 1. }))
                             .bg(theme::faint())
-                            .group_hover("layout", |s| s.bg(theme::ink())),
+                            .group_hover("panel-toggle", |s| s.bg(theme::ink())),
                     ),
             )
     }
@@ -869,7 +866,7 @@ impl Workspace {
             // Dragging it moves the window.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(menus)
-            .child(self.layout_button(cx))
+            .child(self.panel_button(cx))
             .child(self.sidebar_button(cx))
             .child(self.theme_button(cx))
             .child(
@@ -891,10 +888,10 @@ impl Workspace {
         // The tabs begin where their plots do, beside the panel.
         const GAP: f32 = 2.;
         const LEFT: f32 = 4.;
-        let before = if theme::vertical() {
-            0.
-        } else {
+        let before = if self.active().read(cx).has_panel() {
             theme::side_width() - LEFT - GAP
+        } else {
+            0.
         };
         div()
             .id("tab-bar")
@@ -1266,7 +1263,7 @@ impl Render for Workspace {
                     .update(cx, |tab, cx| tab.focus_input(window, cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleDark, _, cx| this.toggle_theme(cx)))
-            .on_action(cx.listener(|this, _: &ToggleLayout, _, cx| this.toggle_layout(cx)))
+            .on_action(cx.listener(|this, _: &TogglePanel, _, cx| this.toggle_panel(cx)))
             .on_action(cx.listener(|this, _: &AdjustPlot, _, cx| this.toggle_sidebar(cx)))
             // Without data these have nothing to act on, and the menu bar shows them grey.
             .when(self.active().read(cx).is_ready(), |d| {
@@ -1705,6 +1702,27 @@ mod tests {
         assert!(theme::sidebar());
         assert_eq!(cx.debug_bounds("stage").unwrap(), before);
         until(&view, cx, "the plot", |_| true);
+
+        // So is the one at the left. What goes wrong is said over the plot then.
+        let tab = cx.debug_bounds("tab-0").unwrap();
+        click(cx, "panel-toggle");
+        let wide = cx.debug_bounds("stage").unwrap();
+        assert_eq!(wide.left(), px(0.));
+        assert_eq!(wide.right(), before.right());
+        assert!(cx.debug_bounds("tab-0").unwrap().left() < tab.left());
+        assert!(cx.debug_bounds("dismiss").is_none());
+        view.update(cx, |w, cx| {
+            w.active()
+                .update(cx, |tab, cx| tab.fail("It went wrong", cx))
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("dismiss").is_some());
+        click(cx, "dismiss");
+        assert_eq!(seen(&view, cx).error, None);
+        click(cx, "panel-toggle");
+        assert_eq!(cx.debug_bounds("stage").unwrap(), before);
+        assert_eq!(cx.debug_bounds("tab-0").unwrap(), tab);
+        until(&view, cx, "the plot beside the panel", |_| true);
 
         // A cluster is named; the names are a grouping of their own.
         name(cx, "group-0", "T cells");
@@ -3225,7 +3243,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_window_turns_dark_and_the_panel_goes_under(cx: &mut TestAppContext) {
+    fn the_window_turns_dark_and_keeps_its_panel_without_data(cx: &mut TestAppContext) {
         let (_, cx) = open(cx);
         click(cx, "theme");
         assert!(theme::dark());
@@ -3233,13 +3251,13 @@ mod tests {
         assert!(!theme::dark());
 
         let beside = cx.debug_bounds("stage").unwrap();
-        click(cx, "layout");
-        assert!(theme::vertical());
-        let above = cx.debug_bounds("stage").unwrap();
-        assert!(above.origin.x < beside.origin.x);
-        assert!(above.size.height < beside.size.height);
-        click(cx, "layout");
-        assert!(!theme::vertical());
+        // A file is opened from the panel, so it stays while there is none.
+        click(cx, "panel-toggle");
+        assert!(!theme::panel());
+        assert_eq!(cx.debug_bounds("stage").unwrap(), beside);
+        assert!(cx.debug_bounds("path-field").is_some());
+        cx.simulate_keystrokes("secondary-shift-l");
+        assert!(theme::panel());
     }
 
     #[gpui::test]

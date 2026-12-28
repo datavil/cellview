@@ -41,35 +41,34 @@ pub fn set_dark(dark: bool) {
     DARK.with(|d| d.store(dark, Ordering::Relaxed));
 }
 
-/// Whether the panel sits under the view rather than beside it, for
-/// tall windows. A layout rather than a colour, but switched and kept the
-/// same way as the page.
+/// Whether the panel at the left of the view is shown. A layout rather than a colour, but
+/// switched and kept the same way as the page.
 #[cfg(not(test))]
-static VERTICAL: AtomicBool = AtomicBool::new(false);
+static PANEL: AtomicBool = AtomicBool::new(true);
 
 #[cfg(test)]
 thread_local! {
-    static VERTICAL: AtomicBool = const { AtomicBool::new(false) };
+    static PANEL: AtomicBool = const { AtomicBool::new(true) };
 }
 
 #[cfg(not(test))]
-pub fn vertical() -> bool {
-    VERTICAL.load(Ordering::Relaxed)
+pub fn panel() -> bool {
+    PANEL.load(Ordering::Relaxed)
 }
 
 #[cfg(not(test))]
-pub fn set_vertical(vertical: bool) {
-    VERTICAL.store(vertical, Ordering::Relaxed);
+pub fn set_panel(shown: bool) {
+    PANEL.store(shown, Ordering::Relaxed);
 }
 
 #[cfg(test)]
-pub fn vertical() -> bool {
-    VERTICAL.with(|d| d.load(Ordering::Relaxed))
+pub fn panel() -> bool {
+    PANEL.with(|d| d.load(Ordering::Relaxed))
 }
 
 #[cfg(test)]
-pub fn set_vertical(vertical: bool) {
-    VERTICAL.with(|d| d.store(vertical, Ordering::Relaxed));
+pub fn set_panel(shown: bool) {
+    PANEL.with(|d| d.store(shown, Ordering::Relaxed));
 }
 
 /// Whether the panel that adjusts the plot is shown at the right of the view.
@@ -101,12 +100,9 @@ pub fn set_sidebar(shown: bool) {
     SIDEBAR.with(|d| d.store(shown, Ordering::Relaxed));
 }
 
-/// How wide the panel is beside the view, and how tall its band is
-/// under it, as dragged by the divider. Shared by every tab.
+/// How wide the panel is, as dragged by the divider. Shared by every tab.
 pub const SIDE_WIDTH: f32 = 320.0;
-pub const BAND_HEIGHT: f32 = 300.0;
 static SIDE: AtomicU32 = AtomicU32::new(SIDE_WIDTH.to_bits());
-static BAND: AtomicU32 = AtomicU32::new(BAND_HEIGHT.to_bits());
 
 pub fn side_width() -> f32 {
     f32::from_bits(SIDE.load(Ordering::Relaxed))
@@ -114,14 +110,6 @@ pub fn side_width() -> f32 {
 
 pub fn set_side_width(w: f32) {
     SIDE.store(w.clamp(SIDE_WIDTH, 640.0).to_bits(), Ordering::Relaxed);
-}
-
-pub fn band_height() -> f32 {
-    f32::from_bits(BAND.load(Ordering::Relaxed))
-}
-
-pub fn set_band_height(h: f32) {
-    BAND.store(h.clamp(140.0, 1200.0).to_bits(), Ordering::Relaxed);
 }
 
 const fn hsla(h: f32, s: f32, l: f32, a: f32) -> Hsla {
