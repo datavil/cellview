@@ -210,7 +210,11 @@ impl Viewer {
         let row = || div().flex().flex_wrap().items_center().gap(px(6.));
         let find = |cx: &mut Context<Self>| {
             row().child(
-                secondary("find-active", "Find what is active")
+                secondary(
+                    "find-active",
+                    "Find what is active",
+                    "Tell from the genes it moves how active each is in a group, against the other cells",
+                )
                     .on_click(cx.listener(|this, _, _, cx| this.find_active(false, cx))),
             )
         };
@@ -234,15 +238,21 @@ impl Viewer {
                 .child(
                     row()
                         .child(
-                            secondary("get-genes", "Download it")
-                                .on_click(cx.listener(|this, _, _, cx| this.find_active(true, cx))),
+                            secondary(
+                                "get-genes",
+                                "Download it",
+                                "Download the table once, and look for what is active",
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.find_active(true, cx))),
                         )
-                        .child(secondary("no-genes", "Not now").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.activity.forget();
-                                cx.notify();
-                            },
-                        ))),
+                        .child(
+                            secondary("no-genes", "Not now", "Go on without the table").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.activity.forget();
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
                 ),
             State::Failed(why) => body
                 .child(find(cx))
@@ -338,6 +348,7 @@ impl Viewer {
                     .text_size(px(10.5))
                     .child(format!("{:+.1}", activity.by)),
             )
+            .tooltip(tip("Colour the cells by how active it is in each"))
             .on_click(cx.listener(move |this, _, _, cx| match &column {
                 Some(column) => this.show_column(column.clone(), cx),
                 None => this.change_active("show_active", key.clone(), name.clone(), cx),
@@ -368,6 +379,7 @@ impl Viewer {
                 .when_some(column, |d, column| {
                     d.cursor_pointer()
                         .hover(|s| s.bg(theme::sunken()))
+                        .tooltip(tip("Colour the cells by it"))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.show_column(column.clone(), cx)),
                         )
@@ -388,6 +400,7 @@ impl Viewer {
                         .cursor_pointer()
                         .hover(|s| s.text_color(theme::ink()))
                         .child("×")
+                        .tooltip(tip("Take this column away"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.change_active("drop_active", key.clone(), name.clone(), cx)

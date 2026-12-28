@@ -1,7 +1,7 @@
 //! What is behind the plots of the analysis: the code its settings write, how Cytoplex would
 //! run it, what the data are made of, what was done in words for a paper, and the run before. Each is read in a window of its own over the stage.
 //! The steps that choose the cells and the clusters are pages too, drawn by `cells` and `clusters`.
-//! They are opened from the panel, as the questions of `questions` are, and not from the list of plots.
+//! They are opened from the panel, as the questions of `questions` are, and not from the menu of the others.
 
 use super::*;
 use crate::data::Part;
@@ -113,36 +113,55 @@ impl Viewer {
             .filter(|page| self.analysing && self.busy.is_none() && self.has_page(*page))
     }
 
-    /// The ways to what is behind the steps, under the plots beside the view.
-    pub(super) fn pages(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        Page::ALL
-            .into_iter()
-            .filter(|page| !page.is_in_panel() && self.has_page(*page))
-            .map(|page| {
-                let standing = if self.page() == Some(page) {
-                    Standing::Shown
-                } else {
-                    Standing::Drawn
+    /// The menu of what is behind the steps, and the one read now.
+    pub(super) fn report(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let there = |page: &Page| !page.is_in_panel() && self.has_page(*page);
+        let pages: Vec<_> = Page::ALL.into_iter().filter(there).collect();
+        if pages.is_empty() {
+            return None;
+        }
+        let name = match self.page().filter(there) {
+            Some(page) => format!("Report: {} ▾", page.label()),
+            None => "Report ▾".into(),
+        };
+        let says = "Read what was done: the code, the plan, the data and the methods in words";
+        Some(
+            self.pill_with_menu(Dropdown::Report, "report", name, says, cx, |this, cx| {
+                let line = |page: Page| {
+                    let id = SharedString::from(format!("view-{}", page.key()));
+                    item(id, page.label(), this.page() == Some(page))
+                        .child(label(page.about()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.finish_editing(cx);
+                            this.open = None;
+                            this.reading = Some(page);
+                            cx.notify();
+                        }))
+                        .into_any_element()
                 };
-                let id = format!("view-{}", page.key());
-                plot_row(SharedString::from(id.clone()), page.label(), standing)
-                    .when(standing == Standing::Shown, chosen)
-                    .debug_selector(move || id)
-                    .tooltip(tip(page.about()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.finish_editing(cx);
-                        this.reading = Some(page);
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            })
-            .collect()
+                pages.into_iter().map(line).collect()
+            }),
+        )
+    }
+
+    /// The bar under a page, which leads back to the plots and on to the other pages.
+    pub(super) fn bar_under(&self, page: Page, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let info = self.info.clone()?;
+        let mut pills = vec![self.plot_icons(&info, cx)];
+        pills.extend(self.report(cx));
+        let behind = if page.is_in_panel() {
+            theme::page()
+        } else {
+            theme::bar()
+        };
+        let bar = div().flex_none().flex().justify_center().bg(behind);
+        Some(bar.px(px(16.)).pb(px(10.)).pt(px(4.)).child(group(pills)))
     }
 
     pub(super) fn behind(&self, page: Page, cx: &mut Context<Self>) -> gpui::AnyElement {
         let copy = |id, name, text: &str| {
             let text = text.to_string();
-            secondary(id, name).on_click(move |_, _, cx| {
+            secondary(id, name, "Copy it, to paste elsewhere").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
             })
         };
@@ -215,6 +234,7 @@ impl Viewer {
             .flex()
             .bg(theme::bar())
             .p(px(22.))
+            .pb(px(12.))
             .child(
                 div()
                     .flex_1()
@@ -241,12 +261,6 @@ impl Viewer {
             )
             .into_any_element()
     }
-}
-
-/// The row of what is shown, in a list that is part of the view: marked, and not as loud as
-/// the button that runs the analysis.
-pub(super) fn chosen(row: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
-    row.bg(theme::ink().opacity(0.08)).text_color(theme::ink())
 }
 
 /// The stages of a plan from the first to the last, each in a box with the steps that run

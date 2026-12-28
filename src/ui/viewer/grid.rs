@@ -1,6 +1,5 @@
 //! Several plots in one picture: what is in it, and the parts of the window to change it.
 
-use super::behind::chosen;
 use super::*;
 
 /// How many plots a grid takes, as the engine does.
@@ -187,6 +186,11 @@ impl Viewer {
                     .text_color(theme::muted())
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                    .tooltip(tip(if blank {
+                        "Choose the plot for this place"
+                    } else {
+                        "Change the settings of this plot"
+                    }))
                     .child(first)
                     .children(then.map(|why| {
                         div()
@@ -421,46 +425,7 @@ impl Viewer {
         cx.notify();
     }
 
-    // -- beside the view -------------------------------------------------------------
-
-    /// The plots the settings of the analysis are judged by, one below the other beside the view,
-    /// and under them what is behind the analysis.
-    pub(super) fn shelves(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
-        let head = |text: &str| div().px(px(8.)).pb(px(5.)).child(label(spaced(text)));
-        let list = || div().flex().flex_col().gap(px(2.));
-        let pages = self.pages(cx);
-        // As what it is beside, so that the two are one.
-        let behind = match self.page() {
-            Some(page) if !page.is_in_panel() => theme::bar(),
-            _ => theme::page(),
-        };
-        div()
-            .id("plots")
-            .debug_selector(|| "plots".into())
-            .flex_none()
-            .w(px(SHELVES))
-            .h_full()
-            .flex()
-            .flex_col()
-            .px(px(9.))
-            .py(px(12.))
-            .bg(behind)
-            .overflow_y_scroll()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.open = None;
-                    this.listing = false;
-                    cx.notify();
-                }),
-            )
-            .child(head("PLOTS"))
-            .child(list().children(self.shelf_plots(info, cx)))
-            .when(!pages.is_empty(), |d| {
-                d.child(head("DETAILS").pt(px(18.)))
-                    .child(list().children(pages))
-            })
-    }
+    // -- the plots of the analysis ---------------------------------------------------
 
     /// The embeddings there are, and the two an analysis makes, with whether each is there.
     fn maps(info: &Info) -> Vec<(String, bool)> {
@@ -474,53 +439,85 @@ impl Viewer {
         maps
     }
 
-    fn shelf_plots(&self, info: &Info, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let row = |id: String, name: String, view, embedding: Option<&str>, out| {
+    /// The plots the settings of the analysis are judged by, as pictures in the bar under the
+    /// view, in the order the steps are taken.
+    pub(super) fn plot_icons(&self, info: &Info, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let button = |id: String,
+                      icon,
+                      name: String,
+                      view,
+                      embedding: Option<&str>,
+                      says,
+                      out: Option<_>| {
             let shown = self.page().is_none()
                 && self.view == view
                 && (view != View::Embedding || self.embedding.as_deref() == embedding);
-            let standing = match out {
-                Some(_) => Standing::Out,
-                None if shown => Standing::Shown,
-                None if self.drawn.contains(&drawn_key(view, embedding)) => Standing::Drawn,
-                None => Standing::New,
+            let color = match out {
+                Some(_) => theme::faint(),
+                None if shown => theme::on_ink(),
+                None => theme::muted(),
             };
-            plot_row(SharedString::from(id.clone()), name, standing)
-                .when(shown, chosen)
+            div()
+                .id(SharedString::from(id.clone()))
                 .debug_selector(move || id)
-                .tooltip(tip(out.unwrap_or(view.tip())))
-        };
-        let mut maps: Vec<gpui::AnyElement> = Vec::new();
-        for (name, there) in Self::maps(info) {
-            let why = (!there).then_some("Run the analysis first");
-            let title = clip(&embedding_label(&name), 22);
-            maps.push(
-                row(
-                    format!("view-{name}"),
-                    title,
-                    View::Embedding,
-                    Some(&name),
-                    why,
-                )
-                .when(there, |d| {
-                    d.on_click(
-                        cx.listener(move |this, _, _, cx| this.show_embedding(name.clone(), cx)),
-                    )
+                .px(px(7.))
+                .py(px(4.))
+                .rounded(px(5.))
+                .when(shown, |d| d.bg(theme::ink()))
+                .when(!shown && out.is_none(), |d| {
+                    d.cursor_pointer().hover(|s| s.bg(theme::sunken()))
                 })
-                .into_any_element(),
-            );
-        }
+                .when(out.is_some(), |d| d.opacity(0.6))
+                .tooltip(named_tip(name, out.unwrap_or(says)))
+                .child(crate::icons::icon(icon, 16., color))
+        };
         let views = JUDGED_BY.into_iter().filter(|v| *v != View::Embedding);
         let plots: Vec<_> = views
             .map(|view| {
                 let (id, name) = (format!("view-{}", view.key()), view.label().to_string());
-                row(id, name, view, None, self.why_not(view))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
-                    .into_any_element()
+                button(
+                    id,
+                    view.key(),
+                    name,
+                    view,
+                    None,
+                    view.tip(),
+                    self.why_not(view),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
+                .into_any_element()
             })
             .collect();
-        // In the order the steps are taken.
-        plots.into_iter().chain(maps).collect()
+        let mut maps = Self::maps(info);
+        maps.sort_by_key(|(name, _)| !name.contains("pca"));
+        let maps = maps.into_iter().map(|(name, there)| {
+            let says = match name.contains("pca") {
+                true => "The cells along the components they differ most in",
+                false => "Every cell, near those like it",
+            };
+            let why = (!there).then_some("Run the analysis first");
+            button(
+                format!("view-{name}"),
+                map_icon(&name),
+                embedding_label(&name),
+                View::Embedding,
+                Some(&name),
+                says,
+                why,
+            )
+            .when(there, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| this.show_embedding(name.clone(), cx)))
+            })
+            .into_any_element()
+        });
+        div()
+            .debug_selector(|| "plots".into())
+            .flex()
+            .flex_wrap()
+            .gap(px(1.))
+            .children(plots)
+            .children(maps)
+            .into_any_element()
     }
 
     /// Whether the tab has no plot yet.
@@ -600,6 +597,9 @@ impl Viewer {
                         .children((0..rows).map(|_| row())),
                 )
                 .child(format!("{rows} × {columns}"))
+                .tooltip(tip(
+                    "Start with these empty cells, and choose a plot for each",
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| this.start_grid(rows, columns, cx)))
         });
         div()
@@ -662,11 +662,7 @@ impl Viewer {
                     Vec::new()
                 };
                 let maps = maps.into_iter().map(|(name, there)| {
-                    let icon = if name.contains("pca") {
-                        "pca"
-                    } else {
-                        "embedding"
-                    };
+                    let icon = map_icon(&name);
                     let title = clip(&embedding_label(&name), 18);
                     entry(
                         &name.clone(),
@@ -791,8 +787,8 @@ impl Viewer {
                 "Take it out, and leave its cell empty"
             };
             let buttons = [
-                (format!("up-{i}"), "↑", "Earlier"),
-                (format!("down-{i}"), "↓", "Later"),
+                (format!("up-{i}"), "↑", "Move it one place earlier"),
+                (format!("down-{i}"), "↓", "Move it one place later"),
                 (format!("remove-{i}"), "×", takes),
             ];
             let buttons = buttons
@@ -828,6 +824,7 @@ impl Viewer {
                         .child(clip(&look_name(look), 26)),
                 )
                 .children(buttons)
+                .tooltip(tip("Change the settings of this plot alone"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.finish_editing(cx);
                     this.open = None;
@@ -845,6 +842,9 @@ impl Viewer {
                     .id("whole-grid")
                     .debug_selector(|| "whole-grid".into())
                     .child("The whole grid")
+                    .tooltip(tip(
+                        "Change what all the plots share, and how they are laid out",
+                    ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.finish_editing(cx);
                         this.open = None;
@@ -865,9 +865,8 @@ impl Viewer {
                 };
                 d.child(
                     div().flex().pt(px(6.)).child(
-                        secondary("change-panel", name)
+                        secondary("change-panel", name, about)
                             .text_size(px(11.))
-                            .tooltip(tip(about))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.finish_editing(cx);
                                 if blank {
@@ -880,5 +879,14 @@ impl Viewer {
                 )
             })
             .into_any_element()
+    }
+}
+
+/// The picture of a map of the cells, by its name.
+fn map_icon(name: &str) -> &'static str {
+    if name.contains("pca") {
+        "pca"
+    } else {
+        "embedding"
     }
 }

@@ -14,6 +14,18 @@ const FORMATS: [(&str, &str); 7] = [
     ("HTML", "plot.html"),
     ("ggrs", "plot.ggrs"),
 ];
+/// What each format is good for.
+fn says_format(name: &str) -> &'static str {
+    match name {
+        "PNG" => "A picture that keeps every detail. Good for slides and the web",
+        "JPEG" => "A small picture, not as sharp around text and lines",
+        "TIFF" => "A picture as many journals ask for it",
+        "SVG" => "Drawn in lines, sharp at any size. Can be edited in Illustrator or Inkscape",
+        "PDF" => "Drawn in lines, sharp at any size. Good for papers and print",
+        "HTML" => "A page for the browser, with what is said under the pointer",
+        _ => "The plot itself, to open and change in Python with ggrust",
+    }
+}
 /// Dots to the inch, and what they are for.
 const RESOLUTIONS: [(u32, &str); 5] = [
     (72, "72, draft"),
@@ -388,6 +400,7 @@ impl Viewer {
                 i == choice.format,
             )
             .debug_selector(move || id)
+            .tooltip(tip(says_format(name)))
             .on_click(cx.listener(move |this, _, _, cx| this.change_export(|c| c.format = i, cx)))
         });
         let mut formats: Vec<_> = formats.collect();
@@ -406,6 +419,11 @@ impl Viewer {
             .hover(|s| s.text_color(theme::ink()))
             .child("Advanced")
             .child(if choice.advanced { "−" } else { "+" })
+            .tooltip(tip(if choice.advanced {
+                "Fold these settings away"
+            } else {
+                "Colours, background and proportions"
+            }))
             .on_click(
                 cx.listener(|this, _, _, cx| this.change_export(|c| c.advanced = !c.advanced, cx)),
             );
@@ -541,11 +559,13 @@ impl Viewer {
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(secondary("export-cancel", "Cancel").on_click(
-                        cx.listener(|this, _, window, cx| this.stop_exporting(window, cx)),
-                    ))
                     .child(
-                        primary("export", "Export…")
+                        secondary("export-cancel", "Cancel", "Close this without saving").on_click(
+                            cx.listener(|this, _, window, cx| this.stop_exporting(window, cx)),
+                        ),
+                    )
+                    .child(
+                        primary("export", "Export…", "Choose where to save the picture")
                             .when(too_large, |d| d.opacity(0.4))
                             .on_click(cx.listener(|this, _, _, cx| this.export_now(cx))),
                     ),
@@ -669,6 +689,7 @@ impl Viewer {
                 .cursor_text()
                 .hover(|s| s.bg(theme::sunken()))
                 .child(choice.show(figure))
+                .tooltip(tip("Press to type a size"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.finish_editing(cx);
                     this.edit(Editing::Export(figure), window, cx)

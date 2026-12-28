@@ -39,6 +39,8 @@ Every file says at its head what it is for. Beyond that:
   them unless asked, but do not close the way to them needlessly.
 - Never change a file the user opened. Results go in the cache folder.
 - Never block the main thread. Slow work goes to the engine or `cx.background_executor()`.
+- What can be pressed says what it does while the pointer rests on it, in a sentence or a few words
+  (`tip` in `parts.rs`). A new option of a plot has its sentence in `ABOUT` of `cellview_options.py`.
 - A `RenderImage` that is replaced, or comes too late, goes through `window.drop_image`, or
   memory climbs with every plot (`stale` in `viewer.rs`).
 - Files are written beside their place and moved there when whole.
@@ -76,8 +78,8 @@ Every file says at its head what it is for. Beyond that:
   writes, one for each column that has any. What each is called only the engine knows, as a file can
   have the name already: the window reads it from `named`.
 - The steps of the analysis are listed in the panel by `steps.rs`, by the name of what is done (Filtering,
-  Clustering), each with its settings. The list beside the view has the plots, and
-  under them the pages about the analysis. A new setting goes in the step that
+  Clustering), each with its settings. The bar under the view has the plots, as
+  icons (`plot_icons`), and the pages about the analysis in the menu Report. A new setting goes in the step that
   uses it, and in `marks`, or the step does not say that it changed.
 - The step that chooses the cells (`cells.rs`) asks the engine for `measures` once for the data and for
   `lost` as a line moves, one question at a time. Both only compare numbers measured before: nothing

@@ -7,11 +7,13 @@ use gpui::{
 
 use crate::theme;
 
-/// One choice of a row over the view: filled while it is the one in use.
+/// One choice of a row over the view: filled while it is the one in use. As every button, it
+/// `says` what it does while the pointer rests on it.
 pub fn pill(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     active: bool,
+    says: impl Into<SharedString>,
 ) -> Stateful<gpui::Div> {
     div()
         .id(id)
@@ -26,55 +28,8 @@ pub fn pill(
             d.text_color(theme::muted())
                 .hover(|s| s.bg(theme::sunken()).text_color(theme::text()))
         })
+        .tooltip(tip(says.into()))
         .child(label.into())
-}
-
-/// How a plot of the list stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Standing {
-    /// On the stage now.
-    Shown,
-    /// Drawn before: bold.
-    Drawn,
-    /// Can be drawn, and was not yet: pale.
-    New,
-    /// Cannot be drawn of the data as they are: paler, and not to be pressed.
-    Out,
-}
-
-/// A plot of the list beside the view.
-pub fn plot_row(
-    id: impl Into<gpui::ElementId>,
-    name: impl Into<SharedString>,
-    standing: Standing,
-) -> Stateful<gpui::Div> {
-    use gpui::FontWeight;
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(8.))
-        .py(px(3.))
-        .rounded(px(5.))
-        .text_size(px(11.5))
-        .whitespace_nowrap()
-        .map(|d| match standing {
-            Standing::Shown => d
-                .cursor_pointer()
-                .bg(theme::ink())
-                .text_color(theme::on_ink())
-                .font_weight(FontWeight::SEMIBOLD),
-            Standing::Drawn => d
-                .cursor_pointer()
-                .text_color(theme::ink())
-                .font_weight(FontWeight::SEMIBOLD)
-                .hover(|s| s.bg(theme::sunken())),
-            Standing::New => d
-                .cursor_pointer()
-                .text_color(theme::faint())
-                .hover(|s| s.bg(theme::sunken()).text_color(theme::text())),
-            Standing::Out => d.text_color(theme::faint()).opacity(0.5),
-        })
-        .child(name.into())
 }
 
 /// A row of pills on a card of its own.
@@ -95,29 +50,66 @@ pub fn group(children: Vec<gpui::AnyElement>) -> gpui::Div {
         .children(children)
 }
 
-/// A one-line label on a dark ground, for hover hints.
-pub struct Tip(pub SharedString);
+/// What is said of a button while the pointer rests on it: what it is called where it has only
+/// a picture, and what it does.
+struct Tip {
+    name: Option<SharedString>,
+    about: SharedString,
+}
+
+/// About as many letters as fit on a line of a tip. What is longer goes over several.
+const TIP_LINE: usize = 46;
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px(px(7.))
-            .py(px(3.))
-            .rounded(px(5.))
+            .debug_selector(|| "tip".into())
+            .px(px(8.))
+            .py(px(4.))
+            // gpui asks for the least width there can be, so one that wraps needs its own.
+            .when(self.about.chars().count() > TIP_LINE, |d| d.w(px(270.)))
+            .rounded(px(6.))
             .bg(theme::ink())
-            .text_size(px(10.5))
+            .shadow_md()
+            .text_size(px(11.))
+            .line_height(px(15.))
             .text_color(theme::on_ink())
-            .child(self.0.clone())
+            .children(
+                self.name
+                    .clone()
+                    .map(|name| div().font_weight(gpui::FontWeight::SEMIBOLD).child(name)),
+            )
+            .child(self.about.clone())
     }
 }
 
-pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
-    let text = text.into();
-    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+pub fn tip(about: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    let about = about.into();
+    move |_, cx| {
+        let about = about.clone();
+        cx.new(|_| Tip { name: None, about }).into()
+    }
+}
+
+/// The tip of a button that is only a picture.
+pub fn named_tip(
+    name: impl Into<SharedString>,
+    about: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    let (name, about) = (Some(name.into()), about.into());
+    move |_, cx| {
+        let (name, about) = (name.clone(), about.clone());
+        cx.new(|_| Tip { name, about }).into()
+    }
 }
 
 /// A menu title in the top bar. Filled while its menu is open.
-pub fn tab(id: &'static str, text: &'static str, open: bool) -> Stateful<gpui::Div> {
+pub fn tab(
+    id: &'static str,
+    text: &'static str,
+    open: bool,
+    says: &'static str,
+) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || format!("menu-{id}"))
@@ -128,8 +120,10 @@ pub fn tab(id: &'static str, text: &'static str, open: bool) -> Stateful<gpui::D
         .text_size(px(11.5))
         .cursor_pointer()
         .when(open, |d| d.bg(theme::sunken()).text_color(theme::ink()))
+        // Its menu would be under what is said of it.
         .when(!open, |d| {
-            d.text_color(theme::muted())
+            d.tooltip(tip(says))
+                .text_color(theme::muted())
                 .hover(|s| s.bg(theme::sunken()).text_color(theme::text()))
         })
         .child(text)
@@ -279,7 +273,11 @@ pub fn label(text: impl Into<SharedString>) -> impl IntoElement {
 }
 
 /// The button of the thing most likely wanted next.
-pub fn primary(id: &'static str, text: impl Into<SharedString>) -> Stateful<gpui::Div> {
+pub fn primary(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    says: impl Into<SharedString>,
+) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -291,11 +289,16 @@ pub fn primary(id: &'static str, text: impl Into<SharedString>) -> Stateful<gpui
         .text_color(theme::on_ink())
         .cursor_pointer()
         .hover(|s| s.opacity(0.86))
+        .tooltip(tip(says.into()))
         .child(text.into())
 }
 
 /// An action beside the primary one: same size, outlined rather than filled.
-pub fn secondary(id: &'static str, text: impl Into<SharedString>) -> Stateful<gpui::Div> {
+pub fn secondary(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    says: impl Into<SharedString>,
+) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())
@@ -308,6 +311,7 @@ pub fn secondary(id: &'static str, text: impl Into<SharedString>) -> Stateful<gp
         .text_color(theme::muted())
         .cursor_pointer()
         .hover(|s| s.bg(theme::sunken()).text_color(theme::text()))
+        .tooltip(tip(says.into()))
         .child(text.into())
 }
 

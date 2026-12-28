@@ -854,6 +854,18 @@ impl Shelf {
         }
     }
 
+    pub fn about(self) -> &'static str {
+        match self {
+            Shelf::Plot => "What is drawn, layer by layer, and from which values",
+            Shelf::Scales => {
+                "Where the axes and colours start and end, and how values are spread on them"
+            }
+            Shelf::Labels => "The titles, and what is said of a mark under the pointer",
+            Shelf::Style => "The size of the plot, its text, legend and theme",
+            Shelf::Code => "Arguments and layers typed as Python",
+        }
+    }
+
     pub fn from_name(name: &str) -> Option<Shelf> {
         Self::ALL.into_iter().find(|s| s.name() == name)
     }
@@ -863,6 +875,8 @@ impl Shelf {
 pub struct Opt {
     pub key: String,
     pub label: String,
+    /// What it does, in a sentence.
+    pub about: Option<String>,
     pub kind: OptKind,
     /// What it is unless it is changed. Null where the plot works it out.
     pub default: Value,

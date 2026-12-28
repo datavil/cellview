@@ -120,15 +120,20 @@ impl Viewer {
                     actions
                         .when(start.is_some(), |d| {
                             d.child(
-                                secondary("order-cells", "Put the cells in order")
-                                    .tooltip(tip(
-                                        "Diffusion pseudotime: how far each cell is from the one in the middle of that group, by steps from neighbour to neighbour",
-                                    ))
+                                secondary(
+                                    "order-cells",
+                                    "Put the cells in order",
+                                    "Diffusion pseudotime: how far each cell is from the one in the middle of that group, by steps from neighbour to neighbour",
+                                )
                                     .on_click(cx.listener(|this, _, _, cx| this.order_cells(cx))),
                             )
                         })
                         .when(made.is_some(), |d| {
-                            d.child(secondary("drop-order", "Remove").on_click(cx.listener(
+                            d.child(secondary(
+                                "drop-order",
+                                "Remove",
+                                "Take the order of the cells away",
+                            ).on_click(cx.listener(
                                 |this, _, _, cx| this.ask_for_order("drop_order", json!({}), cx),
                             )))
                         })

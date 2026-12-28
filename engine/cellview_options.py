@@ -197,10 +197,127 @@ SHELVES = {
 }
 
 
+# What each option does, by its label: said in the window while the pointer rests on it.
+# X stands for either axis.
+ABOUT = {
+    "Against": "The condition the others are compared with, such as the control",
+    "Also show": "More to say of a cell under the pointer: columns or genes, with commas between them",
+    "Arguments of the plot": "Anything else its function takes, typed as in Python",
+    "At": "The sides of the plot the ticks are drawn on",
+    "Bins": "How many bars the values are counted in. More shows finer detail, and more noise",
+    "Box inside": "A narrow box in each violin, with the median and the quartiles",
+    "Caption": "A small line under the plot, for a source or a note",
+    "Cells a sample needs": "A sample with fewer cells of the group is left out, as its counts say little",
+    "Colour": "The colour this layer is drawn in",
+    "Colour from": "Values at or under this all get the first colour",
+    "Colour scale": "How values become colours. A log shows differences among the low ones",
+    "Colour to": "Values at or over this all get the last colour, so that a few high ones do not pale the rest",
+    "Coloured by": "The figure of each group its colour stands for",
+    "Columns": "How many plots are beside each other in a row",
+    "Columns wide": "How many columns of the grid this plot takes",
+    "Compare": "The condition that is looked at",
+    "Component across": "The component along the horizontal axis",
+    "Component up": "The component along the vertical axis",
+    "Components": "How many principal components are drawn",
+    "Conditions": "The column that says which condition a sample is of",
+    "Confidence band": "The range the line is likely to lie in, at 95%",
+    "Correlation": "Writes how closely the two follow each other, and its p-value",
+    "Cut at the ends": "Ends each violin at its lowest and highest cell. Off, it is smoothed past them",
+    "Cutoff lines": "The cutoffs of the filtering, as lines over the plot",
+    "Decimals": "How many digits after the point are said under the pointer",
+    "Densities beside": "How the cells are spread along each axis, drawn at the edges",
+    "Density contours": "Lines around where the cells are most crowded",
+    "Dot size": "Makes all dots larger or smaller. How they compare stays the same",
+    "Drawn as": "The shape each cell's value is drawn in",
+    "Expressed above": "A cell counts as expressing a gene when its value is over this",
+    "Fade by rank": "The strongest markers in full colour, and the others paler by their rank",
+    "Fill": "The colour inside the shape",
+    "Fold change": "How large a log fold change must be for a gene to be marked",
+    "Frame": "A box around the plot",
+    "Gap across": "The room between plots that are side by side",
+    "Gap down": "The room between plots that are one above the other",
+    "Genes": "How many genes are shown",
+    "Genes a group": "How many of the best markers of each group are shown",
+    "Grid lines": "Faint lines behind the plot, to read values by",
+    "Group bars": "A coloured bar beside the cells of each group",
+    "Groups": "How bars of several groups share a place",
+    "Halo width": "The light edge around each name, which keeps it readable over the cells. 0 is none",
+    "Joined by a line": "Joins the genes of a group from the first to the last",
+    "Layers to add": "Any layer, scale or theme of ggrust or Cellestial, added with a +",
+    "Legend": "Where the key to the colours is, or none",
+    "Letters": "A letter on each plot, as figures in papers have",
+    "Levels": "How many contour lines are drawn",
+    "Line": "Whether the line is solid, dashed or dotted",
+    "Line at X": "A straight line across the plot at this value",
+    "Line up the panels": "Puts the axes of the plots in line with each other",
+    "Lines between": "Lines that part the groups",
+    "Mark the mean": "A mark at the mean of each group",
+    "Method": "How the correlation is measured. Spearman and Kendall go by ranks, so outliers weigh less",
+    "Name size": "How large the names of the genes are written",
+    "Name the groups": "Writes which group each set of genes marks",
+    "Named genes": "How many of the strongest genes have their name written",
+    "Names on cells": "Writes the name of each group over its cells",
+    "Notches": "A narrow waist at the median. Where those of two boxes do not overlap, the medians likely differ",
+    "Number them": "Writes the number of each component at its point",
+    "One scale for all": "Gives every group the same axis, so that they can be compared",
+    "Only above": "Leaves out cells with a value at or under this, such as those with none of the gene",
+    "Opacity": "Lower lets what is behind show through, where points lie on each other",
+    "Outline": "The colour of the edge",
+    "Outline the cells": "A dark rim around the cells as a whole, to set them off from the page",
+    "Overlap": "How far each ridge reaches over the one above it",
+    "P-value": "How small the adjusted p-value must be for a gene to be marked",
+    "Paired by sample": "Compares each donor with itself, where every one is in both conditions",
+    "Point size": "How large each cell is drawn. Smaller helps where there are many",
+    "Points": "Draws every cell as a point",
+    "Quartile lines": "Lines at the median and at a quarter of the cells from either end",
+    "Read from": "The layer of the file the values are read from, such as counts or logarithms",
+    "Reverse colours": "The first colour for the highest values, in place of the lowest",
+    "Rows tall": "How many rows of the grid this plot takes",
+    "Same unit both ways": "One step across is as long as one step up, so that shapes are not stretched",
+    "Samples": "The column that says which sample a cell is from",
+    "Scale to 0–1": "Stretches each to run from 0 to 1, to compare patterns and not amounts",
+    "Shape": "The shape of the mark",
+    "Share equal legends": "One legend for plots that have the same",
+    "Show on hover": "Says what a mark is while the pointer is on it",
+    "Size": "How large it is drawn",
+    "Size of text and marks": "Makes the text, points and lines of all plots larger or smaller",
+    "Smoothing": "Higher gives a smoother shape, lower follows the cells more closely",
+    "Split by": "One plot for each group of this column, side by side",
+    "Subtitle": "A smaller line under the title",
+    "Swap the axes": "Turns the plot on its side, which leaves room for long names",
+    "Test": "How the groups are compared. By ranks does not ask for values that are spread evenly",
+    "Test the groups": "Writes the p-value of the difference between the groups",
+    "Text size": "How large the text of the plot is",
+    "Theme": "The look of the page behind the plot: its frame, lines and shade",
+    "Thickness": "How thick the line is",
+    "Threshold lines": "Lines at the fold change and the p-value genes are marked from",
+    "Ticks at the edges": "A tick at the edge for each cell, to see how they are spread",
+    "Title": "A line over the plot",
+    "Trend": "A line through the cells that shows how one goes with the other",
+    "Width": "How wide it is drawn",
+    "Height": "How tall it is drawn",
+    "Widths": "What the width of a violin stands for: the same for all, or how many cells there are",
+    "Write the counts": "Writes how many cells each bar stands for",
+    "X axis": "What is written along this axis",
+    "X from": "Where the axis starts",
+    "X scale": "How values are spread along the axis. A log or root gives the low ones more room",
+    "X text": "Which way the names under the plot are turned",
+    "X to": "Where the axis ends",
+}
+
+
+def about(option: dict) -> str | None:
+    """What an option does. Of the lines of a tip, which are called as columns are, only that
+    they can be left out."""
+    if option["key"].startswith("tip:"):
+        return "Whether this is said of a mark under the pointer"
+    return ABOUT.get(option["label"], ABOUT.get(re.sub(r"\bY\b", "X", option["label"])))
+
+
 def section(title: str, options: list[dict]) -> dict:
     """Options that belong together, on the shelf they are looked for."""
     shelf = next(shelf for shelf, titles in SHELVES.items() if title in titles)
-    return {"title": title, "shelf": shelf, "options": options}
+    return {"title": title, "shelf": shelf, "options": [{**o, "about": about(o)} for o in options]}
 
 
 def size_options(width: int, height: int) -> dict:

@@ -806,6 +806,7 @@ print(top["feature_id"][:20].to_list())
                 first = ask({})
                 options = [o for s in first["options"] for o in s["options"]]
                 for option in options:
+                    self.assertTrue(option["about"], option["label"])
                     key, to = option["key"], self.another(option)
                     with self.subTest(view=view, key=key, to=to, **more):
                         seen.add(key)
@@ -823,6 +824,7 @@ print(top["feature_id"][:20].to_list())
                             if detail.get("under") != key or detail["key"] in there:
                                 continue
                             with self.subTest(detail=detail["key"]):
+                                self.assertTrue(detail["about"], detail["label"])
                                 seen.add(detail["key"])
                                 other = ask({key: to, detail["key"]: self.another(detail)})
                                 self.assertNotEqual(other["png"], out["png"])

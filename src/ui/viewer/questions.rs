@@ -158,14 +158,17 @@ impl Viewer {
             .justify_between()
             .child(steps::label_row("FURTHER ANALYSIS"))
             .child(
-                secondary("by-question", "By question")
-                    .tooltip(tip("What can be asked of these data, and what answers it"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.finish_editing(cx);
-                        this.open = None;
-                        this.reading = Some(behind::Page::Questions);
-                        cx.notify();
-                    })),
+                secondary(
+                    "by-question",
+                    "By question",
+                    "What can be asked of these data, and what answers it",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.finish_editing(cx);
+                    this.open = None;
+                    this.reading = Some(behind::Page::Questions);
+                    cx.notify();
+                })),
             )
             .into_any_element()
     }
@@ -270,15 +273,13 @@ impl Viewer {
                     .text_size(px(11.5))
                     .text_color(theme::code_number())
                     .child(why),
-                None => div()
-                    .flex()
-                    .child(
-                        secondary(id, button)
-                            .tooltip(tip(about))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask_question(question, window, cx)
-                            })),
-                    ),
+                None => {
+                    div()
+                        .flex()
+                        .child(secondary(id, button, about).on_click(cx.listener(
+                            move |this, _, window, cx| this.ask_question(question, window, cx),
+                        )))
+                }
             })
     }
 

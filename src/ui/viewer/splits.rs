@@ -113,10 +113,11 @@ impl Viewer {
         let Some(group) = &self.chosen else {
             return Vec::new();
         };
-        let mut buttons = vec![secondary("split", format!("Split {}…", clip(group, 16)))
-            .tooltip(tip(
-                "Look for smaller groups in this one, and leave the others as they are. Click a group in the list to choose it",
-            ))
+        let mut buttons = vec![secondary(
+            "split",
+            format!("Split {}…", clip(group, 16)),
+            "Look for smaller groups in this one, and leave the others as they are. Click a group in the list to choose it",
+        )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.splitting.open = !this.splitting.open;
                 this.splitting.error = None;
@@ -125,16 +126,15 @@ impl Viewer {
             .into_any_element()];
         if let Some(from) = self.split_from() {
             buttons.push(
-                secondary("join-again", format!("Undo split of {}", clip(from, 16)))
-                    .tooltip(tip(
-                        "Make its parts one group again, with all they were split into",
-                    ))
-                    .on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.ask_to_split("join_again", json!({}), cx)
-                        }),
-                    )
-                    .into_any_element(),
+                secondary(
+                    "join-again",
+                    format!("Undo split of {}", clip(from, 16)),
+                    "Make its parts one group again, with all they were split into",
+                )
+                .on_click(
+                    cx.listener(|this, _, _, cx| this.ask_to_split("join_again", json!({}), cx)),
+                )
+                .into_any_element(),
             );
         }
         buttons
@@ -173,6 +173,11 @@ impl Viewer {
                 .text_color(theme::muted())
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
+                .tooltip(tip(if up {
+                    "Finer: more and smaller groups"
+                } else {
+                    "Coarser: fewer and larger groups"
+                }))
                 .child(if up { "+" } else { "−" })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let by = if up { STEP } else { -STEP };
@@ -192,9 +197,13 @@ impl Viewer {
         let go = if self.splitting.working {
             label("Looking for smaller groups…").into_any_element()
         } else {
-            secondary("split-now", format!("Split {}", clip(group, 24)))
-                .on_click(cx.listener(|this, _, _, cx| this.split(cx)))
-                .into_any_element()
+            secondary(
+                "split-now",
+                format!("Split {}", clip(group, 24)),
+                "Find the smaller groups now. It can be undone",
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.split(cx)))
+            .into_any_element()
         };
         Some(
             body.child(

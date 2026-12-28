@@ -17,7 +17,7 @@ use crate::data::{View, KINDS};
 use crate::settings::{self, Settings};
 use crate::theme;
 use crate::ui::dataset::{origin_name, shown_in, Dataset};
-use crate::ui::parts::{clip, swallow, Tip};
+use crate::ui::parts::{clip, swallow, tip};
 use crate::ui::viewer::grid::JUDGED_BY;
 use crate::ui::viewer::Viewer;
 
@@ -429,12 +429,11 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(theme::border()))
             .on_mouse_down(MouseButton::Left, swallow)
-            .tooltip(move |_, cx| {
-                let what = if shown { "Hide" } else { "Show" };
-                let keys = theme::keys("⇧⌘L");
-                cx.new(|_| Tip(format!("{what} the left panel  {keys}").into()))
-                    .into()
-            })
+            .tooltip(tip(format!(
+                "{} the panel with the steps and groups  {}",
+                if shown { "Hide" } else { "Show" },
+                theme::keys("⇧⌘L")
+            )))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_panel(cx)))
             .child(
                 div()
@@ -472,12 +471,11 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(theme::border()))
             .on_mouse_down(MouseButton::Left, swallow)
-            .tooltip(move |_, cx| {
-                let what = if shown { "Hide" } else { "Show" };
-                let keys = theme::keys("⇧⌘A");
-                cx.new(|_| Tip(format!("{what} the plot's settings  {keys}").into()))
-                    .into()
-            })
+            .tooltip(tip(format!(
+                "{} the settings of the plot  {}",
+                if shown { "Hide" } else { "Show" },
+                theme::keys("⇧⌘A")
+            )))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
             .child(
                 div()
@@ -516,10 +514,11 @@ impl Workspace {
             .cursor_pointer()
             .hover(|s| s.bg(theme::border()).text_color(theme::ink()))
             .on_mouse_down(MouseButton::Left, swallow)
-            .tooltip(move |_, cx| {
-                cx.new(|_| Tip(if dark { "Light mode" } else { "Dark mode" }.into()))
-                    .into()
-            })
+            .tooltip(tip(if dark {
+                "Turn the window and the plots light"
+            } else {
+                "Turn the window and the plots dark"
+            }))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
             .child(if dark { "☀" } else { "☾" })
     }
@@ -966,6 +965,9 @@ impl Workspace {
             .id("analysis")
             .debug_selector(|| "analysis".into())
             .px(px(12.))
+            .tooltip(tip(
+                "The steps of the analysis, and the plots they are judged by",
+            ))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -1001,8 +1003,7 @@ impl Workspace {
             // As wide as its name when open, and a small picture of the plot when not.
             .when(!front, |d| {
                 let title = title.clone();
-                d.px(px(10.))
-                    .tooltip(move |_, cx| cx.new(|_| Tip(title.clone())).into())
+                d.px(px(10.)).tooltip(tip(title))
             })
             // Dragged along the bar to reorder; dropped on another tab, it
             // takes that tab's place.
@@ -1059,6 +1060,7 @@ impl Workspace {
                         .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
                         .child("×")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .tooltip(tip(format!("Close this tab  {}", theme::keys("⌘W"))))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.close(i, window, cx)),
                         ),
@@ -1082,10 +1084,10 @@ impl Workspace {
             .text_color(theme::muted())
             .cursor_pointer()
             .hover(|s| s.bg(theme::border()).text_color(theme::ink()))
-            .tooltip(|_, cx| {
-                cx.new(|_| Tip(format!("A new tab for plots  {}", theme::keys("⌘T")).into()))
-                    .into()
-            })
+            .tooltip(tip(format!(
+                "Open a new tab for plots of the same data  {}",
+                theme::keys("⌘T")
+            )))
             .on_mouse_down(MouseButton::Left, swallow)
             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
             .child("+")
@@ -1374,8 +1376,18 @@ mod tests {
     /// GPUI keeps after it is.
     #[track_caller]
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
-        // A plot is chosen from a list, which is there in an empty tab and over the analysis.
-        if selector.starts_with("view-") {
+        // What can be read about the analysis is in a menu.
+        const REPORT: [&str; 5] = [
+            "view-code",
+            "view-plan",
+            "view-data",
+            "view-methods",
+            "view-compare",
+        ];
+        if REPORT.contains(&selector) {
+            click(cx, "report");
+        } else if selector.starts_with("view-") {
+            // A plot is chosen from a list in an empty tab, and from its icon in the analysis.
             let listed = cx.update(|window, cx| {
                 let window = window.root::<Workspace>().unwrap().unwrap();
                 let front = window.read(cx).active();
@@ -1596,7 +1608,10 @@ mod tests {
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
         // There is nothing to compare one run with.
+        click(cx, "report");
+        assert!(cx.debug_bounds("view-code").is_some());
         assert!(cx.debug_bounds("view-compare").is_none());
+        click(cx, "report");
         click(cx, "step-clustering");
         until(&view, cx, "the clusters", |s| s.page == Some("clusters"));
         click(cx, "resolution-more");
@@ -1637,7 +1652,9 @@ mod tests {
         view.update(cx, |w, cx| w.open_paths(vec![data], cx));
         until(&view, cx, "the cells", |s| s.leaving.is_some());
         // Nothing was done yet that could be told.
+        click(cx, "report");
         assert!(cx.debug_bounds("view-methods").is_none());
+        click(cx, "report");
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
         click(cx, "view-methods");
@@ -1749,6 +1766,14 @@ mod tests {
         assert_eq!(seen(&view, cx).view, View::Quality);
         let drawn = |s: &Seen| s.drawn.iter().cloned().collect::<Vec<_>>().join(" ");
         assert_eq!(drawn(&now), "quality");
+
+        // A button that is only a picture says what it is once the pointer rests on it.
+        assert!(cx.debug_bounds("tip").is_none());
+        let icon = cx.debug_bounds("view-highest").unwrap().center();
+        cx.simulate_mouse_move(icon, None, Modifiers::none());
+        cx.executor().advance_clock(Duration::from_millis(600));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tip").is_some());
 
         // The cutoffs are counted as they are changed, and drawn.
         let before = now.picture;

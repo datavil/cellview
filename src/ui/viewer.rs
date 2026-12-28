@@ -29,8 +29,8 @@ use crate::ui::dataset::{
 };
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
-    card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, plot_row,
-    primary, secondary, spaced, swallow, swatch, tab, tip, toggle, Standing,
+    card, chip, clip, divide, group, hang, heading, item, keys, label, menu, named_tip, pill,
+    primary, secondary, spaced, swallow, swatch, tab, tip, toggle,
 };
 
 mod active;
@@ -59,7 +59,6 @@ const SPARE: usize = 2;
 /// A button over the plot, in that strip.
 const SWITCH: f32 = 24.;
 /// How wide the list beside the analysis is, with the plots it is judged by.
-const SHELVES: f32 = 150.;
 /// How wide the panel is that adjusts the plot.
 const SIDEBAR: f32 = 300.;
 const BELOW: f32 = 56.;
@@ -108,6 +107,8 @@ enum Dropdown {
     Chosen,
     Against,
     Palette,
+    /// What can be read about the analysis.
+    Report,
     AddPlot,
     ChangePlot,
     /// The samples doublets are looked for within, and those corrected for.
@@ -1531,15 +1532,6 @@ impl Viewer {
         }
     }
 
-    /// Only beside the analysis is there a list of plots. A tab has its own in the middle.
-    fn shelves_width(&self) -> f32 {
-        if self.analysing {
-            SHELVES
-        } else {
-            0.
-        }
-    }
-
     /// An empty tab has nothing to adjust, nor has a page of the analysis. While something runs, a
     /// page is only out of sight.
     fn has_sidebar(&self) -> bool {
@@ -1554,14 +1546,13 @@ impl Viewer {
         theme::panel() || self.info.is_none()
     }
 
-    /// How much of the window is left of the view: the panel and its line, and the list of plots.
+    /// How much of the window is left of the view: the panel and its line.
     fn aside(&self) -> f32 {
-        let panel = if self.has_panel() {
+        if self.has_panel() {
             theme::side_width() + 1.
         } else {
             0.
-        };
-        panel + self.shelves_width()
+        }
     }
 
     /// The view, without the tabs over it and the panels at its sides.
@@ -2290,6 +2281,7 @@ impl Viewer {
         which: Dropdown,
         id: &'static str,
         name: &'static str,
+        says: &'static str,
         cx: &mut Context<Self>,
         card: impl FnOnce(&Self, &mut Context<Self>) -> gpui::Div,
     ) -> impl IntoElement {
@@ -2304,7 +2296,7 @@ impl Viewer {
             // A press on a menu is not one on the title bar, which would move the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                tab(id, name, open)
+                tab(id, name, open, says)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(which, cx))),
             )
             .children(list.map(|list| deferred(list).with_priority(2)))
@@ -2323,10 +2315,31 @@ impl Viewer {
             // In line with the window's buttons on either side.
             .pt(px(4.))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.shut = None))
-            .child(self.tab_with_menu(Dropdown::Open, "open", "Open", cx, Self::open_menu))
+            .child(self.tab_with_menu(
+                Dropdown::Open,
+                "open",
+                "Open",
+                "Open a file, a sample or one you had before",
+                cx,
+                Self::open_menu,
+            ))
             .when(info.is_some() && idle, |d| {
-                d.child(self.tab_with_menu(Dropdown::Image, "image", "Image", cx, Self::image_menu))
-                    .child(self.tab_with_menu(Dropdown::Save, "save", "Save", cx, Self::save_menu))
+                d.child(self.tab_with_menu(
+                    Dropdown::Image,
+                    "image",
+                    "Image",
+                    "Change how the plot looks: names, axes and colours",
+                    cx,
+                    Self::image_menu,
+                ))
+                .child(self.tab_with_menu(
+                    Dropdown::Save,
+                    "save",
+                    "Save",
+                    "Save the plot, the data, tables of genes or a Python script",
+                    cx,
+                    Self::save_menu,
+                ))
             })
     }
 
@@ -2714,6 +2727,7 @@ impl Viewer {
                                     .text_color(theme::faint())
                             })
                             .child("↵")
+                            .tooltip(tip("Open this file"))
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
@@ -2848,6 +2862,7 @@ impl Viewer {
             .text_color(theme::faint())
             .cursor_pointer()
             .hover(|s| s.text_color(theme::ink()))
+            .tooltip(tip("Close this message"))
             .on_click(cx.listener(|this, _, _, cx| {
                 (this.error, this.saved) = (None, None);
                 cx.notify();
@@ -2856,7 +2871,7 @@ impl Viewer {
         let card = card()
             .absolute()
             .top(px(28.))
-            .left(px(self.shelves_width() + 12.))
+            .left(px(12.))
             .flex_row()
             .gap(px(8.))
             .occlude()
@@ -2896,6 +2911,7 @@ impl Viewer {
                         .cursor_pointer()
                         .hover(|s| s.text_color(theme::ink()))
                         .child(format!("Saved {} · show it", clip(&name, 30)))
+                        .tooltip(tip("Show it in its folder"))
                         .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path)))
                 }))
                 .children(notes.map(|n| div().text_color(theme::muted()).child(n)))
@@ -2905,13 +2921,14 @@ impl Viewer {
 
     fn examples(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let recent = settings::recent();
-        let row = |id: gpui::ElementId, name: String, note: String| {
+        let row = |id: gpui::ElementId, name: String, note: String, says: &'static str| {
             div()
                 .id(id)
                 .flex()
                 .items_baseline()
                 .gap(px(8.))
                 .cursor_pointer()
+                .tooltip(tip(says))
                 .child(
                     div()
                         .text_size(px(11.5))
@@ -2936,14 +2953,20 @@ impl Viewer {
                     "sample".into(),
                     "PBMC 3k".into(),
                     "2,700 blood cells, raw counts".into(),
+                    "Open the sample that comes with the app",
                 )
                 .debug_selector(|| "sample".into())
                 .on_click(cx.listener(|this, _, _, cx| this.reopen(SAMPLE, cx))),
             )
             .children(SAMPLES.iter().map(|sample| {
-                row(sample.origin.into(), sample.name.into(), told(sample))
-                    .debug_selector(|| sample.origin.into())
-                    .on_click(cx.listener(|this, _, _, cx| this.reopen(sample.origin, cx)))
+                row(
+                    sample.origin.into(),
+                    sample.name.into(),
+                    told(sample),
+                    "Open this sample. It is downloaded the first time",
+                )
+                .debug_selector(|| sample.origin.into())
+                .on_click(cx.listener(|this, _, _, cx| this.reopen(sample.origin, cx)))
             }))
             .when(!recent.is_empty(), |d| {
                 d.child(div().h(px(8.)))
@@ -2953,6 +2976,7 @@ impl Viewer {
                             ("again", i).into(),
                             clip(&origin_name(&origin), 40),
                             String::new(),
+                            "Open it again, as you left it",
                         )
                         .on_click(cx.listener(move |this, _, _, cx| this.reopen(&origin, cx)))
                     }))
@@ -3155,6 +3179,11 @@ impl Viewer {
                             .text_color(theme::muted())
                             .child(if open { "−" } else { "+" }),
                     )
+                    .tooltip(tip(if open {
+                        "Fold this part away"
+                    } else {
+                        "Open this part"
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.parts.remove(&part) {
                             this.parts.insert(part);
@@ -3226,6 +3255,7 @@ impl Viewer {
                                 .cursor_pointer()
                                 .hover(|s| s.text_color(theme::ink()))
                                 .child(says)
+                                .tooltip(tip(if all { "List only the largest groups" } else { "List every group" }))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if !this.parts.remove(&Part::AllGroups) {
                                         this.parts.insert(Part::AllGroups);
@@ -3269,8 +3299,12 @@ impl Viewer {
             asks = asks.child(label("Comparing the groups…"));
         } else if unranked {
             asks = asks.child(
-                secondary("find-markers", "Find marker genes")
-                    .on_click(cx.listener(|this, _, _, cx| this.find_markers(cx))),
+                secondary(
+                    "find-markers",
+                    "Find marker genes",
+                    "Find the genes that set each group apart from the other cells",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.find_markers(cx))),
             );
         }
         // Groups that were drawn are not of a type.
@@ -3302,10 +3336,18 @@ impl Viewer {
                         .child(small(says.into()))
                         .child(
                             row()
-                                .child(secondary("get-model", "Download it").on_click(cx.listener(
+                                .child(secondary(
+                                    "get-model",
+                                    "Download it",
+                                    "Download the model once, and suggest a type for each group",
+                                ).on_click(cx.listener(
                                     move |this, _, _, cx| this.suggest_types(key.clone(), true, cx),
                                 )))
-                                .child(secondary("no-model", "Not now").on_click(cx.listener(
+                                .child(secondary(
+                                    "no-model",
+                                    "Not now",
+                                    "Go on without suggestions of cell types",
+                                ).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.typing = Typing::No;
                                         cx.notify();
@@ -3320,7 +3362,11 @@ impl Viewer {
                 let likely = self.likely_types().len();
                 if likely > 0 {
                     asks = asks.child(
-                        secondary("use-types", format!("Use the {likely} over half")).on_click(
+                        secondary(
+                            "use-types",
+                            format!("Use the {likely} over half"),
+                            "Name each group after its type, where more than half of its cells agree",
+                        ).on_click(
                             cx.listener(|this, _, _, cx| {
                                 let likely = this.likely_types();
                                 this.rename(&likely, cx)
@@ -3328,12 +3374,17 @@ impl Viewer {
                         ),
                     );
                 }
-                asks = asks.child(secondary("hide-types", "Hide").on_click(cx.listener(
-                    |this, _, _, cx| {
+                asks = asks.child(
+                    secondary(
+                        "hide-types",
+                        "Hide",
+                        "Put the suggested types away. The names you gave stay",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.typing = Typing::No;
                         cx.notify();
-                    },
-                )));
+                    })),
+                );
                 about = tissue.map(|t| {
                     small(
                         format!(
@@ -3609,6 +3660,7 @@ impl Viewer {
                                     clip(gene, 20),
                                     this.by.as_ref() == Some(gene),
                                 )
+                                .tooltip(tip("Colour the cells by this gene"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.choose_gene(&show, cx)
                                 })),
@@ -3623,6 +3675,7 @@ impl Viewer {
                                     .cursor_pointer()
                                     .hover(|s| s.text_color(theme::ink()))
                                     .child("×")
+                                    .tooltip(tip("Take this gene out of the plots"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.drop_gene(&gone, cx)
                                     })),
@@ -3637,7 +3690,11 @@ impl Viewer {
                     .children(offered)
                     .child(
                         div().flex().child(
-                            secondary("clear-genes", "Draw the markers instead").on_click(
+                            secondary(
+                                "clear-genes",
+                                "Draw the markers instead",
+                                "Forget the chosen genes, and draw those that set the groups apart",
+                            ).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.genes.clear();
                                     cx.notify();
@@ -3659,6 +3716,9 @@ impl Viewer {
         let chips = genes.into_iter().enumerate().map(|(i, gene)| {
             chip(("offer", i), clip(&gene, 20), false)
                 .debug_selector(move || format!("offer-{i}"))
+                .tooltip(tip(
+                    "Add this gene to the plots, and colour the cells by it",
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_gene(&gene, cx)))
         });
         Some(
@@ -3702,6 +3762,7 @@ impl Viewer {
                             .when(usable, |d| {
                                 d.cursor_pointer()
                                     .hover(|s| s.bg(theme::sunken()))
+                                    .tooltip(tip("Show the cells by this column"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.show_column(name.clone(), cx)
                                     }))
@@ -3741,13 +3802,13 @@ impl Viewer {
             .flex()
             .items_center()
             .h(px(24.))
+            .id(SharedString::from(format!("{}-name", knob.id())))
+            .tooltip(tip(knob.tip()))
             .child(
                 div()
-                    .id(SharedString::from(format!("{}-name", knob.id())))
                     .flex_1()
                     .text_size(px(11.))
                     .text_color(theme::text())
-                    .tooltip(tip(knob.tip()))
                     .child(knob.label()),
             )
             .child(button(false).on_click(cx.listener(move |t, _, _, cx| t.turn(knob, false, cx))))
@@ -3776,6 +3837,7 @@ impl Viewer {
                     .text_size(px(10.5))
                     .text_color(if off { theme::faint() } else { theme::ink() })
                     .child(knob.show(&self.params))
+                    .tooltip(tip("Press to type a number"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.finish_editing(cx);
                         this.edit(Editing::Knob(knob), window, cx)
@@ -4066,15 +4128,19 @@ fn label_of(all: &[(&str, &str)], key: &str) -> String {
     known.map_or(key, |(_, name)| name).to_string()
 }
 
-/// The name of a setting, with room for what sets it at the right.
-fn setting_row(name: &'static str, id: &'static str, about: &'static str) -> gpui::Div {
-    div().flex().items_center().h(px(24.)).child(
+/// The name of a setting, with room for what sets it at the right. What it is about is said
+/// anywhere on the row.
+fn setting_row(
+    name: &'static str,
+    id: &'static str,
+    about: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    let row = div().flex().items_center().h(px(24.)).id(id);
+    row.tooltip(tip(about)).child(
         div()
-            .id(id)
             .flex_1()
             .text_size(px(11.))
             .text_color(theme::text())
-            .tooltip(tip(about))
             .child(name),
     )
 }
@@ -4207,6 +4273,9 @@ impl Viewer {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
                                 .child("Reset all")
+                                .tooltip(tip(
+                                    "Put every setting of this plot back as it was at first",
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| this.untune(cx))),
                         )
                     }),
@@ -4282,6 +4351,7 @@ impl Viewer {
                     theme::muted()
                 }))
             })
+            .tooltip(tip(shelf.about()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.finish_editing(cx);
                 this.open = None;
@@ -4318,7 +4388,7 @@ impl Viewer {
                 d.text_color(theme::ink())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .cursor_pointer()
-                    .tooltip(tip("Changed. Click to put it back"))
+                    .tooltip(tip("Changed. Press the name to put it back"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.editing = None;
                         this.tune(&back, back.default.clone(), cx)
@@ -4429,6 +4499,9 @@ impl Viewer {
             .items_center()
             .gap(px(4.))
             .h(px(24.))
+            // Said anywhere on the row, so of the buttons in it too.
+            .id(id("option-row"))
+            .when_some(o.about.clone(), |d, about| d.tooltip(tip(about)))
             // What belongs to a layer is set in under it.
             .when(o.under.is_some(), |d| {
                 d.ml(px(5.))
@@ -4477,6 +4550,7 @@ impl Viewer {
                         theme::faint()
                     })
                     .child(text.clone().unwrap_or(hint))
+                    .tooltip(tip("Press to type Python, as in the example"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.finish_editing(cx);
                         this.edit(Editing::Option(Box::new(option.clone())), window, cx)
@@ -4513,6 +4587,9 @@ impl Viewer {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
                                 .child("+")
+                                .tooltip(tip(
+                                    "Find a layer, a scale or a theme by name, and add it",
+                                ))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.start_adding(window, cx)
@@ -4562,6 +4639,7 @@ impl Viewer {
                     .size(px(22.))
                     .id(SharedString::from(id.clone()))
                     .debug_selector(move || id)
+                    .tooltip(tip(c.name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open = None;
                         this.tune(&option, to.clone(), cx)
@@ -4585,6 +4663,9 @@ impl Viewer {
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector)
                     .on_mouse_down(MouseButton::Left, swallow)
+                    .when(self.open != Some(which), |d| {
+                        d.tooltip(tip("Choose a colour"))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.finish_editing(cx);
                         this.toggle(which, cx)
@@ -4657,13 +4738,19 @@ impl Viewer {
         which: Dropdown,
         id: &'static str,
         name: String,
+        says: &'static str,
         cx: &mut Context<Self>,
         list: impl FnOnce(&Self, &mut Context<Self>) -> Vec<gpui::AnyElement>,
     ) -> gpui::AnyElement {
         let open = self.open == Some(which);
         let list = open.then(|| {
             let items = list(self, cx);
-            let card = menu(230.).relative().top_0().left_0().child(
+            let wide = if which == Dropdown::Report {
+                330.
+            } else {
+                230.
+            };
+            let card = menu(wide).relative().top_0().left_0().child(
                 div()
                     .id("menu-items")
                     .flex()
@@ -4678,7 +4765,7 @@ impl Viewer {
         div()
             .relative()
             .child(
-                pill(id, name, false)
+                pill(id, name, false, says)
                     .debug_selector(move || id.into())
                     .when(open, |d| d.bg(theme::sunken()).text_color(theme::ink()))
                     // The menu closes on a press outside it, which this is too: it
@@ -4692,7 +4779,11 @@ impl Viewer {
 
     /// What is on or off of a plot, as small buttons in its upper right corner.
     fn switches(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let button = |id: &'static str, icon: &'static str, on: bool, says: &'static str| {
+        let button = |id: &'static str,
+                      icon: &'static str,
+                      on: bool,
+                      name: &'static str,
+                      says: &'static str| {
             let color = if on { theme::on_ink() } else { theme::muted() };
             div()
                 .id(id)
@@ -4705,7 +4796,7 @@ impl Viewer {
                 .cursor_pointer()
                 .when(on, |d| d.bg(theme::ink()))
                 .when(!on, |d| d.hover(|s| s.bg(theme::sunken())))
-                .tooltip(tip(says))
+                .tooltip(named_tip(name, says))
                 // Not a press on the plot, which would be dragged.
                 .on_mouse_down(MouseButton::Left, swallow)
                 .child(crate::icons::icon(icon, 14., color))
@@ -4715,26 +4806,38 @@ impl Viewer {
         let mut out = Vec::new();
         if self.view == View::Embedding && self.names_cells() {
             out.push(
-                button("labels", "names", labels, "Names on cells")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change_settings(cx, |s| s.labels = !labels)
-                    }))
-                    .into_any_element(),
+                button(
+                    "labels",
+                    "names",
+                    labels,
+                    "Names on cells",
+                    "Write the name of each group over its cells",
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_settings(cx, |s| s.labels = !labels)
+                }))
+                .into_any_element(),
             );
         }
         if self.view.on_cells() {
             out.push(
-                button("arrows", "arrows", arrows, "Arrow axes")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change_settings(cx, |s| s.arrows = !arrows)
-                    }))
-                    .into_any_element(),
+                button(
+                    "arrows",
+                    "arrows",
+                    arrows,
+                    "Arrow axes",
+                    "Two small arrows in the corner in place of the axes",
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_settings(cx, |s| s.arrows = !arrows)
+                }))
+                .into_any_element(),
             );
         }
         if self.can_pick() {
-            let says = "Select cells: draw around them. Holding ⇧ does it at any time";
+            let says = "Draw around them with the pointer. Holding ⇧ does it at any time";
             out.push(
-                button("pick-cells", "select", self.picking, says)
+                button("pick-cells", "select", self.picking, "Select cells", says)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.picking = !this.picking;
                         cx.notify();
@@ -4749,6 +4852,11 @@ impl Viewer {
     fn controls(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let info = self.info.clone()?;
         let mut pills: Vec<gpui::AnyElement> = Vec::new();
+        if self.analysing {
+            pills.push(self.plot_icons(&info, cx));
+            let line = div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.));
+            pills.push(line.bg(theme::border()).into_any_element());
+        }
         let by = self.by.clone().unwrap_or_else(|| "nothing".into());
         let columns = |kinds: &'static [Kind]| {
             info.columns
@@ -4763,6 +4871,7 @@ impl Viewer {
                 Dropdown::By,
                 "color-by",
                 format!("Colour: {} ▾", clip(&by, 24)),
+                "What the cells are coloured by: a group, a measure or a gene",
                 cx,
                 |this, cx| {
                     let genes = this.genes.iter().map(|g| (g.clone(), "gene".to_string()));
@@ -4791,6 +4900,7 @@ impl Viewer {
                 Dropdown::GroupBy,
                 "group-by",
                 format!("Groups: {} ▾", clip(&now, 24)),
+                "Which groups of cells are shown beside each other",
                 cx,
                 |this, cx| {
                     columns
@@ -4824,6 +4934,7 @@ impl Viewer {
                 Dropdown::Chosen,
                 "chosen",
                 format!("{what}: {} ▾", clip(&now, 20)),
+                "The group of cells the genes are compared in",
                 cx,
                 |this, cx| {
                     this.groups
@@ -4853,6 +4964,7 @@ impl Viewer {
                 Dropdown::Against,
                 "against",
                 format!("Against: {} ▾", clip(now, 20)),
+                "What it is compared with: all other cells, or one group",
                 cx,
                 |this, cx| {
                     let others = this
@@ -4893,58 +5005,90 @@ impl Viewer {
                 Some(p) if groups != numbers => format!("{what}: {} ▾", p.name),
                 _ => format!("{what} ▾"),
             };
-            pills.push(
-                self.pill_with_menu(Dropdown::Palette, "palette", name, cx, |this, cx| {
-                    this.palette_items(cx)
-                }),
-            );
+            pills.push(self.pill_with_menu(
+                Dropdown::Palette,
+                "palette",
+                name,
+                "The colours the plot is drawn in",
+                cx,
+                |this, cx| this.palette_items(cx),
+            ));
         }
         if self.taken.is_some() {
             pills.push(
-                pill("to-grid", "Put back in the grid", true)
-                    .debug_selector(|| "to-grid".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.put_in_grid(cx)))
-                    .into_any_element(),
+                pill(
+                    "to-grid",
+                    "Put back in the grid",
+                    true,
+                    "Put this plot back in its place in the grid",
+                )
+                .debug_selector(|| "to-grid".into())
+                .on_click(cx.listener(|this, _, _, cx| this.put_in_grid(cx)))
+                .into_any_element(),
             );
         }
         if !self.analysing && !self.is_empty() {
-            let mut list = |id: &'static str, name: &'static str, which: Dropdown| {
-                pills.push(
-                    pill(id, name, self.open == Some(which))
-                        .debug_selector(move || id.into())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.filling = None;
-                            this.toggle(which, cx)
-                        }))
-                        .into_any_element(),
-                )
-            };
+            let mut list =
+                |id: &'static str, name: &'static str, which: Dropdown, says: &'static str| {
+                    pills.push(
+                        pill(id, name, self.open == Some(which), says)
+                            .debug_selector(move || id.into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.filling = None;
+                                this.toggle(which, cx)
+                            }))
+                            .into_any_element(),
+                    )
+                };
             if self.view != View::Grid {
-                list("change-plot", "Change plot", Dropdown::ChangePlot);
+                list(
+                    "change-plot",
+                    "Change plot",
+                    Dropdown::ChangePlot,
+                    "Show these data as another kind of plot",
+                );
             }
             if self.taken.is_none() {
-                list("add-plot", "+ Add a plot", Dropdown::AddPlot);
+                list(
+                    "add-plot",
+                    "+ Add a plot",
+                    Dropdown::AddPlot,
+                    "Put another plot beside this one, in a grid",
+                );
             }
         }
         if !theme::sidebar() {
             pills.push(
-                pill("adjust", "Adjust", false)
-                    .debug_selector(|| "adjust".into())
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        window.dispatch_action(Box::new(crate::ui::workspace::AdjustPlot), cx)
-                    }))
-                    .into_any_element(),
+                pill(
+                    "adjust",
+                    "Adjust",
+                    false,
+                    "Change the layers, scales, labels and look of the plot",
+                )
+                .debug_selector(|| "adjust".into())
+                .on_click(cx.listener(|_, _, window, cx| {
+                    window.dispatch_action(Box::new(crate::ui::workspace::AdjustPlot), cx)
+                }))
+                .into_any_element(),
             );
+        }
+        if self.analysing {
+            pills.extend(self.report(cx));
         }
         if (self.zoom - 1.).abs() > 0.001 {
             pills.push(
-                pill("reset-zoom", format!("{:.1}× · Reset", self.zoom), false)
-                    .debug_selector(|| "reset-zoom".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reset_zoom();
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                pill(
+                    "reset-zoom",
+                    format!("{:.1}× · Reset", self.zoom),
+                    false,
+                    "See the whole plot again. A double click does it too",
+                )
+                .debug_selector(|| "reset-zoom".into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.reset_zoom();
+                    cx.notify();
+                }))
+                .into_any_element(),
             );
         }
         if pills.is_empty() {
@@ -5073,6 +5217,7 @@ impl Viewer {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
                                     .child("Stop")
+                                    .tooltip(tip("Stop what is running. What was there before stays as it was"))
                                     .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                             ),
                     )
@@ -5464,8 +5609,6 @@ impl Render for Viewer {
             let panel = self.panel(focused, cx).into_any_element();
             [panel, self.divider(cx).into_any_element()]
         });
-        let shelves = self.info.clone().filter(|_| self.analysing);
-        let shelves = shelves.map(|info| self.shelves(&info, cx).into_any_element());
         let sidebar = self
             .has_sidebar()
             .then(|| self.sidebar(cx).into_any_element());
@@ -5481,9 +5624,16 @@ impl Render for Viewer {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .children(shelves)
                     .child(match self.page() {
-                        Some(page) => self.behind(page, cx),
+                        Some(page) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.behind(page, cx))
+                            .children(self.bar_under(page, cx))
+                            .into_any_element(),
                         None => self.stage(window, cx).into_any_element(),
                     })
                     .children(sidebar),

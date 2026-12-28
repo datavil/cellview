@@ -307,11 +307,12 @@ impl Viewer {
         let text = format!("Suggested: {}", words.join(", "));
         Some(
             div().pt(px(6.)).flex().child(
-                secondary("use-suggested", text)
-                    .tooltip(tip(
-                        "Use these cutoffs: 5 and 3 deviations from the middle cell",
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.use_suggested(cx))),
+                secondary(
+                    "use-suggested",
+                    text,
+                    "Use these cutoffs: 5 and 3 deviations from the middle cell",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.use_suggested(cx))),
             ),
         )
     }
@@ -336,7 +337,11 @@ impl Viewer {
             .items_center()
             .gap(px(8.))
             .child(if only_clusters && changed {
-                primary("cluster", "Find the clusters again")
+                primary(
+                    "cluster",
+                    "Find the clusters again",
+                    "Only the resolution was changed, so only the clusters are found again",
+                )
                     .on_click(cx.listener(|this, _, _, cx| this.cluster(cx)))
             } else {
                 let text = if analysed {
@@ -344,27 +349,39 @@ impl Viewer {
                 } else {
                     "Run the analysis"
                 };
-                primary("analyse", text).on_click(cx.listener(|this, _, _, cx| this.analyse(cx)))
+                primary(
+                    "analyse",
+                    text,
+                    "Do the steps above, first to last, with these settings",
+                ).on_click(cx.listener(|this, _, _, cx| this.analyse(cx)))
             })
             .when(analysed, |d| {
                 d.child(
-                    secondary("forget", "Back to the file")
+                    secondary(
+                        "forget",
+                        "Back to the file",
+                        "Show the data as they are in the file. The analysis is kept, and can be brought back",
+                    )
                         .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
                 )
             })
             .when(info.can_bring_back, |d| {
                 d.child(
-                    secondary("bring-back", "Bring the analysis back")
-                        .tooltip(tip(
-                            "As it was before you went back to the file, with the names, groups and scores. It is kept until you run another",
-                        ))
+                    secondary(
+                        "bring-back",
+                        "Bring the analysis back",
+                        "As it was before you went back to the file, with the names, groups and scores. It is kept until you run another",
+                    )
                         .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
                 )
             })
             .when(self.params != usual, |d| {
                 d.child(
-                    secondary("defaults", "Reset")
-                        .tooltip(tip("The settings of all steps as they were at first"))
+                    secondary(
+                        "defaults",
+                        "Reset",
+                        "The settings of all steps as they were at first",
+                    )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_params(usual.clone(), cx)
                         })),
@@ -437,6 +454,11 @@ impl Viewer {
                                     .child(said),
                             ),
                     )
+                    .tooltip(tip(if open {
+                        "Fold its settings away"
+                    } else {
+                        "Open its settings"
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| press(this, cx))),
             )
             .when(open, |d| {

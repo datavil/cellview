@@ -260,6 +260,7 @@ impl Viewer {
                                 .cursor_pointer()
                                 .hover(|s| s.text_color(theme::ink()))
                                 .child("×")
+                                .tooltip(tip("Let these cells go. Escape does it too"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.picked = None;
                                     window.focus(&this.focus);
@@ -284,10 +285,11 @@ impl Viewer {
                 )
                 .child(
                     div().flex().child(
-                        secondary("keep-cells", "Keep as a group")
-                            .tooltip(tip(
-                                "In a column of its own, for every plot. A name it has already gets these cells too",
-                            ))
+                        secondary(
+                            "keep-cells",
+                            "Keep as a group",
+                            "In a column of its own, for every plot. A name it has already gets these cells too",
+                        )
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.keep_picked(cx);
                                 window.focus(&this.focus);

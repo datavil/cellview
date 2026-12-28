@@ -272,6 +272,7 @@ impl Viewer {
                         .cursor_pointer()
                         .hover(|s| s.text_color(theme::ink()))
                         .child("×")
+                        .tooltip(tip("Take this layer off the plot"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let left = match left.is_empty() {
                                 true => Value::Null,

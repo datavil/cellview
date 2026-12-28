@@ -225,17 +225,19 @@ impl Viewer {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        secondary("use-before", "Go back to the run before")
-                            .tooltip(tip(
-                                "With the names, groups and scores it had. This run is kept in its place, so you can change your mind",
-                            ))
+                        secondary(
+                            "use-before",
+                            "Go back to the run before",
+                            "With the names, groups and scores it had. This run is kept in its place, so you can change your mind",
+                        )
                             .on_click(cx.listener(|this, _, _, cx| this.use_before(cx))),
                     )
                     .child(
-                        secondary("drop-before", "Forget the run before")
-                            .tooltip(tip(
-                                "Frees the room it takes on the disk. The one shown stays as it is",
-                            ))
+                        secondary(
+                            "drop-before",
+                            "Forget the run before",
+                            "Frees the room it takes on the disk. The one shown stays as it is",
+                        )
                             .on_click(cx.listener(|this, _, _, cx| this.drop_before(cx))),
                     ),
             )
