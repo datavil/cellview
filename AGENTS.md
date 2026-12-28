@@ -114,7 +114,8 @@ Every file says at its head what it is for. Beyond that:
   or a `Call` in `additions`, which makes it in the plot and in the script alike. List
   none that would do nothing: a test changes each and compares the pictures. What belongs
   to a layer goes in `layer_details`: it is listed `under` its switch while that is on.
-  Its small tab follows from the title of its section, by `SHELVES`.
+  Its small tab follows from the title of its section, by `SHELVES`. A switch that shows in the plot
+  also has a button over it, by its icon in `OVER` of `viewer.rs`.
 - What is typed for a plot (`kwargs` and `layers` in its `tune`) becomes `Typed` in
   `cellview_options.py`: a value in the window, itself in the script. `sound` leaves out what does
   not work and says why, so draw through it. Names it may use are in `vocabulary`.

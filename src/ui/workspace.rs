@@ -2495,6 +2495,8 @@ mod tests {
         for (menu, id) in [
             (None, "labels"),
             (None, "arrows"),
+            (None, "over-outline"),
+            (None, "over-contours"),
             (Some("menu-image"), "menu-labels"),
             (Some("menu-image"), "menu-arrows"),
         ] {

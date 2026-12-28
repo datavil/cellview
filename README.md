@@ -134,6 +134,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   tests, reference lines), the values it reads, its scales and limits, labels and theme.
   Every layer has settings of its own under it, such as the colour, size and shape of the
   mean, the width of a box, or the halo around the names on a map. Only what works for the plot shown is listed, and the exported script has it too.
+  What is on or off, such as the outline of the cells, contours, points or a box, also has an icon over the plot.
   They are on five small tabs, Plot, Scales, Labels, Style and Code; a dot marks those you changed.
 - **Size.** A plot fills the view, or has the size you give it: drag its lower right corner, or
   type a width and a height in the panel. Saved pictures and the script have that size.

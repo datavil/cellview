@@ -58,6 +58,20 @@ const FEW: usize = 12;
 const SPARE: usize = 2;
 /// A button over the plot, in that strip.
 const SWITCH: f32 = 24.;
+/// The options that are on or off and show in the plot, which have a button there, with its icon.
+/// The panel lists them too, with what else there is.
+const OVER: [(&str, &str); 10] = [
+    ("outline", "outline"),
+    ("contours", "contours"),
+    ("points", "points"),
+    ("box", "box"),
+    ("mean", "mean"),
+    ("test", "test"),
+    ("counts", "counts"),
+    ("correlation", "correlation"),
+    ("cutoffs", "cutoffs"),
+    ("threshold_lines", "cutoffs"),
+];
 /// How wide the list beside the analysis is, with the plots it is judged by.
 /// How wide the panel is that adjusts the plot.
 const SIDEBAR: f32 = 300.;
@@ -4763,15 +4777,16 @@ impl Viewer {
 
     /// What is on or off of a plot, as small buttons in its upper right corner.
     fn switches(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let button = |id: &'static str,
+        let button = |id: SharedString,
                       icon: &'static str,
                       on: bool,
-                      name: &'static str,
-                      says: &'static str| {
+                      name: SharedString,
+                      says: SharedString| {
+            let selector = id.clone();
             let color = if on { theme::on_ink() } else { theme::muted() };
             div()
                 .id(id)
-                .debug_selector(move || id.into())
+                .debug_selector(move || selector.into())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -4791,11 +4806,11 @@ impl Viewer {
         if self.view == View::Embedding && self.names_cells() {
             out.push(
                 button(
-                    "labels",
+                    "labels".into(),
                     "names",
                     labels,
-                    "Names on cells",
-                    "Write the group names",
+                    "Names on cells".into(),
+                    "Write the group names".into(),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.change_settings(cx, |s| s.labels = !labels)
@@ -4803,14 +4818,36 @@ impl Viewer {
                 .into_any_element(),
             );
         }
+        // Between the names, which only groups have, and those that every map has: so none moves.
+        let listed = self.options.iter().filter(|(view, _)| *view == self.view);
+        let listed: Vec<&Opt> = listed
+            .flat_map(|(_, s)| s.iter().flat_map(|s| &s.options))
+            .collect();
+        for (key, icon) in OVER {
+            let Some(&o) = listed
+                .iter()
+                .find(|o| o.key == key && o.kind == OptKind::Switch)
+            else {
+                continue;
+            };
+            let on = self.tuned(o) == &json!(true);
+            let says = o.about.clone().unwrap_or_default();
+            let id = format!("over-{key}").into();
+            let o = o.clone();
+            out.push(
+                button(id, icon, on, o.label.clone().into(), says.into())
+                    .on_click(cx.listener(move |this, _, _, cx| this.tune(&o, json!(!on), cx)))
+                    .into_any_element(),
+            );
+        }
         if self.view.on_cells() {
             out.push(
                 button(
-                    "arrows",
+                    "arrows".into(),
                     "arrows",
                     arrows,
-                    "Arrow axes",
-                    "Small arrows in the corner",
+                    "Arrow axes".into(),
+                    "Small arrows in the corner".into(),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.change_settings(cx, |s| s.arrows = !arrows)
@@ -4821,11 +4858,11 @@ impl Viewer {
         if self.can_pick() {
             out.push(
                 button(
-                    "pick-cells",
+                    "pick-cells".into(),
                     "select",
                     self.picking,
-                    "Select cells",
-                    "Draw around them, or hold ⇧",
+                    "Select cells".into(),
+                    "Draw around them, or hold ⇧".into(),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.picking = !this.picking;
