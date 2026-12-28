@@ -974,7 +974,7 @@ print(top["feature_id"][:20].to_list())
         self.assertIn("annotation", [c["name"] for c in named["columns"]])
         groups = {g["name"]: g["cells"] for g in self.engine.ask("groups", column="annotation")["groups"]}
         self.assertEqual(groups["T cells"], first["cells"])
-        again = self.engine.ask("open", data="again", path=str(SAMPLE))
+        again = self.engine.ask("open", path=str(SAMPLE))
         self.assertTrue(again["analysed"])
         self.assertEqual(again["cells"], 2638)
         self.assertIn("annotation", [c["name"] for c in again["columns"]])
@@ -1113,6 +1113,68 @@ print(top["feature_id"][:20].to_list())
         self.assertEqual(len(list(home.glob("analysis-*.cpx"))), 1)
         refused = self.engine.wait(self.engine.post("bring_back", data="undone"))
         self.assertIn("no analysis to bring back", refused["error"])
+
+    def test_a_file_is_open_in_one_window_at_a_time(self):
+        copy = Path(self.folder.name) / "once.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        one = functools.partial(self.engine.ask, data="one")
+        one("open", path=str(copy))
+        one("analyse", params=TUTORIAL)
+        self.assertEqual(one("name", column="leiden", names={"0": "T cells"})["named"], {"leiden": "annotation"})
+        # Neither another window nor another cellview takes it from the first.
+        other = Engine(self.cache)
+        self.addCleanup(other.close)
+        for engine in (self.engine, other):
+            refused = engine.wait(engine.post("open", data="two", path=str(copy)))
+            self.assertIn("once.h5ad is open in another window", refused["error"])
+        # Which goes on as if nothing had been, and has its names.
+        one("cluster", resolution=0.8)
+        one("name", column="leiden", names={"0": "B cells"})
+        one("plot", spec=spec("sizes", group="annotation"))
+
+        # Closed in the middle of an analysis, it is waited for, and nothing of it is lost.
+        self.engine.post("analyse", data="one", params={**TUTORIAL, "resolution": 0.5})
+        self.engine.post("close", data="one")
+        waited = self.engine.wait(self.engine.post("open", data="two", path=str(copy)))["ok"]
+        self.assertIn("the window that was closed", self.engine.progress[0]["text"])
+        self.assertEqual(waited["params"]["resolution"], 0.5)
+        self.engine.ask("name", data="two", column="leiden", names={"0": "Mine"})
+        # Whoever has it is gone without a word, as when the app is killed.
+        self.engine.post("close", data="two")
+        self.assertEqual(other.ask("open", data="two", path=str(copy))["names"], {"leiden": {"0": "Mine"}})
+        other.process.kill()
+        self.assertEqual(self.engine.ask("open", data="one", path=str(copy))["names"], {"leiden": {"0": "Mine"}})
+        # Or its window is, in the middle of an analysis.
+        self.engine.post("close", data="one")
+        left = Engine(self.cache)
+        self.addCleanup(left.process.kill)
+        left.ask("open", path=str(copy))
+        running = left.post("analyse", params=TUTORIAL)
+        while json.loads(left.process.stdout.readline()).get("id") != running:
+            pass
+        left.close()
+        self.assertEqual(self.engine.ask("open", data="one", path=str(copy))["names"], {"leiden": {"0": "Mine"}})
+
+    def test_a_file_is_the_same_by_any_of_its_names(self):
+        folder = Path(self.folder.name) / "Names"
+        folder.mkdir()
+        copy, link = folder / "Cells.h5ad", folder / "link.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        link.symlink_to(copy)
+        names = [link]
+        if (folder / "cells.h5ad").exists():
+            names.append(folder / "cells.h5ad")
+            # What an earlier cellview kept by such a name is not lost.
+            before = self.home_of(folder / "cells.h5ad")
+            before.mkdir(parents=True)
+            kept = {"store": None, "names": {}, "splits": {}, "picked": {"Mine": ["AAACATACAACCAC-1"]}}
+            (before / "analysis.json").write_text(json.dumps(kept), "utf-8")
+            self.assertEqual(self.engine.ask("open", data="names", path=str(names[-1]))["picked"], "selection")
+            self.assertFalse(before.exists())
+        self.engine.ask("open", data="names", path=str(copy))
+        for name in names:
+            refused = self.engine.wait(self.engine.post("open", data="other", path=str(name)))
+            self.assertIn("is open in another window", refused["error"])
 
     def test_the_script_has_named_groups_in_the_order_and_colours_shown(self):
         folder = Path(self.folder.name) / "order"
@@ -1964,8 +2026,8 @@ print(top["feature_id"][:20].to_list())
         path, _ = self.made_of_sample("to_folder", self.processed)
         folder = path.with_suffix(".zarr")
         anndata.read_h5ad(path).write_zarr(folder)
-        for name in ("folder", "folder_again"):
-            info = self.engine.ask("open", data=name, path=str(folder))
+        for _ in range(2):
+            info = self.engine.ask("open", data="folder", path=str(folder))
             self.assertIn("All 32,738 genes of .raw are shown", " ".join(info["notes"]))
         script = Path(self.folder.name) / "folder.py"
         self.engine.ask("save_script", data="folder", spec=spec("sizes", group="louvain"), path=str(script))

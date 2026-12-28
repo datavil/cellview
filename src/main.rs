@@ -111,6 +111,11 @@ fn main() {
 /// Opens a window, for the data at `path` or for whatever is chosen in it. The first one comes
 /// back as it was at the next start.
 pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
+    // One that has the file already is all there is to show.
+    let has = |path: &PathBuf| ui::dataset::bring_forward(&path.to_string_lossy(), None, cx);
+    if path.as_ref().is_some_and(has) {
+        return;
+    }
     let window_size = size(px(1180.), px(760.));
     let bounds = Bounds::centered(None, window_size, cx);
     #[cfg(windows)]

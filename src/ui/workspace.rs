@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use crate::data::{View, KINDS};
 use crate::settings::{self, Settings};
 use crate::theme;
-use crate::ui::dataset::{origin_name, Dataset};
+use crate::ui::dataset::{origin_name, shown_in, Dataset};
 use crate::ui::parts::{swallow, Tip};
 use crate::ui::viewer::grid::JUDGED_BY;
 use crate::ui::viewer::Viewer;
@@ -299,6 +299,7 @@ impl Render for TabGhost {
 impl Workspace {
     pub fn new(keeps: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let set = cx.new(Dataset::new);
+        shown_in(window.window_handle(), &set, cx);
         let this = Workspace {
             analysis: Self::for_analysis(&set, window, cx),
             analysing: true,
@@ -720,6 +721,7 @@ impl Workspace {
         }
         if self.tabs.is_empty() {
             self.set = cx.new(Dataset::new);
+            shown_in(window.window_handle(), &self.set, cx);
             self.analysis = Self::for_analysis(&self.set.clone(), window, cx);
             self.analyse_in_front(window, cx);
         }
@@ -2300,6 +2302,67 @@ mod tests {
         let back = until(&view, cx, "the analysis again", named);
         assert_eq!((back.cells, &back.groups), (made.cells, &made.groups));
         assert_eq!(back.error, None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn a_file_has_one_window(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("once");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let mut second = cx.clone();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        let first = cx.update(|window, _| window.window_handle());
+
+        // Opened in another window it is shown where it is, also by another name.
+        let mut names = vec![data.clone()];
+        #[cfg(unix)]
+        {
+            let link = folder.join("link.h5ad");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&data, &link).unwrap();
+            names.push(link);
+        }
+        if folder.join("CELLS.h5ad").exists() {
+            names.push(folder.join("CELLS.h5ad"));
+        }
+        let (other, two) = open(&mut second);
+        for name in names {
+            two.update(|window, _| window.activate_window());
+            two.run_until_parked();
+            assert!(two.update(|_, cx| cx.active_window()) != Some(first));
+            other.update(two, |w, cx| w.open_paths(vec![name.clone()], cx));
+            two.run_until_parked();
+            assert!(two.update(|_, cx| cx.active_window()) == Some(first));
+            let now = seen(&other, two);
+            assert_eq!((now.cells, now.error), (None, None));
+            // Nor is there an empty window for it.
+            let windows = two.update(|_, cx| cx.windows().len());
+            two.update(|_, cx| crate::open_window(Some(name), false, cx));
+            assert_eq!(two.update(|_, cx| cx.windows().len()), windows);
+        }
+
+        cx.simulate_keystrokes("secondary-r");
+        let made = until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+
+        // Closed in the middle of an analysis, it is opened by the other once that is done.
+        cx.simulate_keystrokes("secondary-r");
+        cx.update(|window, _| window.remove_window());
+        drop(view);
+        // What a test let go of is only gone with the next update.
+        two.update(|_, _| {});
+        other.update(two, |w, cx| w.open_paths(vec![data.clone()], cx));
+        let now = until(&other, two, "the file in the other", |s| {
+            s.passing.is_some()
+        });
+        assert_eq!((now.cells, now.error), (made.cells, None));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

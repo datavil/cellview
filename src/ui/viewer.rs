@@ -24,7 +24,9 @@ use crate::data::{
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
 use crate::theme;
-use crate::ui::dataset::{self, origin_name, Busy, Dataset, Failure, Known, Lost, SAMPLE, SAMPLES};
+use crate::ui::dataset::{
+    self, bring_forward, origin_name, Busy, Dataset, Failure, Known, Lost, SAMPLE, SAMPLES,
+};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
     card, chip, clip, divide, group, hang, heading, item, keys, label, menu, pill, plot_row,
@@ -734,9 +736,12 @@ impl Viewer {
     // -- opening ---------------------------------------------------------------------
 
     /// Opens a file in place of the one the window has. Every tab then shows of it what it
-    /// showed of the last, as far as there is.
+    /// showed of the last, as far as there is. One that another window has is shown there.
     pub fn reopen(&mut self, origin: &str, cx: &mut Context<Self>) {
         self.open = None;
+        if bring_forward(origin, Some(&self.set), cx) {
+            return cx.notify();
+        }
         let then = Self::then(cx, |_, _| {});
         let opened = self.set.update(cx, |set, cx| set.open(origin, cx, then));
         if let Err(why) = opened {

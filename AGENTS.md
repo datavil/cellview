@@ -51,6 +51,9 @@ Every file says at its head what it is for. Beyond that:
   and the window and the saved script show the same text. Change a step there and nowhere else.
 - An engine answer can be late: `ask` drops those about a file no longer open. Compare
   again when an answer depends on anything else that can change meanwhile.
+- A file is open in one window at a time, as two would undo each other's work. `bring_forward` in
+  `dataset.rs` shows the one that has it, and the engine locks the file's cache for as long as its
+  `Dataset` is there, against a second copy of the app.
 - What is put away on going back to the file is `aside` in `analysis.json`. `_save` deletes every
   store that neither it nor `aside` names.
 - `keep_up` runs every frame and asks for the plot as it should be now, one at a time. To

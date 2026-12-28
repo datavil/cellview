@@ -24,6 +24,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   and the plots they are judged by. The tabs after it are for plots, each with its own genes,
   settings and grid; the one in front has its name, the others an icon. The analysis, the cutoffs and the names of groups are the same in all. Opening
   another file replaces the data for every tab; `⌘N` opens a window for a second one.
+  A file is open in one window at a time: opened again, that window comes to the front.
 - **Quality control** with cutoffs drawn on the plots, a live count of the cells that
   pass, and cutoffs suggested from the data. Doublets are looked for with Scrublet if you
   give the share expected: in all cells together or within each sample, to be marked or removed.

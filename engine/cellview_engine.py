@@ -105,6 +105,9 @@ MOST_SHAPES = 40_000_000
 VARIABLE = (("variances_norm", True), ("highly_variable_rank", False),
             ("dispersions_norm", True), ("vst.variance.standardized", True),
             ("residual_variances", True), ("dispersions", True))
+# How long to wait, in seconds, for another window to let go of a file. One that was just closed
+# may still be drawing a plot.
+WAIT = 3
 # More groups than this are not a grouping anyone reads from a legend.
 MAX_GROUPS = 100
 
@@ -229,6 +232,30 @@ def fingerprint(path: Path) -> str:
         size = sum(p.st_size for p in parts)
     text = f"{path.resolve()}|{changed}|{size}"
     return hashlib.sha256(text.encode()).hexdigest()[:20]
+
+
+def as_stored(path: Path) -> Path:
+    """The place of a file as the system has it. A Mac finds one by a name in other capitals too."""
+    path = path.resolve()
+    if sys.platform != "darwin":
+        return path
+    import fcntl
+
+    file = os.open(path, os.O_RDONLY)
+    try:
+        return Path(os.fsdecode(fcntl.fcntl(file, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0")))
+    finally:
+        os.close(file)
+
+
+def cache_of(path: Path) -> Path:
+    """The folder for what is made of a file."""
+    home, before = CACHE / fingerprint(as_stored(path)), CACHE / fingerprint(path)
+    # A cellview before this one went by the name as it was written.
+    if before.is_dir() and not home.exists():
+        with contextlib.suppress(OSError):
+            before.rename(home)
+    return home
 
 
 def tidy() -> None:
@@ -399,14 +426,66 @@ def are_samples(groups: int, cells: int) -> bool:
     return groups <= max(MAX_GROUPS, cells // 10)
 
 
+def lock(file) -> bool:
+    """Whether a file could be locked, which one at a time can. The system lets it go when the file
+    is closed, also when the engine is killed."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        return False
+    except OSError as error:
+        # Some drives cannot lock. That is no reason not to open anything on them.
+        print(f"the cache could not be locked: {error}", file=sys.stderr)
+    return True
+
+
 class Dataset:
-    def __init__(self, path: str, report) -> None:
+    # The caches this engine uses, and whether the window each is for has closed: what was begun
+    # in it runs to its end.
+    using: dict[Path, object] = {}
+
+    def __init__(self, path: str, report, closed=lambda: False) -> None:
         self.path = Path(path).expanduser()
         if not self.path.exists():
             raise Problem(f"There is no file at {self.path}")
-        self.home = CACHE / fingerprint(self.path)
+        self.home = cache_of(self.path)
         self.home.mkdir(parents=True, exist_ok=True)
         (self.home / "used").touch()
+        self._hold(report)
+        Dataset.using[self.home] = closed
+        try:
+            self._open(report)
+        except BaseException:
+            self.close()
+            raise
+
+    def _hold(self, report) -> None:
+        """Keep the cache of this file to oneself. Two that write there would undo each other's
+        work, be they windows of one cellview or of two."""
+        self.held = open(self.home / "lock", "a")  # noqa: SIM115 (`close` does)
+        start = time.monotonic()
+        while not lock(self.held):
+            if (closed := Dataset.using.get(self.home)) and closed():
+                report("Finishing what was begun in the window that was closed")
+            elif time.monotonic() - start > WAIT:
+                self.held.close()
+                raise Problem(f"{self.path.name} is open in another window of cellview. Go on there, or "
+                              "close it there and open it again here.")
+            time.sleep(0.05)
+
+    def close(self) -> None:
+        """Let others have the cache."""
+        Dataset.using.pop(self.home, None)
+        self.held.close()
+
+    def _open(self, report) -> None:
         self.notes: list[str] = []
         self.plots: OrderedDict[str, object] = OrderedDict()
         self.themes: dict[str, dict] = {}
@@ -3569,12 +3648,19 @@ class Worker(threading.Thread):
         super().__init__(daemon=True)
         self.requests: queue.Queue = queue.Queue()
         self.dataset: Dataset | None = None
+        self.closed = False
         self.cancelled: set[int] = set()
         self.start()
 
     def run(self) -> None:
         while (request := self.requests.get()) is not None:
             answer(request, self)
+        self.let_go()
+
+    def let_go(self) -> None:
+        if self.dataset is not None:
+            self.dataset.close()
+            self.dataset = None
 
 
 def answer(request: dict, worker: Worker) -> None:
@@ -3608,13 +3694,13 @@ def answer(request: dict, worker: Worker) -> None:
 def perform(request: dict, worker: Worker, report) -> dict:
     op = request["op"]
     if op == "open":
-        worker.dataset = None
+        worker.let_go()
         if (wanted := request.get("sample")) and not Path(request["path"]).exists():
             try:
                 samples.fetch(wanted["name"], wanted["sha"], Path(request["path"]), report)
             except samples.Failed as error:
                 raise Problem(str(error)) from error
-        worker.dataset = Dataset(request["path"], report)
+        worker.dataset = Dataset(request["path"], report, lambda: worker.closed)
         return worker.dataset.info()
     data = worker.dataset
     if data is None:
@@ -3695,6 +3781,7 @@ def main() -> None:
         name = request.get("data", "")
         if request["op"] == "close":
             if worker := workers.pop(name, None):
+                worker.closed = True
                 worker.requests.put(None)
             continue
         worker = workers.get(name)

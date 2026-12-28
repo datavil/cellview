@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::StreamExt;
-use gpui::{App, Context, EventEmitter, SharedString, Task};
+use gpui::{
+    AnyWindowHandle, App, Context, Entity, EventEmitter, Global, SharedString, Task, WeakEntity,
+};
 use serde_json::{json, Value};
 
 use crate::data::{Info, Params, Plan, Sketch, Suggested};
@@ -136,6 +138,52 @@ pub struct Known {
 pub struct Dataset {
     known: Known,
     task: Option<Task<()>>,
+}
+
+/// The dataset of each window, by which the one that has a file is found.
+#[derive(Default)]
+struct Shown(Vec<(AnyWindowHandle, WeakEntity<Dataset>)>);
+
+impl Global for Shown {}
+
+/// Remembers which window shows a dataset.
+pub fn shown_in(window: AnyWindowHandle, set: &Entity<Dataset>, cx: &mut App) {
+    let shown = &mut cx.default_global::<Shown>().0;
+    shown.retain(|(other, set)| *other != window && set.upgrade().is_some());
+    shown.push((window, set.downgrade()));
+}
+
+/// Brings the window that has a file to the front, and says whether there is one. `here` is
+/// the dataset it is asked for, which can be opened again.
+pub fn bring_forward(origin: &str, here: Option<&Entity<Dataset>>, cx: &mut App) -> bool {
+    // As the system knows it, whichever way it was reached.
+    let place = |origin: &str| {
+        let path = path_of(origin);
+        path.canonicalize().unwrap_or(path)
+    };
+    let wanted = place(origin);
+    let shown = cx.default_global::<Shown>().0.clone();
+    let window = shown.into_iter().find(|(_, set)| {
+        set.upgrade().is_some_and(|set| {
+            let origin = &set.read(cx).known.origin;
+            here != Some(&set) && origin.as_ref().is_some_and(|o| place(o) == wanted)
+        })
+    });
+    let Some((window, _)) = window else {
+        return false;
+    };
+    cx.defer(move |cx| {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    });
+    true
+}
+
+/// Where what is remembered by some name is.
+fn path_of(origin: &str) -> PathBuf {
+    if origin == SAMPLE {
+        return settings::home().join("samples").join("pbmc3k.h5ad");
+    }
+    sample(origin).map_or_else(|| origin.into(), Sample::path)
 }
 
 /// The engine ended, and what it had open went with it.
@@ -342,19 +390,13 @@ impl Dataset {
         cx: &mut Context<Self>,
         after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
     ) -> Result<(), String> {
-        let sample = sample(origin);
-        let path = if origin == SAMPLE {
-            let path = settings::home().join("samples").join("pbmc3k.h5ad");
-            if std::fs::metadata(&path).ok().map(|m| m.len()) != Some(PBMC3K.len() as u64) {
-                settings::write_whole(&path, PBMC3K)
-                    .map_err(|e| format!("The sample could not be written: {e}"))?;
-            }
-            path
-        } else if let Some(sample) = sample {
-            sample.path()
-        } else {
-            PathBuf::from(origin)
-        };
+        let (sample, path) = (sample(origin), path_of(origin));
+        if origin == SAMPLE
+            && std::fs::metadata(&path).ok().map(|m| m.len()) != Some(PBMC3K.len() as u64)
+        {
+            settings::write_whole(&path, PBMC3K)
+                .map_err(|e| format!("The sample could not be written: {e}"))?;
+        }
         if !path.exists() && sample.is_none() {
             return Err(format!("There is no {}", path.display()));
         }
