@@ -1441,6 +1441,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cutoffs_are_dragged_over_the_cells(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("dragged");
+        std::fs::create_dir_all(&folder).unwrap();
+        // A copy, so its analysis is not another test's.
+        let data = folder.join("dragged.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        // With nothing else to see yet, the analysis starts at its first step.
+        until(&view, cx, "the cells", |s| s.leaving == Some(0));
+        assert!(cx.debug_bounds("page-cells").is_some());
+
+        // The line for the most mitochondrial RNA waits at the right end, turned off.
+        let from = cx.debug_bounds("line-max-mito").unwrap().center();
+        let button = MouseButton::Left;
+        cx.simulate_mouse_down(from, button, Modifiers::none());
+        cx.simulate_mouse_move(from - point(px(100.), px(0.)), button, Modifiers::none());
+        // They are counted while it is held, and the settings wait until it is let go.
+        let held = until(&view, cx, "the cells that go", |s| s.leaving > Some(0));
+        assert_eq!(held.params.max_mito, None);
+        cx.simulate_mouse_up(from - point(px(100.), px(0.)), button, Modifiers::none());
+        let set = until(&view, cx, "the count", |s| {
+            s.passing.is_some_and(|n| n < 2700)
+        });
+        assert!(set.params.max_mito.is_some());
+        assert_eq!(set.leaving.unwrap() + set.passing.unwrap(), 2700);
+
+        // Let go beyond the end, out of the window, it is off again.
+        let from = cx.debug_bounds("line-max-mito").unwrap().center();
+        cx.simulate_mouse_down(from, button, Modifiers::none());
+        cx.simulate_mouse_move(from + point(px(600.), px(0.)), button, Modifiers::none());
+        cx.simulate_mouse_up(from + point(px(600.), px(0.)), button, Modifiers::none());
+        let off = until(&view, cx, "all the cells", |s| s.leaving == Some(0));
+        assert_eq!(off.params.max_mito, None);
+
+        // What is changed in the panel moves the lines too.
+        click(cx, "use-suggested");
+        until(&view, cx, "the suggested ones", |s| s.leaving > Some(0));
+
+        // After the analysis its map is shown, and the step is still there to go back to.
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| {
+            s.groups.len() > 1 && s.picture.is_some()
+        });
+        click(cx, "view-cells");
+        until(&view, cx, "the cells again", |s| s.leaving > Some(0));
+    }
+
+    #[gpui::test]
     fn the_sample_is_analysed_and_looked_at(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;
@@ -1453,6 +1505,8 @@ mod tests {
         click(cx, "sample");
 
         // Raw counts: quality control first, and no groups to plot by.
+        until(&view, cx, "the cells", |s| s.passing.is_some());
+        click(cx, "view-quality");
         let now = until(&view, cx, "the sample", |s| s.passing.is_some());
         assert_eq!((now.cells, now.view), (Some(2700), View::Quality));
         assert_eq!(now.error, None);

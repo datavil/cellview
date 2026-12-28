@@ -65,6 +65,11 @@ TISSUE = ("spatial", "x_spatial")
 VELOCITIES = {"velocity_umap": "X_umap", "velocity_pca": "X_pca"}
 METRICS = ("n_genes_by_counts", "total_counts", "pct_counts_mt")
 SYMBOLS = ("feature_name", "gene_symbols", "gene_symbol", "gene_names", "gene_name", "SYMBOL")
+# The cutoffs for cells, by their names among the settings.
+CUTOFFS = ("min_genes", "max_genes", "max_mito")
+# How many bars the measures of the cells have, and the picture their places are given in, which
+# is drawn small: cells that share a place there are drawn once, however many there are.
+BARS, WIDE, HIGH = 48, 300, 200
 # The column cluster names given in the window are kept in.
 NAMES = "annotation"
 # The column with the groups of cells drawn on a map, and what the cells in none are called.
@@ -505,6 +510,7 @@ class Dataset:
         # What tooltips say besides, by cell.
         self.told_of: dict[tuple, dict] = {}
         self.metrics = None
+        self.drawn_at = None
         self.params: dict | None = None
         # The file the analysis shown is kept in, and what was put away on going back to the file,
         # or on going from there to the analysis again.
@@ -1754,7 +1760,8 @@ class Dataset:
                 out.append({"name": name, "kind": "numbers"})
         return out
 
-    def info(self) -> dict:
+    def maps(self) -> list[str]:
+        """What the cells can be drawn on."""
         embeddings = [
             e["name"] for e in self.shown.schema()["embeddings"]
             if e["axis"] == "cells" and (e["width"] or 0) >= 2
@@ -1762,6 +1769,9 @@ class Dataset:
         # The picture people look for first leads.
         order = {"X_umap": 0, "X_tsne": 1, "X_pca": 2}
         embeddings.sort(key=lambda n: (order.get(n, 3), n))
+        return embeddings
+
+    def info(self) -> dict:
         title = self.path.name
         for ending in (".h5ad", ".cpx", ".zarr", ".h5", ".mtx"):
             title = title.removesuffix(ending)
@@ -1775,7 +1785,7 @@ class Dataset:
             "genes": self.by_variance or self.genes,
             "variable": self.variable,
             "columns": self.columns(),
-            "embeddings": embeddings,
+            "embeddings": self.maps(),
             "layers": [{"name": n, "kind": k} for n, k in self.kinds.items()],
             "layer": self.layer,
             "layer_kind": self.layer_says,
@@ -1887,6 +1897,79 @@ class Dataset:
         if params.get("max_mito") is not None:
             keep &= pl.col("pct_counts_mt") <= params["max_mito"]
         return keep
+
+    def measures(self) -> dict:
+        """What the cells of the file are like, for the step that chooses among them: how many
+        have so many genes, counts and so much mitochondrial RNA, and where each cell is drawn."""
+        import numpy as np
+
+        table, bars = self.quality(), []
+        # Those with a cutoff first.
+        for name in ("n_genes_by_counts", "pct_counts_mt", "total_counts"):
+            values = np.nan_to_num(table[name].to_numpy().astype(float))
+            # A few far out would press all others into a corner, so the last bar has those too.
+            most = float(values.max(initial=0))
+            top = max(min(most, 2 * float(np.quantile(values, 0.99))) if len(values) else 0, 1.0)
+            if name == "pct_counts_mt":
+                width = math.ceil(top) / BARS
+            else:
+                # Whole numbers, so that every bar stands for as many of them.
+                width = float(math.ceil((top + 1) / BARS))
+            at = np.minimum(values // width, BARS - 1).astype(int)
+            bars.append({"name": name, "top": width * BARS, "over": most >= width * BARS,
+                         "cells": np.bincount(at, minlength=BARS).tolist()})
+        on, rows, at = self._drawn_at()
+        return {"bars": bars, "map": on, "wide": WIDE, "high": HIGH,
+                "places": _places(at), "missing": table.height - len(rows)}
+
+    def _drawn_at(self):
+        """The map cells that may go are shown on, the rows of `quality` that are on it, and
+        their places in a picture of WIDE by HIGH. Without a map it is their counts and genes."""
+        import numpy as np
+        import polars as pl
+
+        if self.drawn_at is not None and self.drawn_at[0] is self.shown:
+            return self.drawn_at[1]
+        table, maps = self.quality(), self.maps()
+        room = np.array([WIDE - 1, HIGH - 1])
+        if maps:
+            on = maps[0]
+            row = dict(zip(table["cell_id"], range(table.height)))
+            rows = np.array([row[cell] for cell in self.shown.cell_ids()], dtype=int)
+            at = self.shown.embedding(on).to_numpy()[:, :2].astype(float)
+            there = np.isfinite(at).all(axis=1)
+            rows, at = rows[there], at[there]
+            low, size = at.min(axis=0), np.maximum(np.ptp(at, axis=0), 1e-9)
+            # As far across as down, and in the middle.
+            scale = float((room / size).min())
+            at = (at - low) * scale + (room - size * scale) / 2
+        else:
+            on, rows = None, np.arange(table.height)
+            at = table.select(pl.col("total_counts", "n_genes_by_counts").cast(pl.Float64)).to_numpy()
+            at = at / np.maximum(at.max(axis=0), 1.0) * room
+        found = (on, rows, at.round().astype(int))
+        self.drawn_at = (self.shown, found)
+        return found
+
+    def lost(self, params: dict) -> dict:
+        """The cells the cutoffs would leave out: how many by each, and where they are drawn."""
+        import numpy as np
+        import polars as pl
+
+        table = self.quality()
+        # Each cutoff by itself is what `passes` makes of it alone, so the two cannot differ.
+        each = {name: ~self.passes({name: params.get(name)}) for name in CUTOFFS}
+        out = table.with_columns(**each).select(pl.col(CUTOFFS).fill_null(True))
+        times = out.select(pl.sum_horizontal(pl.all().cast(pl.Int32))).to_series().to_numpy()
+        _, rows, at = self._drawn_at()
+        gone = times > 0
+        return {
+            "cells": int(gone.sum()),
+            "by": {name: int(out[name].sum()) for name in CUTOFFS},
+            "several": int((times > 1).sum()),
+            "places": _places(at[gone[rows]]),
+            "missing": int(gone.sum() - gone[rows].sum()),
+        }
 
     def batches(self) -> list[str]:
         """The columns of the file that could say which sample a cell is from."""
@@ -4035,6 +4118,13 @@ def answer(request: dict, worker: Worker) -> None:
         worker.cancelled.discard(number)
 
 
+def _places(at) -> list[int]:
+    """The places some cells have in the picture, each once, as numbers row by row."""
+    import numpy as np
+
+    return np.unique(at[:, 1] * WIDE + at[:, 0]).tolist()
+
+
 def perform(request: dict, worker: Worker, report) -> dict:
     op = request["op"]
     if op == "open":
@@ -4065,6 +4155,10 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.suggest_types(request["column"], request["tissue"], bool(request.get("fetch")))
     if op == "suggest":
         return data.suggest()
+    if op == "measures":
+        return data.measures()
+    if op == "lost":
+        return data.lost(request["params"])
     if op == "passing":
         params = request["params"]
         cells = data.passing(params) if data.counts is not None else None

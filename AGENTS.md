@@ -74,6 +74,9 @@ Every file says at its head what it is for. Beyond that:
 - Names given to groups are columns the engine joins in `_apply_names`, from the code `_naming`
   writes, one for each column that has any. What each is called only the engine knows, as a file can
   have the name already: the window reads it from `named`.
+- The step that chooses the cells (`cells.rs`) asks the engine for `measures` once for the data and for
+  `lost` as a line moves, one question at a time. Both only compare numbers measured before: nothing
+  that runs a plan belongs there, or it stops being live.
 - Colours of groups come from `groups()` in the engine, so the panel and plots agree.
 
 ### Plots
@@ -157,7 +160,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `more`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `cells`, `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `more`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

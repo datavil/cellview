@@ -1,21 +1,24 @@
 //! What is behind the plots of the analysis: the code its settings write, how Cytoplex would
 //! run it, and what the data are made of. Each is read in a window of its own over the stage.
+//! The step that chooses the cells is a page too, first in the row, and drawn by `cells`.
 
 use super::*;
 use crate::data::Part;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Page {
+    Cells,
     Code,
     Plan,
     Data,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Code, Page::Plan, Page::Data];
+    const ALL: [Page; 4] = [Page::Cells, Page::Code, Page::Plan, Page::Data];
 
     pub(super) fn key(self) -> &'static str {
         match self {
+            Page::Cells => "cells",
             Page::Code => "code",
             Page::Plan => "plan",
             Page::Data => "data",
@@ -28,6 +31,7 @@ impl Page {
 
     fn label(self) -> &'static str {
         match self {
+            Page::Cells => "Cells",
             Page::Code => "Code",
             Page::Plan => "Plan",
             Page::Data => "Data",
@@ -36,6 +40,7 @@ impl Page {
 
     fn about(self) -> &'static str {
         match self {
+            Page::Cells => "Which cells to keep",
             Page::Code => "What the settings run, in Python",
             Page::Plan => "How Cytoplex would run it, first to last",
             Page::Data => "What the data are made of now",
@@ -56,6 +61,7 @@ impl Viewer {
     /// Whether there is anything to read there.
     fn has_page(&self, page: Page) -> bool {
         match page {
+            Page::Cells => self.info.as_ref().is_some_and(|i| i.has_counts),
             Page::Code => self.code.is_some(),
             Page::Plan => self.plan.is_some(),
             Page::Data => self.sketch.is_some(),
@@ -68,10 +74,12 @@ impl Viewer {
             .filter(|page| self.analysing && self.busy.is_none() && self.has_page(*page))
     }
 
-    /// The ways there, at the end of the row over the view.
-    pub(super) fn pages(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    /// The ways there: to the first step, before the plots over the view, or to the others, at
+    /// the end of that row.
+    pub(super) fn pages(&self, first: bool, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let there = Page::ALL.into_iter().filter(|p| self.has_page(*p));
         there
+            .filter(|page| (*page == Page::Cells) == first)
             .map(|page| {
                 let standing = if self.page() == Some(page) {
                     Standing::Shown
@@ -92,7 +100,7 @@ impl Viewer {
             .collect()
     }
 
-    pub(super) fn behind(&self, page: Page) -> impl IntoElement {
+    pub(super) fn behind(&self, page: Page, cx: &mut Context<Self>) -> gpui::AnyElement {
         let copy = |id, name, text: &str| {
             let text = text.to_string();
             secondary(id, name).on_click(move |_, _, cx| {
@@ -100,6 +108,7 @@ impl Viewer {
             })
         };
         let (inside, action) = match page {
+            Page::Cells => return self.choose_cells(cx),
             Page::Code => {
                 let code = self.code.as_deref().unwrap_or_default();
                 (
@@ -183,6 +192,7 @@ impl Viewer {
                             .child(inside),
                     ),
             )
+            .into_any_element()
     }
 }
 

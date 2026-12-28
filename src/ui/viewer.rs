@@ -36,6 +36,7 @@ use crate::ui::parts::{
 mod active;
 mod adding;
 pub mod behind;
+mod cells;
 mod closer;
 mod export;
 pub mod grid;
@@ -256,6 +257,7 @@ pub struct Viewer {
     splitting: splits::Splitting,
     ordering: trajectory::Ordering,
     activity: active::Looking,
+    choosing: cells::Choosing,
     /// The card a plot is exported from, and what was chosen in it last.
     exporting: Option<export::Exporting>,
     exported: Option<export::Choice>,
@@ -434,6 +436,7 @@ impl Viewer {
             splitting: Default::default(),
             ordering: Default::default(),
             activity: Default::default(),
+            choosing: Default::default(),
             exporting: None,
             exported: None,
             picture: None,
@@ -555,6 +558,7 @@ impl Viewer {
             self.splitting = Default::default();
             self.ordering = Default::default();
             self.activity = Default::default();
+            self.choosing = Default::default();
             self.markers_error = None;
             self.groups = Arc::default();
             self.editing = None;
@@ -565,8 +569,12 @@ impl Viewer {
             self.fresh = true;
         }
         if changed {
-            // An analysis was run, to be looked at.
-            self.reading = None;
+            // An analysis was run, to be looked at. Before that there is no map, and the first
+            // step is what there is to do.
+            let info = self.info.as_ref();
+            let first = info.is_some_and(|i| i.has_counts && i.embeddings.is_empty());
+            self.choosing.forget();
+            self.reading = (self.analysing && first).then_some(behind::Page::Cells);
         }
         if changed {
             (self.around, self.picked) = (None, None);
@@ -1591,6 +1599,10 @@ impl Viewer {
         if self.info.is_none() || self.busy.is_some() || self.drawing.is_some() {
             return;
         }
+        // The plot behind it would keep the cells that go waiting.
+        if self.page() == Some(behind::Page::Cells) {
+            return self.keep_choosing(cx);
+        }
         if !self.can_show(self.view) {
             return;
         }
@@ -1778,7 +1790,7 @@ impl Viewer {
             ));
             return cx.notify();
         }
-        if self.draw_loop(e.position, cx) {
+        if self.drag_cutoff(e.position, cx) || self.draw_loop(e.position, cx) {
             return;
         }
         if let Some(drag) = &mut self.drag {
@@ -1822,7 +1834,7 @@ impl Viewer {
             settings::change(cx, |_| {});
             cx.notify();
         }
-        if self.close_loop(cx) {
+        if self.drop_cutoff(e.position, cx) || self.close_loop(cx) {
             return;
         }
         let Some(drag) = self.drag.take() else { return };
@@ -1986,7 +1998,7 @@ impl Viewer {
                         this.start_layout(cx);
                         None
                     }
-                    "code" | "plan" | "data" => {
+                    "cells" | "code" | "plan" | "data" => {
                         this.reading = behind::Page::from_key(&what);
                         None
                     }
@@ -1996,6 +2008,10 @@ impl Viewer {
                     }
                     _ => None,
                 };
+                if what == "cells" {
+                    // With some to be left out.
+                    this.use_suggested(cx);
+                }
                 if what == "doublets" {
                     if this.params.doublets.is_none() {
                         this.turn(Knob::Doublets, true, cx);
@@ -5649,7 +5665,7 @@ impl Render for Viewer {
                     .flex_1()
                     .min_h_0()
                     .child(match self.page() {
-                        Some(page) => self.behind(page).into_any_element(),
+                        Some(page) => self.behind(page, cx),
                         None => self.stage(window, cx).into_any_element(),
                     })
                     .children(sidebar),
@@ -5734,6 +5750,7 @@ impl Viewer {
             genes: self.genes.clone(),
             groups: self.groups.iter().map(|g| g.name.clone()).collect(),
             passing: self.passing,
+            leaving: self.leaving(),
             zoom: self.zoom,
             error: self
                 .error
@@ -5793,6 +5810,9 @@ impl Viewer {
 
     /// Whether nothing more is on its way.
     pub fn settled(&self) -> bool {
+        if self.page() == Some(behind::Page::Cells) {
+            return self.cells_settled();
+        }
         let done = self.picture.is_some() || self.refused.is_some() || !self.can_show(self.view);
         let still = self.drawing.is_none() && self.closing_in.is_none();
         self.busy.is_none() && still && !self.finding && done
@@ -5809,6 +5829,8 @@ pub struct Seen {
     pub genes: Vec<String>,
     pub groups: Vec<String>,
     pub passing: Option<usize>,
+    /// How many cells the first step says would go.
+    pub leaving: Option<usize>,
     pub zoom: f32,
     pub error: Option<String>,
     pub picture: Option<String>,

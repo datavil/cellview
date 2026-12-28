@@ -161,6 +161,7 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
                 cx.defer_in(window, |this, window, cx| {
                     if [
                         "analysis-tab",
+                        "cells",
                         "code",
                         "plan",
                         "data",

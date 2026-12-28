@@ -25,6 +25,10 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   settings and grid; the one in front has its name, the others an icon. The analysis, the cutoffs and the names of groups are the same in all. Opening
   another file replaces the data for every tab; `⌘N` opens a window for a second one.
   A file is open in one window at a time: opened again, that window comes to the front.
+- **Which cells to keep** is the first step, “Cells” in the Analysis tab, where a file without a map
+  opens. The cutoffs for genes and mitochondrial RNA are lines to drag over what they cut. While you do, the
+  cells that would go are counted by reason and shown in red on the map, or by their counts and genes before there
+  is one. Dragged to the end, a cutoff is off. Nothing is run for this until you run the analysis.
 - **Quality control** with cutoffs drawn on the plots, a live count of the cells that
   pass, and cutoffs suggested from the data. Doublets are looked for with Scrublet if you
   give the share expected: in all cells together or within each sample, to be marked or removed.

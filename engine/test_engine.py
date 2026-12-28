@@ -192,6 +192,60 @@ class TestEngine(unittest.TestCase):
         self.assertIn("X_umap", self.info["embeddings"])
         self.assertEqual(self.info["layer_kind"], "log")
 
+    def test_the_cells_that_may_go_are_counted_by_each_cutoff(self):
+        import anndata
+        import numpy as np
+
+        # Counted from the file itself, as scanpy does it.
+        data = anndata.read_h5ad(SAMPLE)
+        counts = data.X.toarray() if hasattr(data.X, "toarray") else np.asarray(data.X)
+        genes = (counts > 0).sum(1)
+        mito = 100 * counts[:, data.var_names.str.startswith("MT-")].sum(1) / counts.sum(1)
+        for low, high, share in ((200, 2499, 5), (700, 1000, 2), (None, 1500, None), (None, None, None)):
+            few = genes < low if low else genes < 0
+            many = genes > high if high else genes < 0
+            dying = mito > share if share else genes < 0
+            lost = self.engine.ask("lost", params={"min_genes": low, "max_genes": high, "max_mito": share})
+            times = few.astype(int) + many + dying
+            self.assertEqual(lost["cells"], (times > 0).sum())
+            self.assertEqual(lost["by"], {"min_genes": few.sum(), "max_genes": many.sum(),
+                                          "max_mito": dying.sum()})
+            self.assertEqual(lost["several"], (times > 1).sum())
+            passing = self.engine.ask("passing", params={"min_genes": low, "max_genes": high, "max_mito": share})
+            self.assertEqual(passing["cells"], 2700 - lost["cells"])
+
+        # The analysis left 62 cells out, so they are on no map.
+        told = self.engine.ask("measures")
+        self.assertEqual((told["map"], told["missing"]), ("X_umap", 62))
+        self.assertEqual(self.engine.ask("lost", params=TUTORIAL)["missing"], 62)
+        self.assertEqual(self.engine.ask("lost", params=TUTORIAL)["places"], [])
+        for bar, values in zip(told["bars"], (genes, mito, counts.sum(1))):
+            self.assertEqual(sum(bar["cells"]), 2700)
+            width = bar["top"] / len(bar["cells"])
+            # All but the last, which has those further out as well.
+            expected = np.histogram(values, np.arange(len(bar["cells"])) * width)[0]
+            if bar["name"] != "pct_counts_mt":
+                self.assertEqual(bar["cells"][:-2], expected[:-1].tolist())
+            self.assertEqual(bar["over"], values.max() >= bar["top"])
+
+    def test_cells_that_may_go_are_drawn_before_there_is_a_map(self):
+        path = Path(self.folder.name) / "unseen.h5ad"
+        shutil.copy(SAMPLE, path)
+        self.engine.ask("open", data="unseen", path=str(path))
+        told = self.engine.ask("measures", data="unseen")
+        self.assertEqual((told["map"], told["missing"]), (None, 0))
+        self.assertLess(max(told["places"]), told["wide"] * told["high"])
+        lost = self.engine.ask("lost", data="unseen", params=TUTORIAL)
+        self.assertEqual((lost["cells"], lost["missing"]), (62, 0))
+        self.assertTrue(lost["places"] and set(lost["places"]) < set(told["places"]))
+        # On the map of all of them, the same cells are where the map has them.
+        info = self.engine.ask("analyse", data="unseen", params={"min_genes": 200})
+        self.assertEqual(info["cells"], 2700)
+        self.assertEqual(self.engine.ask("measures", data="unseen")["map"], "X_umap")
+        lost = self.engine.ask("lost", data="unseen", params=TUTORIAL)
+        self.assertEqual((lost["cells"], lost["missing"]), (62, 0))
+        self.assertGreater(len(lost["places"]), 40)
+
     def test_markers_find_the_known_cell_types(self):
         found = self.engine.ask("markers", column="leiden")["markers"]
         tops = [{g["gene"] for g in m["genes"][:15]} for m in found]
