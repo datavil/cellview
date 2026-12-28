@@ -18,6 +18,7 @@ macro_rules! icons {
 }
 
 icons!(
+    "analysis",
     "arrows",
     "blend",
     "box",

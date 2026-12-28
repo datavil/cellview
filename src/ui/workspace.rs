@@ -929,32 +929,16 @@ impl Workspace {
             })
     }
 
-    /// The analysis, set into the bar in a colour of its own before the tabs.
+    /// The analysis, which is a tab like the others but stays where it is and has no ×. It always
+    /// has its name, as it is the one people look for.
     fn analysis_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let front = self.analysing;
         let activity = self.analysis.read(cx).activity();
-        div()
+        let color = if front { theme::ink() } else { theme::muted() };
+        tab_shape(front)
             .id("analysis")
             .debug_selector(|| "analysis".into())
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .h(px(24.))
-            .mb(px(6.))
-            .mx(px(8.))
             .px(px(12.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .text_size(px(11.5))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .when(front, |d| d.bg(theme::ink()).text_color(theme::on_ink()))
-            .when(!front, |d| {
-                d.bg(theme::faint().opacity(0.35))
-                    .text_color(theme::text())
-                    .hover(|s| s.bg(theme::faint().opacity(0.55)))
-            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -962,9 +946,14 @@ impl Workspace {
                     this.analyse_in_front(window, cx);
                 }),
             )
-            .child("Analysis")
-            // Its colour would be that of the button in front.
-            .when_some(activity.filter(|_| !front), |d, fraction| {
+            .child(crate::icons::icon("analysis", 15., color))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(color)
+                    .child("Analysis"),
+            )
+            .when_some(activity, |d, fraction| {
                 d.child(spinner(usize::MAX, fraction))
             })
     }
@@ -976,34 +965,17 @@ impl Workspace {
         let front = i == self.active && !self.analysing;
         let group: SharedString = format!("tab-{i}").into();
 
-        div()
+        tab_shape(front)
             .id(("tab", i))
             .debug_selector(move || format!("tab-{i}"))
             .group(group.clone())
-            .relative()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .flex_none()
             .max_w(px(300.))
-            .h(px(31.))
             .when(front, |d| d.pl(px(12.)).pr(px(6.)))
             // As wide as its name when open, and a small picture of the plot when not.
             .when(!front, |d| {
                 let title = title.clone();
                 d.px(px(10.))
                     .tooltip(move |_, cx| cx.new(|_| Tip(title.clone())).into())
-            })
-            .rounded_t(px(8.))
-            .cursor_pointer()
-            .when(front, |d| {
-                d.bg(theme::surface())
-                    .border_1()
-                    .border_b_0()
-                    .border_color(theme::border())
-            })
-            .when(!front, |d| {
-                d.bg(theme::tab_behind()).hover(|s| s.bg(theme::paper()))
             })
             // Dragged along the bar to reorder; dropped on another tab, it
             // takes that tab's place.
@@ -1091,6 +1063,28 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx)))
             .child("+")
     }
+}
+
+/// What every tab in the bar looks like, in front of the others or behind.
+fn tab_shape(front: bool) -> gpui::Div {
+    div()
+        .relative()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .flex_none()
+        .h(px(31.))
+        .rounded_t(px(8.))
+        .cursor_pointer()
+        .when(front, |d| {
+            d.bg(theme::surface())
+                .border_1()
+                .border_b_0()
+                .border_color(theme::border())
+        })
+        .when(!front, |d| {
+            d.bg(theme::tab_behind()).hover(|s| s.bg(theme::paper()))
+        })
 }
 
 /// Minimise, maximise and close, where the system does not draw them: always
@@ -3138,7 +3132,7 @@ mod tests {
         // The analysis comes first, where the plots begin however wide the panel is, and the
         // tabs follow it.
         let analysis = cx.debug_bounds("analysis").unwrap();
-        assert_eq!(analysis.left(), px(theme::side_width() + 8.));
+        assert_eq!(analysis.left(), px(theme::side_width()));
         assert!(cx.debug_bounds("tab-0").unwrap().left() > analysis.right());
 
         // The analysis is there in every tab, one of which is closed over it.
