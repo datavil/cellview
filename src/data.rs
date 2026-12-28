@@ -27,6 +27,8 @@ pub struct Info {
     pub analysed: bool,
     /// Whether there is an analysis to show again, after going back to the file.
     pub can_bring_back: bool,
+    /// Whether the run this one took the place of is kept, to compare them.
+    pub can_compare: bool,
     pub has_counts: bool,
     /// The columns of the file that could say which sample a cell is from.
     pub batches: Vec<String>,

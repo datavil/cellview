@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import functools
 import hashlib
 import inspect
@@ -521,6 +522,8 @@ class Dataset:
         # or on going from there to the analysis again.
         self.store: str | None = None
         self.aside: dict | None = None
+        # The analysis that the one shown took the place of, to compare the two and to go back to.
+        self.before: dict | None = None
         # The names given to groups, by the column they are the groups of. The first has its names in
         # the column `NAMES`, so one without names any more keeps its place.
         self.names: dict[str, dict[str, str]] = {}
@@ -865,7 +868,7 @@ class Dataset:
             state = json.loads(self._state().read_text("utf-8"))
         except (OSError, ValueError):
             return
-        self.aside = state.get("aside")
+        self.aside, self.before = state.get("aside"), state.get("before")
         self._take_up(state)
 
     def _take_up(self, state: dict) -> None:
@@ -926,13 +929,13 @@ class Dataset:
 
     def _save(self, store: str | None) -> None:
         self.store = store
-        text = json.dumps({**self._kept(), "aside": self.aside}, indent=2)
+        text = json.dumps({**self._kept(), "aside": self.aside, "before": self.before}, indent=2)
         part = self._state().with_suffix(".part")
         part.write_text(text, "utf-8")
         os.replace(part, self._state())
         # Only now, so that what is written down never names a store that is gone.
         for old in self.home.glob("analysis-*.cpx"):
-            if old.name in (store, (self.aside or {}).get("store")):
+            if old.name in (store, *(kept["store"] for kept in (self.aside, self.before) if kept)):
                 continue
             if old.is_dir():
                 shutil.rmtree(old, ignore_errors=True)
@@ -1800,6 +1803,7 @@ class Dataset:
             "layer_kind": self.layer_says,
             "analysed": self.params is not None,
             "can_bring_back": self.can_bring_back(),
+            "can_compare": self.can_compare(),
             "has_counts": self.counts is not None,
             "batches": self.batches(),
             "doublets": self.doublets_found(),
@@ -1934,19 +1938,24 @@ class Dataset:
     def _on_map(self, high: int):
         """The map cells are drawn on in a small picture of WIDE by so many, which of the cells shown
         have a place on it, and those places. None where there is no map."""
-        import numpy as np
-
         if not (maps := self.maps()):
             return None
+        return maps[0], *self._placed(self.shown.embedding(maps[0]), high)
+
+    @staticmethod
+    def _placed(embedding, high: int):
+        """Which cells of a map have a place on such a picture, and those places."""
+        import numpy as np
+
         room = np.array([WIDE - 1, high - 1])
-        at = self.shown.embedding(maps[0]).to_numpy()[:, :2].astype(float)
+        at = embedding.to_numpy()[:, :2].astype(float)
         there = np.isfinite(at).all(axis=1)
         at = at[there]
         low, size = at.min(axis=0), np.maximum(np.ptp(at, axis=0), 1e-9)
         # As far across as down, and in the middle.
         scale = float((room / size).min())
         at = (at - low) * scale + (room - size * scale) / 2
-        return maps[0], np.flatnonzero(there), at.round().astype(int)
+        return np.flatnonzero(there), at.round().astype(int)
 
     def _drawn_at(self):
         """The map cells that may go are shown on, the rows of `quality` that are on it, and
@@ -2275,10 +2284,26 @@ class Dataset:
         store = f"analysis-{time.time_ns()}.cpx"
         plan.sink_zarr(self.home / store, progress=progress)
         self.atlas = cp.scan(self.home / store)
-        if self.aside and self.aside["store"]:
-            # One analysis is kept of a file: this one takes the place of what was put away.
-            self.aside = None
         return store
+
+    def _replace(self, p: dict, began: str | None) -> None:
+        """The analysis just run with `p` takes the place of the one there was, shown or put away,
+        which is kept as the one before."""
+        old = self._kept() if self.params is not None else self.aside
+        if self.aside and self.aside["store"]:
+            self.aside = None
+        self.params, self.began = p, began
+        if not old or not old["store"]:
+            return
+        try:
+            other = self._scanned(old)
+        except Exception as error:
+            print(f"the run before is not kept: {explain(error)}", file=sys.stderr)
+            return
+        # The same again would only push out one that is worth comparing with.
+        if self._differences(self._kept(), self.atlas, old, other):
+            # A copy, as names and splits are changed in place.
+            self.before = copy.deepcopy(old)
 
     def analyse(self, params: dict, report) -> dict:
         report("Checking the cells")
@@ -2297,7 +2322,7 @@ class Dataset:
             within = f" of each {p['batch']}" if p["batch"] else ""
             raise Problem(f"The cells{within} are too few or too alike to find variable genes "
                           "this way. Choose Seurat in Feature selection.") from error
-        self.params, self.began = p, self.counts
+        self._replace(p, self.counts)
         # The clusters are new ones, so names given to the old ones no longer fit.
         self._forget_names("leiden")
         # Nor do splits of any group or the order of the cells, as the graph they were found on is
@@ -2312,7 +2337,7 @@ class Dataset:
         report("Finding clusters", code=code)
         plan = self._planned([code], self.atlas)
         store = self._run(plan, report, "Finding clusters")
-        self.params = {**DEFAULTS, **(self.params or {}), "resolution": float(resolution)}
+        self._replace({**DEFAULTS, **(self.params or {}), "resolution": float(resolution)}, self.began)
         self._forget_names("leiden")
         # The graph is the same, so what was split of other columns stays.
         self.splits.pop("leiden", None)
@@ -2329,9 +2354,7 @@ class Dataset:
     def preview(self, resolution: float, palette: str | None) -> dict:
         """The clusters at another resolution, and where they are on a small map. It is the code of
         `cluster` that finds them, so these are the ones that come out. Nothing is kept."""
-        import numpy as np
         import polars as pl
-        from cellestial.util.utilities import _CATEGORY_COLORS
 
         now = self._clusters_now()
         found = self._planned(["plan = atlas" + self.leiden(resolution)], self.atlas).pull("leiden").cast(str)
@@ -2342,29 +2365,163 @@ class Dataset:
         for new, old, _ in shared.sort("len", "new", "old", descending=[True, False, False]).iter_rows():
             if new not in given and old in colors:
                 given[new] = colors.pop(old)
+        names = self.names.get("leiden", {}) if found.equals(now) else {}
+        _, there, at = self._on_map(WIDE)
+        return self._drawn_small(found, there, at, given, names, palette)
+
+    @staticmethod
+    def _drawn_small(found, there, at, given: dict[str, str], names: dict[str, str], palette: str | None,
+                     marks=None) -> dict:
+        """The clusters some cells were found in, and which has each place of a small map. Those not
+        `given` a colour get one of the rest. A cell with a mark above 0 is not drawn as of its
+        cluster but as that many past the last, over the others."""
+        import numpy as np
+        import polars as pl
+        from cellestial.util.utilities import _CATEGORY_COLORS
+
         others = colors_of(palette, MANY) if known(palette, "groups") else _CATEGORY_COLORS
         used = set(given.values())
         others = [color for color in others if color not in used] or list(others)
         sizes = dict(found.value_counts().iter_rows())
         order = sorted(sizes, key=int)
+        colors = dict(given)
         for i, new in enumerate(name for name in order if name not in given):
-            given[new] = others[i % len(others)]
-        _, there, at = self._on_map(WIDE)
+            colors[new] = others[i % len(others)]
         of = found.replace_strict(order, range(len(order)), return_dtype=pl.Int64).to_numpy()[there]
+        marks = np.zeros(len(of), dtype=int) if marks is None else marks[there]
+        drawn = np.where(marks > 0, len(order) - 1 + marks, of)
         # Where several share a place, the most have it.
-        spots = pl.DataFrame({"place": at[:, 1] * WIDE + at[:, 0], "of": of}).group_by("place", "of").len()
-        spots = spots.sort("place", "len", "of", descending=[False, True, False]).unique(
+        spots = pl.DataFrame({"place": at[:, 1] * WIDE + at[:, 0], "of": drawn, "over": marks == 1})
+        spots = spots.group_by("place", "of", "over").len().sort(
+            "place", "over", "len", "of", descending=[False, True, True, False]).unique(
             "place", keep="first", maintain_order=True)
-        names = self.names.get("leiden", {}) if found.equals(now) else {}
         return {
             "wide": WIDE, "high": WIDE,
             "places": spots["place"].to_list(), "of": spots["of"].to_list(),
             "clusters": [
-                {"name": name, "called": names.get(name) or None, "cells": sizes[name], "color": given[name],
+                {"name": name, "called": names.get(name) or None, "cells": sizes[name], "color": colors[name],
                  "at": np.median(at[of == i], axis=0).tolist() if (of == i).any() else None}
                 for i, name in enumerate(order)
             ],
         }
+
+    # -- the run before ----------------------------------------------------------------------
+
+    def can_compare(self) -> bool:
+        return (self.params is not None and self.before is not None
+                and self.before["from_raw"] == self.from_raw and is_store(self.home / self.before["store"]))
+
+    def _scanned(self, state: dict):
+        import cytoplex as cp
+
+        return self._number_groups(cp.scan(self.home / state["store"]))[0]
+
+    def _the_one_before(self):
+        if not self.can_compare():
+            raise Problem("There is no run before this one to compare with. It is kept once you run the analysis "
+                          "again with another setting.")
+        try:
+            return self._scanned(self.before)
+        except Exception as error:
+            raise Problem(f"The run before could not be opened again: {explain(error)}") from error
+
+    @staticmethod
+    def _differences(now: dict, atlas, before: dict, other) -> list[dict]:
+        """The settings two runs differ in, with the value each had. One that did nothing in either,
+        such as the share of doublets where none were looked for, is not one of them."""
+        def told(state: dict, of) -> dict[str, str]:
+            p = {**DEFAULTS, **state["params"]}
+            counted = state["counts"] is not None
+            doublets = counted and p["doublets"] is not None
+
+            def number(value) -> str:
+                return "none" if value is None else f"{value:,.6g}" if value < 1e4 else f"{value:,.0f}"
+
+            return {
+                "Counts": state["counts"] or "none, so no cutoffs",
+                "Fewest genes in a cell": number(p["min_genes"] or None) if counted else "none",
+                "Most genes in a cell": number(p["max_genes"]) if counted else "none",
+                "Most mitochondrial": f"{p['max_mito']:g}%" if counted and p["max_mito"] is not None else "none",
+                "Fewest cells with a gene": number(p["min_cells"] or None) if counted else "none",
+                "Doublets": (f"{p['doublets']:g}% expected, {'removed' if p['remove_doublets'] else 'marked'}"
+                             + (f", within each {p['doublet_batch']}" if p["doublet_batch"] else "")
+                             if doublets else "not looked for"),
+                "Variable genes": f"{number(p['n_top_genes'])}, by {methods.FLAVORS[p['flavor']][0]}",
+                "Principal components": number(p["n_components"]),
+                "Corrected for batch": p["batch"] or "no",
+                "Neighbours": f"{number(p['n_neighbors'])}, {p['metric']}",
+                "UMAP distance": f"{p['min_dist']:g}",
+                "Cluster resolution": f"{float(p['resolution'])}",
+                "Cytoplex": of.metadata()["cytoplex_version"],
+            }
+
+        one, two = told(now, atlas), told(before, other)
+        return [{"name": name, "now": one[name], "before": two[name]} for name in one if one[name] != two[name]]
+
+    def compare(self, palette: str | None) -> dict:
+        """This run beside the one before: the settings they differ in, the map of each, and which
+        cells are not in the same cluster.
+
+        The numbers of clusters say nothing across runs, so each is matched with one of the other at
+        most, in the way that leaves the fewest cells to change (the assignment problem). A cell
+        changed if its two clusters are not a match."""
+        import numpy as np
+        import polars as pl
+        from scipy.optimize import linear_sum_assignment
+
+        other = self._the_one_before()
+        runs = [pl.DataFrame({"cell": atlas.cell_ids(), "of": atlas.pull("leiden").cast(str)})
+                for atlas in (self.atlas, other)]
+        both = runs[0].join(runs[1], on="cell", suffix="_before")
+        shared = both.group_by("of", "of_before").len()
+        orders = [sorted(run["of"].unique(), key=int) for run in runs]
+        table = np.zeros([len(order) for order in orders], dtype=int)
+        for of, was, count in shared.iter_rows():
+            table[orders[0].index(of), orders[1].index(was)] = count
+        match = {orders[0][i]: orders[1][j] for i, j in zip(*linear_sum_assignment(-table), strict=True)
+                 if table[i, j]}
+        moved = both.filter(pl.col("of").replace_strict(match, default=None).ne_missing(pl.col("of_before")))["cell"]
+
+        colors = {g["name"]: g["color"] for g in self.groups("leiden", palette)}
+        given = [colors, {was: colors[of] for of, was in match.items()}]
+        maps = []
+        for atlas, run, there_too, state, colored in zip(
+                (self.atlas, other), runs, reversed(runs), (self._kept(), self.before), given, strict=True):
+            # 1 for a cell that changed and 2 for one that the other run has not.
+            marks = run.select(pl.when(pl.col("cell").is_in(moved.implode())).then(1)
+                               .when(pl.col("cell").is_in(there_too["cell"].implode())).then(0)
+                               .otherwise(2))[:, 0].to_numpy()
+            maps.append(self._drawn_small(run["of"], *self._placed(atlas.embedding("X_umap"), WIDE), colored,
+                                          state["names"].get("leiden", {}), palette, marks))
+        came = shared.sort("len", "of_before", descending=[True, False])
+        return {
+            "settings": self._differences(self._kept(), self.atlas, self.before, other),
+            "now": maps[0], "before": maps[1],
+            "both": both.height, "moved": len(moved),
+            "came": [
+                {"name": name, "match": match.get(name),
+                 "from": [list(row) for row in came.filter(pl.col("of") == name)
+                          .select("of_before", "len").iter_rows()]}
+                for name in orders[0]
+            ],
+        }
+
+    def use_before(self) -> dict:
+        """The run before is shown again, with the names, groups and scores it had, and this one is
+        the one before."""
+        self._the_one_before()
+        now, before = copy.deepcopy(self._kept()), self.before
+        self.before = now
+        self._take_up(before)
+        self.notes = list(dict.fromkeys(self.notes))
+        self._settle()
+        self._save(self.store)
+        return self.info()
+
+    def drop_before(self) -> dict:
+        self.before = None
+        self._save(self.store)
+        return self.info()
 
     def _variations(self) -> list[tuple[str, list[str]]]:
         """Other settings one might as well have chosen, each by its name and the code from the
@@ -4296,6 +4453,12 @@ def perform(request: dict, worker: Worker, report) -> dict:
             "cells": cells, "code": data.code(params), "plan": data.outline(params),
             "sketch": data.sketch(),
         }
+    if op == "compare":
+        return data.compare(request.get("palette"))
+    if op == "use_before":
+        return data.use_before()
+    if op == "drop_before":
+        return data.drop_before()
     if op == "methods":
         return data.methods()
     if op == "analyse":

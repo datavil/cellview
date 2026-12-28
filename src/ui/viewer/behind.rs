@@ -1,5 +1,5 @@
 //! What is behind the plots of the analysis: the code its settings write, how Cytoplex would
-//! run it, what the data are made of, and what was done in words for a paper. Each is read in a window of its own over the stage.
+//! run it, what the data are made of, what was done in words for a paper, and the run before. Each is read in a window of its own over the stage.
 //! The steps that choose the cells and the clusters are pages too, drawn by `cells` and `clusters`.
 //! They are opened from the panel, as the questions of `questions` are, and not from the row of plots.
 
@@ -15,10 +15,11 @@ pub(super) enum Page {
     Plan,
     Data,
     Methods,
+    Compare,
 }
 
 impl Page {
-    const ALL: [Page; 7] = [
+    const ALL: [Page; 8] = [
         Page::Cells,
         Page::Clusters,
         Page::Questions,
@@ -26,6 +27,7 @@ impl Page {
         Page::Plan,
         Page::Data,
         Page::Methods,
+        Page::Compare,
     ];
 
     /// Whether the way to it is in the panel, and is not what is behind the analysis.
@@ -42,6 +44,7 @@ impl Page {
             Page::Plan => "plan",
             Page::Data => "data",
             Page::Methods => "methods",
+            Page::Compare => "compare",
         }
     }
 
@@ -58,6 +61,7 @@ impl Page {
             Page::Plan => "Plan",
             Page::Data => "Data",
             Page::Methods => "Methods",
+            Page::Compare => "Compare",
         }
     }
 
@@ -70,6 +74,7 @@ impl Page {
             Page::Plan => "How Cytoplex would run it, first to last",
             Page::Data => "What the data are made of now",
             Page::Methods => "What the analysis did, in words for a paper",
+            Page::Compare => "This run beside the one before it",
         }
     }
 }
@@ -98,6 +103,7 @@ impl Viewer {
             Page::Plan => self.plan.is_some(),
             Page::Data => self.sketch.is_some(),
             Page::Methods => self.info.as_ref().is_some_and(|i| i.analysed),
+            Page::Compare => self.info.as_ref().is_some_and(|i| i.can_compare),
         }
     }
 
@@ -171,6 +177,7 @@ impl Viewer {
                 let copy = text.map(|text| copy("copy-methods", "Copy the text", &text));
                 (inside, copy)
             }
+            Page::Compare => (self.compare_page(cx), None),
         };
         let bar = div()
             .flex()

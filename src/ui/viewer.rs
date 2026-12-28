@@ -39,6 +39,7 @@ pub mod behind;
 mod cells;
 mod closer;
 mod clusters;
+mod compare;
 mod export;
 pub mod grid;
 mod methods;
@@ -269,6 +270,7 @@ pub struct Viewer {
     choosing: cells::Choosing,
     clustering: clusters::Clustering,
     writing: methods::Writing,
+    comparing: compare::Comparing,
     /// The card a plot is exported from, and what was chosen in it last.
     exporting: Option<export::Exporting>,
     exported: Option<export::Choice>,
@@ -450,6 +452,7 @@ impl Viewer {
             choosing: Default::default(),
             clustering: Default::default(),
             writing: Default::default(),
+            comparing: Default::default(),
             exporting: None,
             exported: None,
             picture: None,
@@ -575,6 +578,7 @@ impl Viewer {
             self.choosing = Default::default();
             self.clustering = Default::default();
             self.writing = Default::default();
+            self.comparing = Default::default();
             self.markers_error = None;
             self.groups = Arc::default();
             self.editing = None;
@@ -592,6 +596,8 @@ impl Viewer {
             self.choosing.forget();
             self.reading = match self.reading {
                 Some(behind::Page::Clusters) if self.clustering.staying => self.reading,
+                // The other run, or a new one, is compared there as well.
+                Some(behind::Page::Compare) if info.is_some_and(|i| i.can_compare) => self.reading,
                 _ => (self.analysing && first).then_some(behind::Page::Cells),
             };
             self.clustering.forget();
@@ -1642,6 +1648,9 @@ impl Viewer {
         if self.page() == Some(behind::Page::Methods) {
             return self.keep_writing(cx);
         }
+        if self.page() == Some(behind::Page::Compare) {
+            return self.keep_comparing(cx);
+        }
         if !self.can_show(self.view) {
             return;
         }
@@ -2037,7 +2046,8 @@ impl Viewer {
                         this.start_layout(cx);
                         None
                     }
-                    "cells" | "clusters" | "questions" | "methods" | "code" | "plan" | "data" => {
+                    "cells" | "clusters" | "questions" | "methods" | "compare" | "code"
+                    | "plan" | "data" => {
                         this.reading = behind::Page::from_key(&what);
                         None
                     }
@@ -5561,6 +5571,7 @@ impl Viewer {
             page: self.page().map(behind::Page::key),
             unanswered: self.questions_open(),
             methods: self.methods_seen(),
+            runs: self.compared_seen(),
             zoom: self.zoom,
             error: self
                 .error
@@ -5629,6 +5640,9 @@ impl Viewer {
         if self.page() == Some(behind::Page::Methods) {
             return self.methods_seen().is_some();
         }
+        if self.page() == Some(behind::Page::Compare) {
+            return self.busy.is_none() && self.compared_seen().is_some();
+        }
         let done = self.picture.is_some() || self.refused.is_some() || !self.can_show(self.view);
         let still = self.drawing.is_none() && self.closing_in.is_none();
         self.busy.is_none() && still && !self.finding && done
@@ -5651,6 +5665,8 @@ pub struct Seen {
     pub clusters: (Vec<usize>, Vec<f64>),
     /// What is written of the analysis, if it is about the data as they are.
     pub methods: Option<String>,
+    /// How many cells changed cluster since the run before, and the settings that differ.
+    pub runs: Option<(usize, Vec<String>)>,
     /// The questions these data cannot answer, and why.
     pub unanswered: Vec<(String, &'static str)>,
     /// The step that is open, and the page read in the place of the plot.

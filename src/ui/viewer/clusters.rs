@@ -15,32 +15,33 @@ const MOSTLY: f64 = 0.6;
 
 /// The clusters at a resolution, as the engine found them.
 #[derive(Debug, serde::Deserialize)]
-struct Preview {
+pub(super) struct Preview {
     wide: u32,
     high: u32,
     places: Vec<u32>,
-    /// Which of the clusters is at each of those places.
+    /// Which of the clusters is at each of those places. Of two runs that are compared, one past
+    /// the last is a cell that changed, and two past it one that the other run has not.
     of: Vec<u32>,
-    clusters: Vec<Cluster>,
+    pub(super) clusters: Vec<Cluster>,
 }
 
 #[derive(Debug, serde::Deserialize)]
-struct Cluster {
-    name: String,
+pub(super) struct Cluster {
+    pub(super) name: String,
     /// The name it was given, if it is one of those in use.
     called: Option<String>,
-    cells: usize,
+    pub(super) cells: usize,
     color: String,
     /// Its middle on the map.
     at: Option<(f32, f32)>,
 }
 
 impl Cluster {
-    fn hue(&self) -> gpui::Rgba {
+    pub(super) fn hue(&self) -> gpui::Rgba {
         gpui::Rgba::try_from(self.color.as_str()).unwrap_or(gpui::rgb(0x999999))
     }
 
-    fn label(&self) -> &str {
+    pub(super) fn label(&self) -> &str {
         self.called.as_deref().unwrap_or(&self.name)
     }
 }
@@ -490,7 +491,7 @@ fn shown_as(resolution: f64) -> String {
     format!("{resolution:?}")
 }
 
-fn quiet(text: impl Into<SharedString>) -> gpui::Div {
+pub(super) fn quiet(text: impl Into<SharedString>) -> gpui::Div {
     div()
         .text_size(px(12.))
         .text_color(theme::muted())
@@ -498,13 +499,14 @@ fn quiet(text: impl Into<SharedString>) -> gpui::Div {
 }
 
 /// The cells in the colours of their clusters, as large as there is room.
-fn map_of(shown: &Arc<Preview>) -> impl IntoElement {
+pub(super) fn map_of(shown: &Arc<Preview>) -> impl IntoElement {
     let shown = shown.clone();
     let paint = move |place: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
         let unit = place.size.width / shown.wide as f32;
         // Few cells are drawn larger, or they would hardly be seen.
         let dot = if shown.places.len() < 6000 { 2.4 } else { 1.5 };
-        let hues: Vec<gpui::Rgba> = shown.clusters.iter().map(Cluster::hue).collect();
+        let mut hues: Vec<gpui::Rgba> = shown.clusters.iter().map(Cluster::hue).collect();
+        hues.extend([theme::ink(), theme::border()].map(gpui::Rgba::from));
         for (x, y, long, of) in runs(&shown.places, &shown.of, shown.wide) {
             let Some(hue) = hues.get(of as usize) else {
                 continue;
@@ -519,7 +521,7 @@ fn map_of(shown: &Arc<Preview>) -> impl IntoElement {
 }
 
 /// The names of the clusters, in the middle of each.
-fn labels(shown: &Preview) -> Vec<gpui::Div> {
+pub(super) fn labels(shown: &Preview) -> Vec<gpui::Div> {
     let mut spots = vec![0; shown.clusters.len()];
     for of in &shown.of {
         if let Some(n) = spots.get_mut(*of as usize) {

@@ -2579,6 +2579,103 @@ print(top["feature_id"][:20].to_list())
             layer="counts", batch_key="donor", expected_doublet_rate=0.05, seed=0)
         self.assertEqual(found, alone.pull("predicted_doublet").sum())
 
+    def test_a_run_is_compared_with_the_one_before(self):
+        import cytoplex as cp
+        import polars as pl
+        from itertools import permutations
+
+        copy = Path(self.folder.name) / "runs.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="runs")
+
+        def refused():
+            return self.engine.wait(self.engine.post("compare", data="runs"))["error"]
+
+        ask("open", path=str(copy))
+        self.assertIn("no run before", refused())
+        ask("analyse", params={**TUTORIAL, "resolution": 0.3})
+        ask("name", column="leiden", names={"0": "T cells"})
+        ask("score", name="B", genes=["CD79A", "MS4A1"])
+        first = ask("open", path=str(copy))
+        self.assertFalse(first["can_compare"])
+        self.assertIn("no run before", refused())
+        home = self.home_of(copy)
+        old = cp.scan(next(iter(home.glob("analysis-*.cpx"))))
+        old = pl.DataFrame({"cell": old.cell_ids(), "was": old.pull("leiden").cast(pl.String)})
+
+        # Other cells, genes and neighbours, and so other clusters.
+        params = {**TUTORIAL, "resolution": 0.3, "max_genes": 2000, "n_top_genes": 1000, "metric": "cosine"}
+        second = ask("analyse", params=params)
+        self.assertTrue(second["can_compare"])
+        found = ask("compare")
+        self.assertEqual(found["settings"], [
+            {"name": "Most genes in a cell", "now": "2,000", "before": "2,499"},
+            {"name": "Variable genes", "now": "1,000, by Seurat", "before": "2,000, by Seurat"},
+            {"name": "Neighbours", "now": "15, cosine", "before": "15, euclidean"},
+        ])
+        store = max(home.glob("analysis-*.cpx"), key=lambda p: p.name)
+        new = cp.scan(store)
+        new = pl.DataFrame({"cell": new.cell_ids(), "of": new.pull("leiden").cast(pl.String)})
+        both = new.join(old, on="cell")
+        self.assertEqual((found["both"], sum(c["cells"] for c in found["now"]["clusters"]),
+                          sum(c["cells"] for c in found["before"]["clusters"])),
+                         (both.height, new.height, old.height))
+        self.assertLess(both.height, old.height)
+        # Every way to match the clusters is tried: in none do more cells keep theirs.
+        counts = {(of, was): n for of, was, n in both.group_by("of", "was").len().iter_rows()}
+        few, many = sorted((sorted(new["of"].unique()), sorted(old["was"].unique())), key=len)
+        turned = few != sorted(new["of"].unique())
+        best = max(sum(counts.get((b, a) if turned else (a, b), 0) for a, b in zip(few, way, strict=True))
+                   for way in permutations(many, len(few)))
+        self.assertEqual(found["moved"], both.height - best)
+        self.assertGreater(found["moved"], 0)
+        match = {c["name"]: c["match"] for c in found["came"]}
+        self.assertEqual(sum(counts.get(pair, 0) for pair in match.items()), best)
+        for came in found["came"]:
+            self.assertEqual(dict(map(tuple, came["from"])),
+                             {was: n for (of, was), n in counts.items() if of == came["name"]})
+        # Matched clusters have one colour, and the names are those of each run.
+        color = [{c["name"]: c["color"] for c in found[run]["clusters"]} for run in ("now", "before")]
+        for of, was in match.items():
+            if was is not None:
+                self.assertEqual(color[0][of], color[1][was])
+        self.assertEqual([c["called"] for c in found["before"]["clusters"]][:2], ["T cells", None])
+        self.assertIsNone(found["now"]["clusters"][0]["called"])
+        # The cells that changed, and those only one run has, are drawn as such.
+        for run in ("now", "before"):
+            clusters = len(found[run]["clusters"])
+            self.assertIn(clusters, found[run]["of"])
+            self.assertEqual(clusters + 1 in found[run]["of"], run == "before")
+            self.assertLessEqual(found[run]["of"].count(clusters), found["moved"])
+
+        # The two change places, each with what was made of it, also after the next start.
+        self.assertEqual(ask("use_before"), {**first, "can_compare": True})
+        self.assertEqual(ask("open", path=str(copy)), {**first, "can_compare": True})
+        back = ask("compare")
+        self.assertEqual((back["moved"], back["both"]), (found["moved"], found["both"]))
+        self.assertEqual([s["now"] for s in back["settings"]], [s["before"] for s in found["settings"]])
+        self.assertEqual(ask("use_before"), second)
+
+        # The same again does not push out the one before, and going back to the file keeps both.
+        ask("analyse", params=params)
+        self.assertEqual(ask("compare")["settings"], found["settings"])
+        self.assertFalse(ask("forget")["can_compare"])
+        self.assertIn("no run before", refused())
+        self.assertEqual(len(list(home.glob("analysis-*.cpx"))), 2)
+        self.assertTrue(ask("bring_back")["can_compare"])
+        # One that was put away is the one before, once another is run.
+        ask("forget")
+        self.assertFalse(ask("analyse", params=TUTORIAL)["can_bring_back"])
+        self.assertEqual(ask("compare")["settings"][0], {
+            "name": "Most genes in a cell", "now": "2,499", "before": "2,000"})
+        # Only the resolution was changed.
+        ask("cluster", resolution=0.4)
+        found = ask("compare")
+        self.assertEqual(found["settings"], [{"name": "Cluster resolution", "now": "0.4", "before": "1.0"}])
+        self.assertEqual(len(list(home.glob("analysis-*.cpx"))), 2)
+        self.assertFalse(ask("drop_before")["can_compare"])
+        self.assertEqual(len(list(home.glob("analysis-*.cpx"))), 1)
+
     def test_the_methods_say_what_was_done(self):
         import anndata
         import cytoplex as cp

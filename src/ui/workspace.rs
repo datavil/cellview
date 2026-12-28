@@ -1581,6 +1581,49 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_run_is_compared_with_the_one_before(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("compare");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(1500.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the cells", |s| s.leaving.is_some());
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        // There is nothing to compare one run with.
+        assert!(cx.debug_bounds("view-compare").is_none());
+        click(cx, "step-clustering");
+        until(&view, cx, "the clusters", |s| s.page == Some("clusters"));
+        click(cx, "resolution-more");
+        click(cx, "cluster");
+        until(&view, cx, "the new clusters", |s| s.params.resolution > 1.);
+
+        click(cx, "view-compare");
+        let now = until(&view, cx, "the comparison", |s| s.runs.is_some());
+        let (moved, settings) = now.runs.unwrap();
+        assert_eq!(settings, ["Cluster resolution"]);
+
+        // The run before is shown again, and the page is about the two the other way round.
+        click(cx, "use-before");
+        let now = until(&view, cx, "the run before", |s| {
+            s.params.resolution == 1. && s.runs.is_some()
+        });
+        assert_eq!((now.page, now.runs.unwrap().0), (Some("compare"), moved));
+
+        // Settings being changed stay when the other run is forgotten, and the page goes.
+        click(cx, "resolution-more");
+        click(cx, "drop-before");
+        let now = until(&view, cx, "it to be gone", |s| s.page.is_none());
+        assert_eq!((now.params.resolution, now.error), (1.1, None));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn the_methods_say_what_was_run_and_not_what_is_set(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

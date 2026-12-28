@@ -165,6 +165,7 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
                         "clusters",
                         "questions",
                         "methods",
+                        "compare",
                         "code",
                         "plan",
                         "data",

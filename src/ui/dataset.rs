@@ -507,6 +507,42 @@ impl Dataset {
         self.change_places("Bringing the analysis back", "bring_back", cx, after);
     }
 
+    /// Shows the run before this one, which takes its place as the one before.
+    pub fn use_before(
+        &mut self,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) {
+        self.change_places("Going back to the run before", "use_before", cx, after);
+    }
+
+    /// Forgets the run before, for the room it takes.
+    pub fn drop_before(
+        &mut self,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) {
+        if !self.idle() {
+            return;
+        }
+        // Settings being changed are no part of it.
+        let kept = self.known.params.clone();
+        let then = |this: &mut Self, value, cx: &mut Context<Self>| {
+            this.take(value)?;
+            this.known.params = kept;
+            this.look_ahead(cx);
+            Ok(())
+        };
+        self.work(
+            "Forgetting the run before",
+            "drop_before",
+            json!({}),
+            cx,
+            then,
+            after,
+        );
+    }
+
     fn change_places(
         &mut self,
         title: &'static str,

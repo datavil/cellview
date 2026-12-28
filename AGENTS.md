@@ -54,8 +54,9 @@ Every file says at its head what it is for. Beyond that:
 - A file is open in one window at a time, as two would undo each other's work. `bring_forward` in
   `dataset.rs` shows the one that has it, and the engine locks the file's cache for as long as its
   `Dataset` is there, against a second copy of the app.
-- What is put away on going back to the file is `aside` in `analysis.json`. `_save` deletes every
-  store that neither it nor `aside` names.
+- What is put away on going back to the file is `aside` in `analysis.json`. The run
+  the one shown took the place of is `before` there, kept by `_replace` to compare them (`compare`). `_save` deletes
+  every store that neither it nor those two name.
 - `keep_up` runs every frame and asks for the plot as it should be now, one at a time. To
   change a plot, change the state and notify; do not ask for it.
 - What is open is written to `session.json` for the next start, and to `looks/` for each file,
@@ -89,6 +90,8 @@ Every file says at its head what it is for. Beyond that:
 - The methods text is written in `engine/cellview_methods.py` from what was run and what came of it, never from the
   settings in the panel. A new step or setting needs its words there and in its test, and what cannot be known is
   said in `left`. A work it cites is in `WORKS`: check its DOI.
+- Two runs are told apart by `_differences`, which has a line for each setting. A new setting needs one, or a run
+  with it is taken for the same and the one before is not kept.
 - Colours of groups come from `groups()` in the engine, so the panel and plots agree.
 
 ### Plots
@@ -172,7 +175,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `methods`, `flavor`, `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `methods`, `compare`, `flavor`, `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

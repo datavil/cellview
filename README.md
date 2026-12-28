@@ -55,6 +55,10 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Methods**, beside “Code” in the Analysis tab: what the analysis shown did, in words for a paper, with its cutoffs,
   how many cells and genes were left, the settings of each step, what was made since (splits, scores, trajectory, activity)
   and the works to cite. It goes by what was run and not by settings changed since, and lists what only you can add.
+- **Compare**, beside “Methods” once you ran the analysis again with another setting: the two runs side by side, what was
+  set otherwise, how many cells changed cluster and where the cells of each cluster were. “Go back to the run before”
+  swaps them, with the names, groups and scores each had. The last two runs are kept, which takes room on the disk for
+  both; “Forget the run before” frees it.
 - **By question**, beside “Further analysis” in the Analysis tab: what sets each group apart, which cell types they are,
   which cells come first, what is active in each group, which genes change between conditions, and whether
   groups differ in size between samples. Each leads to what answers it, or says what your data lack for it.
