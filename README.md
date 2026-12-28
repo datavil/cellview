@@ -89,7 +89,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   plots of markers, the volcano plot, the tables and the script all go by the one chosen.
 - **Pages**: whatever a map was coloured by stays a page of it. The dots in the bar under the
   plot stand for them, and the arrows, or `←` and `→`, turn from one to the next. Beside them is
-  the name of the one shown, and `×` removes it. A volcano plot has a
+  the name of the one shown, and `×` removes it. The cells stay in place from page to page. A volcano plot has a
   page for each group.
 - **Shares of samples**: how much of each sample each group is, as bars. The Adjust panel says
   which column holds the samples, and sets their conditions side by side.

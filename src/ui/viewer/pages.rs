@@ -1,5 +1,6 @@
 //! The pages of a plot: a map has one for each thing it was coloured by, and a volcano plot
-//! one for each group, as that of two conditions has. A dot stands for each in the bar under the plot, between arrows to turn them.
+//! one for each group, as that of two conditions has. A dot stands for each in the bar under
+//! the plot, between arrows to turn them.
 
 use super::*;
 

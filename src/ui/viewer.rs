@@ -1650,7 +1650,11 @@ impl Viewer {
         }
         let gpui::Size { width, height } = self.asked_size(window);
         let scale = (window.scale_factor() * sharpness(self.zoom)).min(LARGEST / width.max(height));
-        let spec = self.spec(width, height, (scale * 100.).round() / 100., cx);
+        let mut spec = self.spec(width, height, (scale * 100.).round() / 100., cx);
+        // The map leaves room for the legends of its other pages, and so stays in place.
+        if self.view == View::Embedding && self.pages.len() > 1 {
+            spec["beside"] = json!(self.pages);
+        }
         let key = format!("{}{spec}", self.revision);
         if self.picture.as_ref().is_some_and(|p| p.key == key) {
             if !self.ranked {

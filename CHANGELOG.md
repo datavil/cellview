@@ -4,7 +4,7 @@
 
 First version: opening h5ad, 10x, zarr and cpx, quality control, clustering, marker genes,
 the code of the analysis as it runs,
-how it would run, what the data are made of, groups made by drawing around cells, pages of a map to turn by dots and arrows in the bar, which stay in place, shares of samples, the genes that change between conditions,
+how it would run, what the data are made of, groups made by drawing around cells, pages of a map to turn by dots and arrows in the bar, which stay in place as the cells do, shares of samples, the genes that change between conditions,
 twenty kinds of plots to add to a tab by what they are for, at the size you give them, grids of several that can start empty, a panel with small tabs that adjusts a
 plot's layers and the settings of each, its scales, labels and theme, arguments and layers typed as Python, genes suggested most
 variable first, a tab for the analysis and others for plots, all of one dataset, zooming that stays sharp, ggrust's palettes, and saving plots, data, markers and a Python script, samples to download from the start page, and

@@ -145,6 +145,30 @@ class TestEngine(unittest.TestCase):
         cls.engine.close()
         cls.folder.cleanup()
 
+    def test_the_cells_stay_in_place_from_page_to_page(self):
+        def drawn(by, **more):
+            return self.engine.ask("plot", spec=spec("embedding", by=by, **more))["tooltips"][0]
+
+        pages = ["leiden", "CST3", "pct_counts_mt"]
+        self.assertNotEqual(drawn("leiden")["panel"], drawn("pct_counts_mt")["panel"])
+        looks = ({}, {"labels": True}, {"arrows": True}, {"tune": {"legend": "bottom"}}, {"tune": {"fixed": True}},
+                 {"tune": {"text_size": 16, "title": "Cells", "plot_width": 420}}, {"tune": {"legend": "none"}},
+                 {"tune": {"layers": "theme(plot_margin=margin(30, 30, 30, 30))"}}, {"height": 160})
+        for look in looks:
+            places = {by: drawn(by, beside=pages, **look) for by in pages}
+            panels = [place["panel"] for place in places.values()]
+            for panel in panels[1:]:
+                for one, other in zip(panels[0], panel):
+                    self.assertAlmostEqual(one, other, places=3, msg=str(look))
+            # Those with the widest legend lose nothing by it.
+            alone = [drawn(by, **look)["panel"][2] for by in pages]
+            self.assertAlmostEqual(panels[0][2], min(alone), delta=0.01, msg=str(look))
+        # A page that is gone does no harm, nor does one group that is lit move the map.
+        self.assertEqual(drawn("CST3", beside=["CST3", "no such gene"])["panel"], drawn("CST3")["panel"])
+        lit = drawn("leiden", beside=pages, lit="1")["panel"]
+        for one, other in zip(lit, drawn("leiden", beside=pages)["panel"]):
+            self.assertAlmostEqual(one, other, places=3)
+
     def test_a_plot_has_the_size_it_was_given(self):
         ask = lambda view, **more: self.engine.ask("plot", spec=spec(view, **more))  # noqa: E731
         plain = ask("sizes")

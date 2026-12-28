@@ -2804,7 +2804,7 @@ class Dataset:
         if spec["view"] == "grid":
             sound, faults = self.drawable(sound)
         try:
-            plot = self.figure(sound) + ggsize(width, height)
+            plot = self.level(self.figure(sound) + ggsize(width, height), spec)
         except Exception as error:  # noqa: BLE001 (whatever is wrong is said)
             if spec["view"] not in ("shares", "conditions"):
                 raise
@@ -2834,6 +2834,39 @@ class Dataset:
             "about": self.about(spec),
             **said,
         }
+
+    def level(self, plot, spec: dict):
+        """A map with the room its other pages (`beside`) need for their legends, so that the
+        cells stay where they are as the pages are turned. Only in the window: a saved picture
+        and the script have the plot as it is alone."""
+        from ggrust import coord_cartesian, ggsize, margin, theme
+
+        pages = [page for page in spec.get("beside") or [] if page != spec.get("by")]
+        if not pages:
+            return plot
+        width, height, _ = self.size_of(spec)
+
+        def around(one) -> list[float]:
+            """What is left of, over, right of and under the panels, where they fill their
+            room: one with the same unit both ways is in the middle of it."""
+            boxes = [panel["box"] for panel in (one + coord_cartesian()).panels()]
+            return [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                    width - max(b[0] + b[2] for b in boxes), height - max(b[1] + b[3] for b in boxes)]
+
+        # Colours take no room, and a legend of the one group lit takes less than all of them.
+        plain = {k: v for k, v in spec.items() if k not in ("palette", "ramp", "lit", "dark", "beside")}
+        try:
+            rooms = [around(plot)]
+            alone = around(plot + theme(plot_margin=margin(0, 0, 0, 0)))
+        except Exception:  # noqa: BLE001 (typed code may leave no panel to measure)
+            return plot
+        for page in dict.fromkeys([spec.get("by"), *pages]):
+            # One that is no longer there, or cannot be drawn, needs no room.
+            with contextlib.suppress(Exception):
+                one = self.sound({**plain, "by": page})[0]
+                rooms.append(around(self.figure(one) + ggsize(width, height)))
+        left, top, right, bottom = (max(side) - own for side, own in zip(zip(*rooms), alone))
+        return plot + theme(plot_margin=margin(t=top, r=right, b=bottom, l=left))
 
     def in_tiles(self, spec: dict) -> dict | None:
         """The same plot with its heatmaps in tiles, or None where it has none. They are drawn
@@ -2941,7 +2974,7 @@ class Dataset:
         sound = self.sound(spec)[0]
         if spec["view"] == "grid":
             sound = self.drawable(sound)[0]
-        plot = self.figure(sound) + ggsize(width, height)
+        plot = self.level(self.figure(sound) + ggsize(width, height), spec)
         text = str(plot.to_svg())
         # As many shapes as that would take the window's memory.
         return {"svg": text if len(text) < MOST_SHAPES else None}
@@ -3306,7 +3339,7 @@ class Dataset:
 
     @staticmethod
     def key_of(spec: dict) -> str:
-        keep = {k: v for k, v in spec.items() if k not in ("width", "height", "scale", "path")}
+        keep = {k: v for k, v in spec.items() if k not in ("width", "height", "scale", "path", "beside")}
         # Tooltips are no part of the picture.
         keep["tune"] = {k: v for k, v in (spec.get("tune") or {}).items() if not k.startswith("tip")}
         return json.dumps(keep, sort_keys=True)
