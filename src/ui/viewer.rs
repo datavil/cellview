@@ -5710,7 +5710,7 @@ impl Render for Viewer {
                         match self.page() {
                             Some(page) => view
                                 .flex_col()
-                                .child(self.behind(page, cx))
+                                .child(self.behind(page, window, cx))
                                 .children(self.bar_under(page, cx)),
                             None => view.child(self.stage(window, cx)),
                         }

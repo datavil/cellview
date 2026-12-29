@@ -158,7 +158,12 @@ impl Viewer {
         Some(bar.px(px(16.)).pb(px(10.)).pt(px(4.)).child(group(pills)))
     }
 
-    pub(super) fn behind(&self, page: Page, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn behind(
+        &self,
+        page: Page,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let copy = |id, name, text: &str| {
             let text = text.to_string();
             secondary(id, name, "Copy to the clipboard").on_click(move |_, _, cx| {
@@ -168,7 +173,7 @@ impl Viewer {
         let (inside, action) = match page {
             Page::Cells => return self.choose_cells(cx),
             Page::Clusters => return self.choose_clusters(cx),
-            Page::Questions => return self.questions(cx),
+            Page::Questions => return self.questions(window, cx),
             Page::Code => {
                 let code = self.code.as_deref().unwrap_or_default();
                 (

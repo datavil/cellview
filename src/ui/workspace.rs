@@ -1912,6 +1912,9 @@ mod tests {
         click(cx, "downstream");
         let before = seen(&view, cx);
         assert_eq!(before.page, Some("questions"));
+        // All of them are in sight, over the bar.
+        let last = cx.debug_bounds("ask-subset-card").unwrap();
+        assert!(last.bottom() < px(700.), "{last:?}");
         // What no analysis would bring is said even before one is run.
         let why = |s: &Seen, name: &str| {
             let mut all = s.unanswered.iter();

@@ -184,15 +184,18 @@ impl Viewer {
     }
 
     /// The page, in the place of the plot.
-    pub(super) fn questions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn questions(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let cards = Question::ALL.map(|q| self.question_card(q, cx));
+        // Four in a row show all without scrolling, where their buttons have room.
+        let wide = self.stage_size(window).width >= px(770.);
+        let across = if wide { 4 } else { 3 };
         let mut rows = Vec::new();
         let mut cards = cards.into_iter().peekable();
         while cards.peek().is_some() {
             let row = div().flex().gap(px(14.));
-            let some: Vec<_> = cards.by_ref().take(3).collect();
+            let some: Vec<_> = cards.by_ref().take(across).collect();
             // The last row can have fewer, which are no wider for it.
-            let empty = 3 - some.len();
+            let empty = across - some.len();
             let empty = (0..empty).map(|_| div().flex_1().px(px(15.)));
             rows.push(row.children(some).children(empty));
         }
@@ -252,9 +255,10 @@ impl Viewer {
             None => (theme::ink(), theme::surface()),
         };
         div()
+            .debug_selector(move || format!("{id}-card"))
             .flex_1()
             .min_w_0()
-            .min_h(px(200.))
+            .min_h(px(190.))
             .flex()
             .flex_col()
             .p(px(14.))
