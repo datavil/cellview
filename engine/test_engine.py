@@ -187,6 +187,10 @@ class TestEngine(unittest.TestCase):
         path = Path(self.folder.name) / "sized.py"
         self.engine.ask("save_script", path=str(path), spec=spec("sizes", width=420, tune={"plot_width": 420}))
         self.assertIn("plot += ggrust.ggsize(420, 500)", path.read_text("utf-8"))
+        # So has a grid whose plots keep their shape, for which the window asks.
+        self.engine.ask("save_script", path=str(path),
+                        spec=spec("grid", height=250, panels=[panel, panel], tune={"keep_shape": True}))
+        self.assertIn("plot += ggrust.ggsize(700, 250)", path.read_text("utf-8"))
 
     def test_an_analysis_is_kept_however_old(self):
         with tempfile.TemporaryDirectory() as folder:

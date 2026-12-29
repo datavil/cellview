@@ -52,6 +52,7 @@ icons!(
     "ridge",
     "scatter",
     "select",
+    "shape",
     "shares",
     "sizes",
     "stacked",

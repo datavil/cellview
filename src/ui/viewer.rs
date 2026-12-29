@@ -1645,10 +1645,11 @@ impl Viewer {
     /// The size to draw the plot at: what was set, or else all the room there is.
     fn asked_size(&self, window: &Window) -> gpui::Size<f32> {
         let room = self.room(window).size;
+        let room = self.shaped(size(room.width.into(), room.height.into()));
         let (width, height) = self.own_size();
         size(
-            width.unwrap_or(f32::from(room.width).round()),
-            height.unwrap_or(f32::from(room.height).round()),
+            width.unwrap_or(room.width.round()),
+            height.unwrap_or(room.height.round()),
         )
     }
 
@@ -5040,6 +5041,9 @@ impl Viewer {
         }
         if !self.analysing && !self.is_empty() && self.taken.is_none() {
             pills.push(self.layout_button(cx));
+            if self.has_several() {
+                pills.push(self.shape_button(cx));
+            }
         }
         if !theme::sidebar() {
             pills.push(

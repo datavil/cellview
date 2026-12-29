@@ -133,6 +133,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   and pick a layout, such as side by side, 2 × 2 or one large with two small. The plot is the first in it,
   and you fill the other cells. A grid is laid out anew the same way, with its plots kept. “All pages in a
   grid” there puts each page of a map in it at once. An empty tab can start from a layout too.
+  Plots next to each other are squeezed to fill the view. The frame beside the four panes gives each the
+  proportions it has alone, also in what you export.
   Press a plot to select it: a line goes around it, and its settings are at the right. A press beside the plots selects the whole grid.
   Each plot takes as many columns and rows as you give it and keeps its own settings. One that is taken out leaves its cell for another; the whole has letters, a title, gaps and shared legends.
   The palette is that of all its plots, or of the one chosen at the right alone.

@@ -3962,7 +3962,8 @@ class Dataset:
             plot = self.script_grid(spec)
         else:
             plot = [*self.script_plot(spec), *self.script_changes(spec)]
-        if tuning.SIDES.keys() & (spec.get("tune") or {}).keys():
+        # The window sets the size of a grid whose plots keep their shape.
+        if {*tuning.SIDES, "keep_shape"} & (spec.get("tune") or {}).keys():
             plot.append(f"plot += ggrust.ggsize({int(spec['width'])}, {int(spec['height'])})")
         out += ["", *plot,
                 'cl.save(plot, "plot.png")', ""]

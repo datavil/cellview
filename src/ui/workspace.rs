@@ -3868,6 +3868,33 @@ mod tests {
         click(cx, "grid-1x2");
         let kept = until(&view, cx, "side by side", |s| s.tune["ncol"] == json!(2));
         assert_eq!(kept.grid.len(), 3);
+        // Three in two columns take two rows, which leaves each the shape it has alone.
+        let shape = |s: &Seen| s.tune["keep_shape"].clone();
+        click(cx, "shape");
+        assert_eq!(shape(&seen(&view, cx)), Value::Null);
+        // In one column they are as narrow as it takes, and as wide again when that is undone.
+        click(cx, "layout");
+        click(cx, "grid-2x1");
+        let flat = until(&view, cx, "over each other", |s| s.picture != kept.picture);
+        let cell = |cx: &mut VisualTestContext| {
+            let stage = cx.debug_bounds("stage").unwrap();
+            cx.simulate_click(stage.center(), Modifiers::none());
+            cx.run_until_parked();
+            let one = cx.debug_bounds("selected-plot").unwrap().size;
+            (f32::from(one.width), f32::from(one.height))
+        };
+        let wide = cell(cx);
+        click(cx, "shape");
+        let kept = until(&view, cx, "their shape", |s| s.picture != flat.picture);
+        assert_eq!(shape(&kept), json!(true));
+        let own = cell(cx);
+        assert!((own.0 / wide.0 - 1. / 3.).abs() < 0.02, "{own:?} {wide:?}");
+        assert!((own.1 - wide.1).abs() < 2., "{own:?} {wide:?}");
+        click(cx, "shape");
+        until(&view, cx, "all the room", |s| s.picture == flat.picture);
+        click(cx, "layout");
+        click(cx, "grid-1x2");
+        until(&view, cx, "side by side", |s| s.tune["ncol"] == json!(2));
 
         // In a tab of its own, every page of a map at once.
         cx.simulate_keystrokes("secondary-t");

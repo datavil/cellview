@@ -13,6 +13,9 @@ const PLACE: [&str; 2] = ["grid_cols", "grid_rows"];
 const TSNE: &str = "X_tsne";
 const MAKES: &str = "Computed when first opened";
 
+/// Whether each plot of the grid is to have the shape it has alone.
+const SHAPED: &str = "keep_shape";
+
 /// Among what was changed of a plot, the size it was given. In a grid it has none.
 const SIZE: [&str; 2] = ["plot_width", "plot_height"];
 
@@ -97,6 +100,28 @@ const LAYOUTS: [Layout; 8] = [
     layout("grid-large", "One large", 3, &[(2, 2), (1, 1), (1, 1)]),
     layout("grid-top", "Large on top", 2, &[(2, 1), (1, 1), (1, 1)]),
 ];
+
+/// Where plots that take so many columns and rows each go, and how many rows that makes: to the
+/// first place with room for them, row by row, as `design` in the engine has it.
+fn placed(columns: usize, spans: &[(usize, usize)]) -> (Vec<(usize, usize, usize, usize)>, usize) {
+    let mut taken: Vec<(usize, usize)> = Vec::new();
+    let mut out = Vec::new();
+    for &(wide, tall) in spans {
+        let wide = wide.min(columns);
+        let cells = |x: usize, y: usize| {
+            (y..y + tall).flat_map(move |y| (x..x + wide).map(move |x| (x, y)))
+        };
+        let free = (0..)
+            .flat_map(|y| (0..=columns - wide).map(move |x| (x, y)))
+            .find(|&(x, y)| cells(x, y).all(|cell| !taken.contains(&cell)));
+        if let Some((x, y)) = free {
+            taken.extend(cells(x, y));
+            out.push((x, y, wide, tall));
+        }
+    }
+    let rows = taken.iter().map(|(_, y)| y + 1).max().unwrap_or(1);
+    (out, rows)
+}
 
 fn letter(i: usize) -> String {
     char::from(b'A' + i as u8).to_string()
@@ -771,22 +796,7 @@ impl Viewer {
         const GAP: f32 = 2.;
         let layouts = LAYOUTS.iter().map(|layout| {
             let now = self.is_laid_out(layout);
-            // Where each cell is, found as the engine does.
-            let mut taken: Vec<(usize, usize)> = Vec::new();
-            let mut placed = Vec::new();
-            for &(wide, tall) in layout.cells {
-                let cells = |x: usize, y: usize| {
-                    (y..y + tall).flat_map(move |y| (x..x + wide).map(move |x| (x, y)))
-                };
-                let free = (0..MOST)
-                    .flat_map(|y| (0..=layout.columns - wide).map(move |x| (x, y)))
-                    .find(|&(x, y)| cells(x, y).all(|cell| !taken.contains(&cell)));
-                if let Some((x, y)) = free {
-                    taken.extend(cells(x, y));
-                    placed.push((x, y, wide, tall));
-                }
-            }
-            let rows = taken.iter().map(|(_, y)| y + 1).max().unwrap_or(1);
+            let (placed, rows) = placed(layout.columns, layout.cells);
             let across = (SIZE.0 + GAP) / layout.columns as f32;
             let down = (SIZE.1 + GAP) / rows as f32;
             let cells = placed.into_iter().map(move |(x, y, wide, tall)| {
@@ -821,6 +831,94 @@ impl Viewer {
                 .on_click(cx.listener(move |this, _, _, cx| this.lay_out(layout, cx)))
         });
         div().flex().flex_wrap().gap(px(1.)).children(layouts)
+    }
+
+    /// How many columns and rows the grid has.
+    fn columns_and_rows(&self) -> (usize, usize) {
+        let count = |tune: &serde_json::Map<String, Value>, key| {
+            let set = tune.get(key).and_then(Value::as_f64);
+            set.map(|n| n.max(1.) as usize)
+        };
+        let spans: Vec<_> = self
+            .grid
+            .iter()
+            .map(|look| {
+                let [wide, tall] = PLACE.map(|key| count(&look.tune, key).unwrap_or(1).min(6));
+                (wide, tall)
+            })
+            .collect();
+        let cells: usize = spans.iter().map(|(wide, tall)| wide * tall).sum();
+        let columns = self.tunes.get(&View::Grid).and_then(|t| count(t, "ncol"));
+        // As many as suit the plots, as the engine has it.
+        let columns = columns.unwrap_or((cells as f64).sqrt().ceil() as usize);
+        let columns = columns.clamp(1, 12);
+        (columns, placed(columns, &spans).1)
+    }
+
+    /// Whether the plots of the grid have the shape they have alone. A size that was set for the
+    /// whole says otherwise.
+    fn keeps_shape(&self) -> bool {
+        let tune = self.tunes.get(&View::Grid);
+        self.has_several()
+            && self.own_size() == (None, None)
+            && tune.is_some_and(|t| t.get(SHAPED) == Some(&json!(true)))
+    }
+
+    /// The largest size a picture can have in this room. Next to each other in a grid, plots are
+    /// squeezed one way, so one that keeps their shape leaves some of the room the other way.
+    pub(super) fn shaped(&self, room: gpui::Size<f32>) -> gpui::Size<f32> {
+        if !self.keeps_shape() {
+            return room;
+        }
+        let (columns, rows) = self.columns_and_rows();
+        let most = columns.max(rows) as f32;
+        size(
+            (room.width * columns as f32 / most).round(),
+            (room.height * rows as f32 / most).round(),
+        )
+    }
+
+    /// The button that gives the plots of a grid the shape they have alone.
+    pub(super) fn shape_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (columns, rows) = self.columns_and_rows();
+        // As many across as down leaves them as they are, unless the whole was given a size.
+        let idle = columns == rows && self.own_size() == (None, None);
+        let on = self.keeps_shape() && !idle;
+        let color = match on {
+            true => theme::on_ink(),
+            false if idle => theme::faint(),
+            false => theme::muted(),
+        };
+        let says = match idle {
+            true => "The plots have them already",
+            false => "Plots as wide and tall as when alone",
+        };
+        div()
+            .id("shape")
+            .debug_selector(|| "shape".into())
+            .px(px(7.))
+            .py(px(4.))
+            .rounded(px(5.))
+            .when(on, |d| d.bg(theme::ink()))
+            .when(idle, |d| d.opacity(0.6))
+            .when(!idle, |d| {
+                d.cursor_pointer()
+                    .when(!on, |d| d.hover(|s| s.bg(theme::sunken())))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let tune = this.tunes.entry(View::Grid).or_default();
+                        for key in SIZE.into_iter().chain([SHAPED]) {
+                            tune.remove(key);
+                        }
+                        if !on {
+                            tune.insert(SHAPED.into(), json!(true));
+                        }
+                        this.reset_zoom();
+                        cx.notify();
+                    }))
+            })
+            .tooltip(named_tip("Original proportions", says))
+            .child(crate::icons::icon("shape", 16., color))
+            .into_any_element()
     }
 
     /// The button that lays the plots out as a grid, with the layouts there are.
