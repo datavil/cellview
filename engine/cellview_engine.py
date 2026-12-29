@@ -528,6 +528,8 @@ class Dataset:
         self.notes: list[str] = []
         self.plots: OrderedDict[str, object] = OrderedDict()
         self.themes: dict[str, dict] = {}
+        # How large the points of each are, as many cells get smaller ones.
+        self.points: dict[str, float | None] = {}
         # What `sound` found, by the plot.
         self.sounded: OrderedDict[str, tuple[dict, dict]] = OrderedDict()
         self.ranked: dict[tuple, object] = {}
@@ -1127,6 +1129,7 @@ class Dataset:
         self.plots.clear()
         self.sounded.clear()
         self.themes.clear()
+        self.points.clear()
         self.ranked.clear()
         self.told_of.clear()
         self.columns_seen.clear()
@@ -2985,8 +2988,8 @@ class Dataset:
             cells = self.cells_of_grid(sound, width, height, plot)
             said = {**self.grid_options(spec), "cells": cells, "blanks": self.blanks(sound, faults, cells)}
         else:
-            theme = self.themes[self.key_of(sound)]
-            said = {"options": self.options(spec, theme=theme, trouble=trouble),
+            key = self.key_of(sound)
+            said = {"options": self.options(spec, theme=self.themes[key], point=self.points[key], trouble=trouble),
                     "squeezed": squeezed(spec["view"], plot)}
         said["options"] = [tuning.size_options(width, height), *said["options"]]
         drawn = to_png_with_tooltips(plot, scale=scale)
@@ -3285,7 +3288,8 @@ class Dataset:
             if one["view"] == "blank":
                 return []
             sound, trouble = self.sound(one)
-            return self.options(one, theme=self.themes.get(self.key_of(sound), {}), trouble=trouble)
+            key = self.key_of(sound)
+            return self.options(one, theme=self.themes.get(key, {}), point=self.points.get(key), trouble=trouble)
 
         return {
             "options": tuning.grid_options(len(panels), columns, self.text_size(spec)),
@@ -3666,13 +3670,17 @@ class Dataset:
         plot = self.build(spec)
         first = plot.figures[0] if hasattr(plot, "figures") else plot
         # What it looks like of itself, before it is changed.
-        self.themes[key] = dict(first.as_dict().get("theme", {}))
+        looks = first.as_dict()
+        self.themes[key] = dict(looks.get("theme", {}))
+        self.points[key] = tuning.size_of_points(looks)
         plot = self.finished(spec, plot)
         if spec.get("dark"):
             plot = darken(plot, spec.get("paper", PAGE))
         self.plots[key] = plot
         while len(self.plots) > 12 + tuning.PANELS:
-            self.themes.pop(self.plots.popitem(last=False)[0], None)
+            oldest = self.plots.popitem(last=False)[0]
+            self.themes.pop(oldest, None)
+            self.points.pop(oldest, None)
         return plot
 
     def build(self, spec: dict):

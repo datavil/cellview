@@ -64,6 +64,28 @@ def number(key, label, default, low, high, step, start=None):
             "low": low, "high": high, "step": step, "start": default if start is None else start}
 
 
+def size_of_points(plot: dict) -> float | None:
+    """How large the cells are in a plot, given as ggrust has it. An outline is made of larger points
+    under them. Without a size ggrust makes them 3."""
+    sizes = []
+    for layer in plot.get("layers", []):
+        if layer.get("geom") != "point":
+            break
+        size = layer.get("size")
+        sizes.append(3.0 if size is None else size)
+    return round(min(sizes), 2) if sizes else None
+
+
+def point_size(drawn: float | None, tune: dict) -> dict:
+    """The size of the cells. How large they are `drawn` depends on how many there are, so it goes on from
+    there, by smaller steps where they are small."""
+    drawn = drawn or 2.4
+    step = 0.2 if drawn >= 1.5 else 0.1 if drawn >= 0.5 else 0.05
+    option = number("size", "Point size", None, 0.1, 12.0, step, start=drawn)
+    # Once it was chosen, what is drawn is no longer what it is of itself.
+    return option if tune.get("size") is not None else {**option, "unset": f"{drawn:g}"}
+
+
 def bound(key, label, unset="auto"):
     """An end of an axis or the like: any number, or none."""
     return {"key": key, "label": label, "kind": "number", "default": None, "unset": unset}
@@ -456,7 +478,7 @@ def options(view: str, facts: dict) -> list[dict]:
     whether that is a gene, `genes` how many genes are chosen, `panels` how many plots it
     is made of, `width` of the embedding, `columns` that group the cells, the `layers` of
     values and the `layer` used. `theme` is that of the plot as drawn, which says what the
-    look of it is already; it is not known before there is a plot. `tune` is what was
+    look of it is already, and `point` how large its cells are; they are not known before there is a plot. `tune` is what was
     changed: an option that would do nothing because of it is not listed.
     """
     genes, panels = facts["genes"], facts["panels"]
@@ -466,7 +488,7 @@ def options(view: str, facts: dict) -> list[dict]:
     columns = [(name, name) for name in facts["columns"]]
     split = choice("split", "Split by", columns, unset="Nothing")
     alpha = number("alpha", "Opacity", 1.0, 0.05, 1.0, 0.05)
-    size = number("size", "Point size", None, 0.1, 12.0, 0.2, start=2.4)
+    size = point_size(facts.get("point"), facts.get("tune") or {})
     means = [
         switch("mean", "Mark the mean"),
         switch("test", "Test the groups"),

@@ -1210,6 +1210,27 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
             svg = self.engine.ask("shapes", spec=one)["svg"]
             self.assertTrue(svg.startswith("<svg") and "Liberation Sans" in svg)
 
+    def test_the_size_of_the_points_goes_on_from_the_one_drawn(self):
+        from cellestial.util import _automatic_point_size
+        from cellview_options import point_size
+
+        def size(**more):
+            answer = self.engine.ask("plot", spec=spec("embedding", **more))
+            return next(o for part in answer["options"] for o in part["options"] if o["key"] == "size")
+
+        drawn = round(_automatic_point_size(self.info["cells"]), 2)
+        for tune in ({}, {"outline": True}):
+            auto = size(tune=tune)
+            self.assertEqual((auto["start"], auto["unset"], auto["default"]), (drawn, f"{drawn:g}", None))
+        # Once it was chosen, the one drawn is not what an empty field stands for.
+        chosen = size(tune={"size": 1.0})
+        self.assertEqual((chosen["start"], chosen["step"], chosen.get("unset")), (1.0, 0.1, None))
+        # Many cells are drawn small, and change by little.
+        for cells, step in ((2_700, 0.2), (57_530, 0.1), (300_000, 0.05)):
+            many = _automatic_point_size(cells)
+            self.assertEqual(point_size(many, {})["step"], step)
+            self.assertLess(step, many / 3)
+
     def test_changes_that_make_no_sense_are_left_out(self):
         plain = self.engine.ask("plot", spec=spec("violin", genes=["CST3"]))["png"]
         for tune in ({"point_size": "large"}, {"theme": "nonesuch"}, {"bins": 4}, {"points": 3},
