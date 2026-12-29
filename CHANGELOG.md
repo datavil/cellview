@@ -5,6 +5,7 @@
 First version: opening h5ad, 10x, zarr and cpx, quality control, clustering, marker genes,
 the code of the analysis as it runs,
 how it would run, what the data are made of, groups made by drawing around cells, pages of a map to turn, where the cells stay in place, maps in 3D to turn by dragging, shares of samples, the genes that change between conditions,
+the cells and genes that are left beside the logo, with how many there were under the pointer,
 twenty kinds of plots to add to a tab by what they are for, at the size you give them, grids of several in a layout you pick, also of all pages of a map, where a press on a plot selects it, a panel with small tabs that adjusts a
 plot's layers and the settings of each, its scales, labels and theme, icons over the plot for what is on or off, arguments and layers typed as Python, genes suggested most
 variable first, a tab for the analysis and others for plots, all of one dataset, zooming that stays sharp, ggrust's palettes, and saving plots, data, markers and a Python script, samples to download from the start page, and

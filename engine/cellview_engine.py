@@ -1793,6 +1793,7 @@ class Dataset:
             "format": self.format,
             "cells": self.shown.count_cells(),
             "cells_read": self.raw.count_cells(),
+            "genes_read": self.raw.count_features(),
             # The most variable first, as they are suggested.
             "genes": self.by_variance or self.genes,
             "variable": self.variable,

@@ -209,6 +209,10 @@ class TestEngine(unittest.TestCase):
     def test_the_tutorials_cells_and_clusters_come_out(self):
         # scanpy's PBMC 3k tutorial keeps 2,638 cells with these cutoffs.
         self.assertEqual(self.info["cells"], 2638)
+        # What is left is told beside what the file has.
+        self.assertEqual((self.info["cells_read"], self.info["genes_read"]), (2700, 32738))
+        # Genes in three of the cells that were kept. The tutorial counts them in all, and has 13,714.
+        self.assertEqual(len(self.info["genes"]), 13656)
         self.assertEqual(self.engine.ask("passing", params=TUTORIAL)["cells"], 2638)
         groups = self.engine.ask("groups", column="leiden")["groups"]
         self.assertEqual(sum(g["cells"] for g in groups), 2638)

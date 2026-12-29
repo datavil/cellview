@@ -337,7 +337,7 @@ pub fn chip(id: impl Into<gpui::ElementId>, text: String, active: bool) -> State
         .child(text)
 }
 
-/// The card at the head of the panel: what is open, at a glance.
+/// A card for what belongs together.
 pub fn card() -> gpui::Div {
     div()
         .flex()

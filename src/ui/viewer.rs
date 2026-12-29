@@ -2712,27 +2712,98 @@ impl Viewer {
 // ---------------------------------------------------------------------------
 
 impl Viewer {
-    fn masthead(&self) -> impl IntoElement {
+    /// What is open, beside the logo. How many groups there are changes with the clusters, and
+    /// is said where they are.
+    fn summary(&self, info: &Info) -> impl IntoElement {
+        let source = if self.origin.as_deref() == Some(SAMPLE) {
+            "PBMC 3k, from 10x Genomics".to_string()
+        } else if let Some(sample) = self.origin.as_deref().and_then(dataset::sample) {
+            sample.source.to_string()
+        } else {
+            let home = dirs::home_dir().unwrap_or_default();
+            match Path::new(&info.path).strip_prefix(&home) {
+                Ok(rest) => format!("~/{}", rest.display()),
+                Err(_) => info.path.clone(),
+            }
+        };
+        let kind = match info.layer_kind.as_str() {
+            "counts" => "raw counts",
+            "log" => "log-normalised values",
+            "normalized" => "normalised values",
+            _ => "values of an unknown kind",
+        };
+        // Each says while the pointer is on it how many there were.
+        let count = |id: &'static str, now: usize, read: usize| {
+            let out = match read.saturating_sub(now) {
+                0 => "None filtered out".to_string(),
+                out => format!("{} filtered out", thousands(out)),
+            };
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .hover(|s| s.text_color(theme::ink()))
+                .tooltip(named_tip(
+                    format!("{} {id} in the file", thousands(read)),
+                    out,
+                ))
+                .child(format!("{} {id}", thousands(now)))
+        };
         div()
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .px(px(20.))
+            .debug_selector(|| "summary".into())
+            .flex_1()
+            .min_w_0()
             .child(
-                gpui::img(self.mark[usize::from(theme::dark())].clone())
-                    .size(px(26.))
-                    .flex_none(),
+                div()
+                    .id("source")
+                    // gpui ends a long name with dots only where it is told the width: that of
+                    // the panel without its edges and the logo.
+                    .w(px(theme::side_width() - 82.))
+                    .truncate()
+                    .text_size(px(14.))
+                    .line_height(px(18.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme::ink())
+                    .tooltip(named_tip(
+                        source,
+                        format!("{}, plotted as {kind}", info.format.to_uppercase()),
+                    ))
+                    .child(info.title.clone()),
             )
             .child(
                 div()
-                    .font_family(theme::ROUNDED)
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_size(px(20.))
-                    .line_height(px(26.))
-                    .whitespace_nowrap()
-                    .text_color(theme::ink())
-                    .child("cellview"),
+                    .flex()
+                    .gap(px(5.))
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(theme::muted())
+                    .child(count("cells", info.cells, info.cells_read))
+                    .child("·")
+                    .child(count("genes", info.genes.len(), info.genes_read)),
             )
+    }
+
+    /// The logo, with the name of the app until there is a file to name.
+    fn masthead(&self) -> impl IntoElement {
+        let mark = |side: f32| {
+            gpui::img(self.mark[usize::from(theme::dark())].clone())
+                .size(px(side))
+                .flex_none()
+        };
+        let line = div().flex().items_center().px(px(20.));
+        if let Some(info) = &self.info {
+            let line = line.gap(px(10.)).child(mark(32.));
+            return line.child(self.summary(info));
+        }
+        line.gap(px(7.)).child(mark(26.)).child(
+            div()
+                .font_family(theme::ROUNDED)
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_size(px(20.))
+                .line_height(px(26.))
+                .whitespace_nowrap()
+                .text_color(theme::ink())
+                .child("cellview"),
+        )
     }
 
     /// Where the path of a file is typed, while none is open.
@@ -3056,7 +3127,7 @@ impl Viewer {
 
     /// The parts of the panel for what is open.
     fn sections(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let mut out = vec![self.summary(info).into_any_element()];
+        let mut out = Vec::new();
         if self.analysing {
             out.extend(self.steps(info, cx));
             out.push(div().h(px(12.)).into_any_element());
@@ -3074,131 +3145,6 @@ impl Viewer {
             out.push(self.column_part(info, cx));
         }
         out
-    }
-
-    fn summary(&self, info: &Info) -> impl IntoElement {
-        let from = Path::new(&info.path)
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let source = if self.origin.as_deref() == Some(SAMPLE) {
-            "PBMC 3k, from 10x Genomics".to_string()
-        } else if let Some(sample) = self.origin.as_deref().and_then(dataset::sample) {
-            sample.source.to_string()
-        } else {
-            let home = dirs::home_dir().unwrap_or_default();
-            let from = match Path::new(&from).strip_prefix(&home) {
-                Ok(rest) => format!("~/{}", rest.display()),
-                Err(_) => from,
-            };
-            // The folder alone: the pointer brings up the whole of it.
-            from
-        };
-        let folder = Path::new(&source)
-            .file_name()
-            .filter(|_| source.starts_with(['~', '/']) || source.contains(":\\"));
-        let short = match folder {
-            Some(folder) => format!("in {}", clip(&folder.to_string_lossy(), 36)),
-            None => source.clone(),
-        };
-        let kind = match info.layer_kind.as_str() {
-            "counts" => "Raw counts",
-            "log" => "Log-normalised values",
-            "normalized" => "Normalised values",
-            _ => "Values of an unknown kind",
-        };
-        let quiet = |text: String| {
-            div()
-                .text_size(px(10.5))
-                .text_color(theme::muted())
-                .child(text)
-        };
-        let figure = |value: String, label: &'static str| {
-            div()
-                .flex_1()
-                .child(
-                    div()
-                        .text_size(px(17.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme::ink())
-                        .child(value),
-                )
-                .child(quiet(label.into()))
-        };
-        let removed = info.cells_read.saturating_sub(info.cells);
-        let kept = info.cells as f32 / info.cells_read.max(1) as f32;
-        card()
-            .debug_selector(|| "summary".into())
-            .mb(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme::ink())
-                            .child(info.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(5.))
-                            .py(px(1.))
-                            .rounded(px(4.))
-                            .bg(theme::sunken())
-                            .font_family(theme::MONO)
-                            .text_size(px(9.))
-                            .text_color(theme::muted())
-                            .child(info.format.to_uppercase()),
-                    ),
-            )
-            .child(quiet(short).id("source").mt(px(2.)).tooltip(tip(source)))
-            .child(
-                div()
-                    .mt(px(12.))
-                    .flex()
-                    .child(figure(thousands(info.cells), "cells"))
-                    .child(figure(thousands(info.genes.len()), "genes"))
-                    .child(figure(
-                        if self.groups.is_empty() {
-                            "–".into()
-                        } else {
-                            thousands(self.groups.len())
-                        },
-                        "groups",
-                    )),
-            )
-            .child(div().mt(px(12.)).map(|d| {
-                if removed == 0 {
-                    return d.child(quiet(kind.into()));
-                }
-                // How much of the file is left, as a bar.
-                d.child(
-                    div()
-                        .h(px(3.))
-                        .mb(px(6.))
-                        .rounded(px(2.))
-                        .bg(theme::border())
-                        .child(
-                            div()
-                                .h_full()
-                                .w(gpui::relative(kept))
-                                .rounded(px(2.))
-                                .bg(theme::ink()),
-                        ),
-                )
-                .child(quiet(format!(
-                    "{} of {} cells filtered out",
-                    thousands(removed),
-                    thousands(info.cells_read)
-                )))
-            }))
     }
 
     fn fold(

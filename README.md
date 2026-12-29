@@ -14,6 +14,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   section (`spatial`) is drawn as in its picture, the right way up and to scale. A sample,
   PBMC 3k, is built in. Four more are downloaded when first opened (7 to 37 MB): the pancreas
   with RNA velocities, a brain section, blood with and without interferon, and PBMC 10k.
+- **Names the file beside the logo**, with its cells and genes. The pointer on a number says how many
+  there were before filtering, and on the name where the file is.
 - **Says what it took for what.** Raw counts and logarithms are told from the numbers, not from
   the names of layers. Where that is not certain, or a layer such as `spliced` had to do for the
   counts, a note says so. Unspliced and ambiguous counts are never taken for the counts. Counts or

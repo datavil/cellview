@@ -14,6 +14,8 @@ pub struct Info {
     /// Cells shown, and cells in the file.
     pub cells: usize,
     pub cells_read: usize,
+    /// Genes in the file.
+    pub genes_read: usize,
     /// The most variable first, once the engine ranked them.
     pub genes: Vec<String>,
     /// How many of those are highly variable.
