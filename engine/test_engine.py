@@ -1503,6 +1503,119 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         refused = self.engine.wait(self.engine.post("bring_back", data="undone"))
         self.assertIn("no analysis to redo", refused["error"])
 
+    def test_what_was_named_before_the_first_run_is_there_when_it_is_undone(self):
+        def change(data):
+            data.obs["kind"] = ["ab"[i % 2] for i in range(data.n_obs)]
+            data.obs["leiden"] = [str(i % 2) for i in range(data.n_obs)]
+
+        path, info = self.made_of_sample("first", change)
+        ask = functools.partial(self.engine.ask, data="first")
+        ask("name", column="kind", names={"a": "Anna"})
+        ask("name", column="leiden", names={"0": "Mono"})
+        before = ask("keep_cells", name="Mine", cells=["AAACATACAACCAC-1"])
+        done = ask("analyse", params=info["params"])
+        # The clusters are new ones, and all else goes on.
+        self.assertEqual(done["names"], {"kind": {"a": "Anna"}, "leiden": {}})
+        self.assertEqual(done["picked"], "selection")
+        self.assertIn("are kept with it", done["notes"][-1])
+        self.assertFalse(done["can_bring_back"])
+        ask("name", column="kind", names={"a": "Other"})
+
+        ask("open", path=str(path))
+        gone = ask("forget")
+        for key in ("names", "named", "picked", "columns", "analysed"):
+            self.assertEqual(gone[key], before[key], key)
+        self.assertEqual(self.names_of(ask, gone["named"]["kind"]), ["Anna", "b"])
+        self.assertEqual(ask("bring_back")["names"]["kind"], {"a": "Other"})
+        # Nor do runs from there on lose them.
+        ask("forget")
+        for resolution in (0.8, 0.6):
+            again = ask("analyse", params={**info["params"], "resolution": resolution})
+            self.assertEqual(again["names"]["kind"], {"a": "Anna"})
+        self.assertEqual(ask("forget")["names"], before["names"])
+
+    def test_a_folder_that_was_written_over_is_read_anew(self):
+        import anndata
+        import scipy.io
+        import scipy.sparse as sparse
+
+        folder = Path(self.folder.name) / "matrix"
+        folder.mkdir()
+        data = anndata.read_h5ad(SAMPLE)
+
+        def write(cells):
+            some = data[:cells]
+            with open(folder / "matrix.mtx", "wb") as file:
+                scipy.io.mmwrite(file, sparse.coo_matrix(some.X.T).astype(int), field="integer")
+            (folder / "barcodes.tsv").write_text("".join(f"{cell}\n" for cell in some.obs_names))
+            (folder / "features.tsv").write_text("".join(f"{g}\t{g}\tGene Expression\n" for g in some.var_names))
+
+        ask = functools.partial(self.engine.ask, data="matrix")
+        write(300)
+        self.assertEqual(ask("open", path=str(folder))["cells"], 300)
+        ask("analyse", params=ask("open", path=str(folder))["params"])
+        # What else is saved there changes nothing of it.
+        (folder / "notes.txt").write_text("mine")
+        self.assertTrue(ask("open", path=str(folder))["analysed"])
+        # Its script runs twice.
+        ask("save_script", spec=spec("embedding"), path=str(folder / "a.py"))
+        for _ in range(2):
+            run = subprocess.run([sys.executable, "a.py"], cwd=folder, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+        write(200)
+        again = ask("open", path=str(folder))
+        self.assertEqual((again["cells"], again["analysed"]), (200, False))
+
+    def test_a_script_leaves_the_files_of_others_alone(self):
+        folder = Path(self.folder.name) / "notes"
+        folder.mkdir()
+        _, info = self.made_of_sample("notes", lambda data: None)
+        ask = functools.partial(self.engine.ask, data="notes")
+        ask("analyse", params=info["params"])
+        ask("keep_cells", name="Mine", cells=["AAACATACAACCAC-1"])
+        (folder / "a-selection.csv").write_text("my notes")
+        # Saved again, it writes over its own.
+        for _ in range(2):
+            ask("save_script", spec=spec("embedding"), path=str(folder / "a.py"))
+            self.assertEqual({p.name for p in folder.iterdir()}, {"a.py", "a-selection.csv", "a-selection-2.csv"})
+        self.assertEqual((folder / "a-selection.csv").read_text(), "my notes")
+        self.assertIn("a-selection-2.csv", (folder / "a.py").read_text())
+
+    def test_a_group_of_one_cell_is_part_of_the_rest(self):
+        import polars as pl
+
+        def change(data):
+            data.obs["kind"] = ["lone" if i == 0 else "ab"[i % 2] for i in range(data.n_obs)]
+            # The same rest, with no group of one cell in it.
+            data.obs["whole"] = ["a" if i % 2 == 0 and i else "rest" for i in range(data.n_obs)]
+
+        _, info = self.made_of_sample("lone", change)
+        ask = functools.partial(self.engine.ask, data="lone")
+        ask("analyse", params=info["params"])
+        tables = []
+        for group in ("kind", "whole"):
+            of = spec("volcano", group=group, chosen="a")
+            self.assertIn("png", ask("plot", spec=of))
+            path = Path(self.folder.name) / f"{group}.csv"
+            ask("save_comparison", spec=of, path=str(path))
+            tables.append(pl.read_csv(path))
+        self.assertEqual(tables[0]["group"].unique().to_list(), ["a"])
+        self.assertTrue(tables[0].equals(tables[1]))
+        ask("save_markers", column="kind", path=str(path))
+        self.assertEqual(sorted(pl.read_csv(path)["group"].unique()), ["a", "b"])
+        refused = self.engine.wait(self.engine.post(
+            "plot", data="lone", spec=spec("volcano", group="kind", chosen="lone")))
+        self.assertIn("fewer than two cells", refused["error"])
+
+    def test_the_methods_name_the_mitochondrial_genes_of_a_mouse(self):
+        def change(data):
+            data.var_names = [g.replace("MT-", "mt-") for g in data.var_names]
+
+        _, info = self.made_of_sample("mouse", change)
+        ask = functools.partial(self.engine.ask, data="mouse")
+        ask("analyse", params={**info["params"], "max_mito": 5})
+        self.assertIn("(those whose names start with mt-)", ask("methods")["paragraphs"][0])
+
     def test_a_file_is_open_in_one_window_at_a_time(self):
         copy = Path(self.folder.name) / "once.h5ad"
         copy.write_bytes(SAMPLE.read_bytes())
@@ -2902,11 +3015,11 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         # Those left are taken: samples by any name, and one that has the word for both in it.
         def more(data):
             change(data)
-            for name in ("Patient", "GSM", "label", "sample_cluster"):
+            for name in ("Patient", "GSM", "label", "sample_cluster", "disease_phase"):
                 data.obs[name] = [f"{name} {i % 2}" for i in range(data.n_obs)]
 
         info = self.made_of_sample("more", more)[1]
-        self.assertEqual(info["batches"], ["Patient", "GSM", "label", "sample_cluster"])
+        self.assertEqual(info["batches"], ["Patient", "GSM", "label", "sample_cluster", "disease_phase"])
 
     def with_samples(self, name, of):
         """The sample with a column that says where each cell is from."""

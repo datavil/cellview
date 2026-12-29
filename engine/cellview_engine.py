@@ -25,6 +25,7 @@ import copy
 import functools
 import hashlib
 import inspect
+import itertools
 import json
 import math
 import os
@@ -119,7 +120,9 @@ SAMPLES = "sample|donor|patient|subject|individual|mouse|animal|replicate|batch|
 CLUSTERS = "clust|leiden|louvain|snn_res|phenograph|cell.?type|annotation"
 # What says something of each cell, so that it is no sample, nor the condition of one.
 OF_CELLS = (CLUSTERS + "|cell.?(class|state|label|name|ontology|cycle)|subclass|lineage|majority.?voting|"
-            r"predicted.?(label|doublet)|(?<![a-z])(phase|doublets?|singlets?|layer|domain)(?![a-z])")
+            r"predicted.?(label|doublet)|(?<![a-z])(doublets?|singlets?|layer|domain)(?![a-z])|"
+            # Of the cell cycle, and not of a disease or a treatment.
+            r"^((cc|predicted).?)?phase$")
 MEASURED = (r"(?<![a-z])(n|num|of|counts?|size|total|sum|mean|median|pct|percent|fraction|ratio|score|age|"
             r"weight|height|time|days?|weeks?|months?|years?|dose|depth|reads|umis?|genes|cells|distance|"
             r"rank|passage)(?![a-z])")
@@ -172,6 +175,9 @@ DEFAULTS = {
     "min_dist": 0.5,
     "resolution": 1.0,
 }
+
+# What the user made of the cells, by the names it is kept under.
+MADE = ("names", "picked", "splits", "scores", "trajectory", "activity")
 
 # The test groups are compared by, unless the window says another. The list of markers, every
 # plot of them and what is saved go by the same.
@@ -255,6 +261,12 @@ def fingerprint(path: Path) -> str:
     inner = path / "schema.json" if (path / "schema.json").is_file() else path
     stat = inner.stat()
     changed, size = stat.st_mtime_ns, stat.st_size
+    if is_matrix_folder(path):
+        # Its files can be written over without the folder showing it. What else is saved there is
+        # nothing to it.
+        parts = [(p.name, p.stat()) for p in sorted(path.iterdir()) if p.name.startswith(MATRIX_PARTS)]
+        changed = [(name, p.st_mtime_ns) for name, p in parts]
+        size = sum(p.st_size for _, p in parts)
     if is_zarr(path):
         # A part of it can be written anew without the folder itself showing it.
         parts = [p.stat() for p in path.rglob("*")]
@@ -262,6 +274,16 @@ def fingerprint(path: Path) -> str:
         size = sum(p.st_size for p in parts)
     text = f"{path.resolve()}|{changed}|{size}"
     return hashlib.sha256(text.encode()).hexdigest()[:20]
+
+
+def beside(script: Path, what: str) -> Path:
+    """The place of a table that a script reads, beside it. One of that name is written over only if
+    the script there was reads it: the user was asked about the script alone."""
+    before = script.read_text("utf-8", errors="replace") if script.is_file() else ""
+    for number in itertools.count(1):
+        place = script.with_name(f"{script.stem}-{what}{'' if number == 1 else f'-{number}'}.csv")
+        if not place.exists() or place.name in before:
+            return place
 
 
 def as_stored(path: Path) -> Path:
@@ -311,6 +333,10 @@ def tidy() -> None:
 
 def is_zarr(path: Path) -> bool:
     return any((path / name).is_file() for name in (".zgroup", "zarr.json"))
+
+
+# What the names of the files in a folder of 10x begin with.
+MATRIX_PARTS = ("matrix.mtx", "barcodes.tsv", "features.tsv", "genes.tsv")
 
 
 def is_matrix_folder(path: Path) -> bool:
@@ -1993,6 +2019,12 @@ class Dataset:
         column = feature_col("symbol" if "symbol" in names else "feature_id").str
         return column.starts_with("MT-") | column.starts_with("mt-") | column.starts_with("Mt-")
 
+    def mito_begins(self) -> list[str]:
+        """What the names of the mitochondrial genes begin with in these data."""
+        genes = self.raw.features.to_polars()
+        names = genes["symbol" if "symbol" in genes.columns else "feature_id"].cast(str).drop_nulls()
+        return [begin for begin in ("MT-", "mt-", "Mt-") if names.str.starts_with(begin).any()]
+
     def with_metrics(self):
         from cytoplex import qc
 
@@ -2445,8 +2477,11 @@ class Dataset:
         """The analysis just run with `p` takes the place of the one there was, shown or put away,
         which is kept as the one before."""
         old = self._kept() if self.params is not None else self.aside
-        if self.aside and self.aside["store"]:
-            self.aside = None
+        if self.params is None:
+            # What was named or drawn before the first run is there again when that is undone. A copy,
+            # as the analysis goes on with the same.
+            made = copy.deepcopy({**self._kept(), "store": None, "drawn": self.drawn})
+            self.aside = made if self._has_any(made) else None
         self.params, self.began = p, began
         if not old or not old["store"]:
             return
@@ -2802,18 +2837,27 @@ class Dataset:
         return bool(store) and is_store(self.home / store)
 
     def _left_with_file(self) -> list[str]:
-        """Said of what was made of the file after going back to it, and is not in the analysis."""
+        """Said of what was made of the file as opened, and is not in the analysis."""
         if self.params is None or not self.aside:
+            return []
+
+        def there(state: dict) -> set:
+            return {(k, name) for k in MADE for name, made in (state.get(k) or {}).items() if made}
+
+        if not there(self.aside) - there(self._kept()):
             return []
         return ["Names, groups, scores and the like made on the data as opened are kept with it. Undo the "
                 "analysis to see them."]
+
+    @staticmethod
+    def _has_any(state: dict) -> bool:
+        return bool(state["store"]) or any(state[k] for k in MADE)
 
     def _change_places(self) -> None:
         """What is shown and what was put away change places. So names given to groups of the file
         after going back are not lost to the analysis either: they are there on going back again."""
         now, before = self._kept(), self.aside or {}
-        made = any(now[k] for k in ("store", "names", "picked", "splits", "scores", "trajectory", "activity"))
-        self.aside = {**now, "drawn": self.drawn} if made else None
+        self.aside = {**now, "drawn": self.drawn} if self._has_any(now) else None
         self._take_up(before)
         # What is said of an analysis is said once.
         self.notes = list(dict.fromkeys(self.notes))
@@ -3994,7 +4038,8 @@ class Dataset:
             "feature_id": list(self.gene_names),
             "gene": list(self.gene_names.values()),
         })
-        table = self.shown.rank_genes_groups(column, method=method, layer=self.layer).collect()
+        table = self.shown.rank_genes_groups(
+            column, method=method, layer=self.layer, groups=self.tested(column)).collect()
         table = table.join(names, on="feature_id", how="left", maintain_order="left")
         table = table.rename({"feature_id": "gene_id"})
         table.select("group", "gene", pl.exclude("group", "gene")).write_csv(path)
@@ -4005,11 +4050,13 @@ class Dataset:
         groups = {g["name"]: g["cells"] for g in self.groups(spec["group"])}
         chosen, against = spec.get("chosen") or next(iter(groups)), spec.get("against")
         test = {"method": spec.get("test") or TEST}
-        if against is None:
-            return chosen, {"rank_genes_kwargs": test}
         for name in (chosen, against):
-            if groups.get(name, 0) < 2:
+            if name is not None and groups.get(name, 0) < 2:
                 raise Problem(f"{name} has fewer than two cells, too few to compare.")
+        if against is None:
+            # Groups of one cell are still part of the rest.
+            enough = self.tested(spec["group"])
+            return chosen, {"rank_genes_kwargs": {**test, "groups": enough} if enough else test}
         if chosen == against:
             raise Problem("Choose two different groups to compare.")
         return chosen, {"rank_genes_kwargs": {**test, "groups": [chosen], "reference": against}}
@@ -4027,7 +4074,7 @@ class Dataset:
             table.sort("p_value", nulls_last=True).write_csv(path)
             return {"path": path}
         chosen, against = self.compared(spec)
-        options = {"groups": [chosen], **against["rank_genes_kwargs"]}
+        options = {**against["rank_genes_kwargs"], "groups": [chosen]}
         names = pl.DataFrame({
             "feature_id": list(self.gene_names),
             "gene": list(self.gene_names.values()),
@@ -4042,18 +4089,18 @@ class Dataset:
     def save_script(self, spec: dict, path: str) -> dict:
         import polars as pl
 
-        listed, beside = None, Path(path).with_suffix("")
-        tables = {key: beside.with_name(f"{beside.name}-{key}.csv")
+        listed = None
+        tables = {key: beside(Path(path), key)
                   for key in dict.fromkeys(a["key"] for a in self.active if a["column"])}
         for key, table in tables.items():
             some = [a["name"] for a in self.active if a["key"] == key and a["column"]]
             pl.read_csv(self._network(key)).filter(pl.col("source").is_in(some)).write_csv(table)
         if self.picked_in is not None:
             # Which cells were drawn around cannot be worked out again, so they go with it.
-            listed = Path(path).with_name(Path(path).stem + "-selection.csv")
+            listed = beside(Path(path), "selection")
         cells = None
         if self.subset is not None:
-            cells = Path(path).with_name(Path(path).stem + "-cells.csv")
+            cells = beside(Path(path), "cells")
             shutil.copyfile(self.home / "cells.csv", cells)
         text = self.script(spec, listed, tables, cells)
         if listed is not None:
@@ -4069,8 +4116,9 @@ class Dataset:
         # One that was combined is made again by the script, beside it.
         source, out = quoted(self.path.name if self.combined else str(self.path)), []
         if self.format == "10x":
-            store = quoted(stem + ".cpx")
-            out.append(f'cp.convert({source}, {store}, on_duplicate_ids="suffix")')
+            # A name of its own, as one that is there is written over.
+            store = quoted(stem + "-converted.cpx")
+            out.append(f'cp.convert({source}, {store}, on_duplicate_ids="suffix", overwrite=True)')
             out.append(f"atlas = cp.scan({store})")
             if self.only_genes:
                 out.append('atlas = atlas.filter(feature_col("feature_type") == "Gene Expression")')

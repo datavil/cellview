@@ -60,7 +60,8 @@ Every file says at its head what it is for. Beyond that:
 - A file is open in one window at a time, as two would undo each other's work. `bring_forward` in
   `dataset.rs` shows the one that has it, and the engine locks the file's cache for as long as its
   `Dataset` is there, against a second copy of the app.
-- What is put away on going back to the file is `aside` in `analysis.json`. The run
+- What is put away on going back to the file is `aside` in `analysis.json`, and while an analysis is shown, what was
+  made of the file before it. The run
   the one shown took the place of is `before` there, kept by `_replace` to compare them (`compare`). `_save` deletes
   every store that neither it nor those two name.
 - `keep_up` runs every frame and asks for the plot as it should be now, one at a time. To

@@ -131,7 +131,7 @@ def _quality(text: Text, data, p: dict) -> None:
         why.append(f"{listed(genes, 'or')} genes detected")
     if p["max_mito"] is not None:
         why.append(f"more than {float(p['max_mito']):g}% of their counts from mitochondrial genes (those whose "
-                   "names start with MT-)")
+                   f"names start with {listed(data.mito_begins() or ['MT-'], 'or')})")
     removed = f"Cells with {', or with '.join(why)}, were removed." if len(why) > 1 else (
         f"Cells with {why[0]} were removed." if why else None)
     doublets = None

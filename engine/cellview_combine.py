@@ -261,7 +261,7 @@ def _kept_quickly(i: int, path: Path, name: str, place: Path, found: dict, genes
 
     def lines(copy: str, part: str) -> list[str]:
         return [f"without_empty({_said(str(path))}, {_said(copy)}, {FEWEST})",
-                f'cp.convert({_said(copy)}, {_said(part)}, on_duplicate_ids="suffix")']
+                f'cp.convert({_said(copy)}, {_said(part)}, on_duplicate_ids="suffix", overwrite=True)']
 
     copy, part = f"file-{i + 1}.h5", f"sample-{i + 1}.cpx"
     _run(lines(str(place / copy), str(place / part)), without_empty=without_empty)
