@@ -161,17 +161,32 @@ impl Viewer {
         info: &Arc<Info>,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
-        // As wide as the two buttons over it.
-        let way = primary(
-            "downstream",
-            "Downstream analysis",
-            "What can follow the clusters",
-        )
-        .w(px(186.))
-        .flex()
-        .justify_center()
-        .on_click(cx.listener(|this, _, _, cx| this.show_downstream(cx)));
-        let mut out = vec![div().flex().child(way).into_any_element()];
+        let here = self.page() == Some(behind::Page::Questions);
+        let way = div()
+            .id("downstream")
+            .debug_selector(|| "downstream".into())
+            .mx(px(-8.))
+            .px(px(8.))
+            .h(px(30.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .when(here, |d| d.bg(theme::sunken()))
+            .hover(|s| s.bg(theme::sunken()))
+            .text_size(px(12.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme::ink())
+            .tooltip(tip("What can follow the clusters"))
+            .on_click(cx.listener(|this, _, _, cx| this.show_downstream(cx)))
+            .child(div().flex_1().child("Downstream analysis"))
+            .child(div().text_color(theme::muted()).child("›"));
+        let mut out = vec![div()
+            .pt(px(6.))
+            .border_t_1()
+            .border_color(theme::border())
+            .child(way)
+            .into_any_element()];
         for question in Question::ALL {
             let part = question.part().filter(|p| self.parts.contains(p));
             let Some(part) = part.filter(|_| self.unanswered(question).is_none()) else {
