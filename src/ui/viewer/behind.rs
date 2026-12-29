@@ -114,15 +114,15 @@ impl Viewer {
     }
 
     /// The menu of what is behind the steps, and the one read now.
-    pub(super) fn report(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(super) fn report(&self, fit: bar::Fit, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let there = |page: &Page| !page.is_in_panel() && self.has_page(*page);
         let pages: Vec<_> = Page::ALL.into_iter().filter(there).collect();
         if pages.is_empty() {
             return None;
         }
         let name = match self.page().filter(there) {
-            Some(page) => format!("Report: {} ▾", page.label()),
-            None => "Report ▾".into(),
+            Some(page) if fit == bar::Fit::Whole => format!("Report: {} ▾", page.label()),
+            _ => "Report ▾".into(),
         };
         let says = "Code, methods and more";
         Some(
@@ -145,10 +145,16 @@ impl Viewer {
     }
 
     /// The bar under a page, which leads back to the plots and on to the other pages.
-    pub(super) fn bar_under(&self, page: Page, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn bar_under(
+        &self,
+        page: Page,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         let info = self.info.clone()?;
-        let mut pills = vec![self.plot_icons(&info, cx)];
-        pills.extend(self.report(cx));
+        let fit = self.fit(window, cx);
+        let mut pills = vec![self.plots(&info, fit, cx)];
+        pills.extend(self.report(fit, cx));
         let behind = if page.is_in_panel() {
             theme::page()
         } else {

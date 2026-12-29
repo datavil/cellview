@@ -51,7 +51,7 @@ use `uv` yourself, `~/.local/share/uv` and `~/.cache/uv` can go as well.
 - **The steps of the analysis** are a list at the left of the Analysis tab: filtering, doublet detection, feature
   selection, dimensionality reduction, neighbours and UMAP, and clustering. Each says how it is set or what came of
   it, and is ticked once it was run. Press one for its settings and for what they are judged by. Change one, and it is
-  marked with those after it that will be run again. The plots are apart from them, as icons in the bar under the view, and are adjusted at the right as any other. What was done can be read under Report there: the code, the plan, the data, the methods in words and what the last run changed.
+  marked with those after it that will be run again. The plots are apart from them, as icons in the bar under the view (a menu where that is narrow), and are adjusted at the right as any other. What was done can be read under Report there: the code, the plan, the data, the methods in words and what the last run changed.
 - **What a button does** is said while the pointer rests on it, and so is what each setting changes.
 - **Filtering** is about which cells to keep, and where a file without a map
   opens. The cutoffs for genes and mitochondrial RNA are lines to drag over what they cut. While you do, the

@@ -11,7 +11,7 @@ const PLACE: [&str; 2] = ["grid_cols", "grid_rows"];
 /// The t-SNE, as the engine calls it. The analysis leaves it out, as it can take long, and it is
 /// made the first time it is wanted.
 const TSNE: &str = "X_tsne";
-const MAKES: &str = "Computed when first opened";
+pub(super) const MAKES: &str = "Computed when first opened";
 
 /// Whether each plot of a grid, or each panel of one plot, is to have the shape it has alone.
 const SHAPED: &str = "keep_shape";
@@ -630,7 +630,7 @@ impl Viewer {
     // -- the plots of the analysis ---------------------------------------------------
 
     /// The embeddings there are, and those an analysis makes, with whether each is there.
-    fn maps(info: &Info) -> Vec<(String, bool)> {
+    pub(super) fn maps(info: &Info) -> Vec<(String, bool)> {
         let mut maps: Vec<(String, bool)> =
             info.embeddings.iter().map(|m| (m.clone(), true)).collect();
         for name in ["X_umap", TSNE, "X_pca"] {
@@ -646,93 +646,8 @@ impl Viewer {
     }
 
     /// Whether a map is not there yet, and is made once it is asked for.
-    fn is_to_make(info: &Info, name: &str) -> bool {
+    pub(super) fn is_to_make(info: &Info, name: &str) -> bool {
         name == TSNE && info.analysed && !info.embeddings.iter().any(|m| m == name)
-    }
-
-    /// The plots the settings of the analysis are judged by, as pictures in the bar under the
-    /// view, in the order the steps are taken.
-    pub(super) fn plot_icons(&self, info: &Info, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let button = |id: String,
-                      icon,
-                      name: String,
-                      view,
-                      embedding: Option<&str>,
-                      says,
-                      out: Option<_>| {
-            let shown = self.page().is_none()
-                && self.view == view
-                && (view != View::Embedding || self.embedding.as_deref() == embedding);
-            let color = match out {
-                Some(_) => theme::faint(),
-                None if shown => theme::on_ink(),
-                None => theme::muted(),
-            };
-            div()
-                .id(SharedString::from(id.clone()))
-                .debug_selector(move || id)
-                .px(px(5.))
-                .py(px(4.))
-                .rounded(px(5.))
-                .when(shown, |d| d.bg(theme::ink()))
-                .when(!shown && out.is_none(), |d| {
-                    d.cursor_pointer().hover(|s| s.bg(theme::sunken()))
-                })
-                .when(out.is_some(), |d| d.opacity(0.6))
-                .tooltip(named_tip(name, out.unwrap_or(says)))
-                .child(crate::icons::icon(icon, 16., color))
-        };
-        let views = JUDGED_BY.into_iter().filter(|v| *v != View::Embedding);
-        let plots: Vec<_> = views
-            .map(|view| {
-                let (id, name) = (format!("view-{}", view.key()), view.label().to_string());
-                button(
-                    id,
-                    view.key(),
-                    name,
-                    view,
-                    None,
-                    view.tip(),
-                    self.why_not(view),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.show(view, cx)))
-                .into_any_element()
-            })
-            .collect();
-        let mut maps = Self::maps(info);
-        maps.sort_by_key(|(name, _)| !name.contains("pca"));
-        let maps = maps.into_iter().map(|(name, there)| {
-            let says = match name.contains("pca") {
-                true => "Main axes of variation",
-                false => "Similar cells close together",
-            };
-            let make = Self::is_to_make(info, &name);
-            let why = (!there && !make).then_some("Run the analysis first");
-            let says = if make { MAKES } else { says };
-            button(
-                format!("view-{name}"),
-                map_icon(&name),
-                embedding_label(&name),
-                View::Embedding,
-                Some(&name),
-                says,
-                why,
-            )
-            .when(there || make, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| {
-                    this.pick(View::Embedding, Some(name.clone()), false, cx)
-                }))
-            })
-            .into_any_element()
-        });
-        div()
-            .debug_selector(|| "plots".into())
-            .flex()
-            .flex_wrap()
-            .gap(px(1.))
-            .children(plots)
-            .children(maps)
-            .into_any_element()
     }
 
     fn has_map(&self, name: &str) -> bool {
@@ -751,7 +666,13 @@ impl Viewer {
     }
 
     /// Takes a plot from the list: in place of the one shown, or `beside` what is there.
-    fn pick(&mut self, view: View, map: Option<String>, beside: bool, cx: &mut Context<Self>) {
+    pub(super) fn pick(
+        &mut self,
+        view: View,
+        map: Option<String>,
+        beside: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.open = None;
         let info = self.info.as_ref();
         if let Some(name) = map

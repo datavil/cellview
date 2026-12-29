@@ -85,7 +85,7 @@ Every file says at its head what it is for. Beyond that:
   have the name already: the window reads it from `named`.
 - The steps of the analysis are listed in the panel by `steps.rs`, by the name of what is done (Filtering,
   Clustering), each with its settings. The bar under the view has the plots, as
-  icons (`plot_icons`), and the pages about the analysis in the menu Report. A new setting goes in the step that
+  icons (`plots` in `bar.rs`, which keeps it on one row by `fit`), and the pages about the analysis in the menu Report. A new setting goes in the step that
   uses it, and in `marks`, or the step does not say that it changed.
 - The view of the plots can be white in a dark window. What is in it is built inside `theme::on_page`, where every colour is
   that of its page. A closure that paints runs later, so it takes its colours along.

@@ -35,6 +35,7 @@ use crate::ui::parts::{
 
 mod active;
 mod adding;
+mod bar;
 pub mod behind;
 mod cells;
 mod closer;
@@ -169,6 +170,8 @@ enum Dropdown {
     Palette,
     /// What can be read about the analysis.
     Report,
+    /// The plots of the analysis, where their icons have no room.
+    Plots,
     /// The ways to lay several plots out.
     Layout,
     AddPlot,
@@ -363,7 +366,7 @@ pub struct Viewer {
     closing_in: Option<Task<()>>,
     /// The plot that could not be drawn, and why.
     refused: Option<(String, SharedString)>,
-    /// How tall the pills under the plot are, which take a second row in a narrow view.
+    /// How tall the pills under the plot are, with the dots of the pages.
     pills: Rc<Cell<Pixels>>,
     /// Where the plot was last painted.
     painted: Rc<Cell<Bounds<Pixels>>>,
@@ -4992,14 +4995,14 @@ impl Viewer {
         which: Dropdown,
         id: &'static str,
         name: String,
-        says: &'static str,
+        says: impl Into<SharedString>,
         cx: &mut Context<Self>,
         list: impl FnOnce(&Self, &mut Context<Self>) -> Vec<gpui::AnyElement>,
     ) -> gpui::AnyElement {
         let open = self.open == Some(which);
         let list = open.then(|| {
             let items = list(self, cx);
-            let wide = if which == Dropdown::Report {
+            let wide = if [Dropdown::Report, Dropdown::Plots].contains(&which) {
                 330.
             } else {
                 230.
@@ -5126,16 +5129,26 @@ impl Viewer {
     }
 
     /// The row under the plot: what this view can be asked to do.
-    fn controls(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn controls(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let info = self.info.clone()?;
         let mut pills: Vec<gpui::AnyElement> = Vec::new();
         // What is there for every plot comes first, so that the rest moves nothing.
+        let fit = self.fit(window, cx);
         if self.analysing {
-            pills.push(self.plot_icons(&info, cx));
-            pills.extend(self.report(cx));
+            pills.push(self.plots(&info, fit, cx));
+            pills.extend(self.report(fit, cx));
         }
         let always = pills.len();
-        let by = self.by.clone().unwrap_or_else(|| "nothing".into());
+        let words = self.bar_words(cx);
+        // The name of a pill with what is chosen, and what is said of it.
+        let said = |which: Dropdown, about: &'static str| {
+            let of = words.iter().find(|w| w.which == which);
+            let full = of.map(|w| w.full()).unwrap_or_default();
+            match of {
+                Some(w) if fit != bar::Fit::Whole => (format!("{} ▾", w.what), full.into()),
+                _ => (format!("{full} ▾"), SharedString::from(about)),
+            }
+        };
         let columns = |kinds: &'static [Kind]| {
             info.columns
                 .iter()
@@ -5145,11 +5158,12 @@ impl Viewer {
         };
         if self.view == View::Embedding {
             let columns = columns(&[Kind::Groups, Kind::Numbers]);
+            let (name, says) = said(Dropdown::By, "Group, measure or gene");
             pills.push(self.pill_with_menu(
                 Dropdown::By,
                 "color-by",
-                format!("Colour: {} ▾", clip(&by, 24)),
-                "Group, measure or gene",
+                name,
+                says,
                 cx,
                 |this, cx| {
                     let genes = this.genes.iter().map(|g| (g.clone(), "gene".to_string()));
@@ -5173,12 +5187,12 @@ impl Viewer {
         }
         if self.view.takes_group() {
             let columns = columns(&[Kind::Groups]);
-            let now = self.grouping.clone().unwrap_or_default();
+            let (name, says) = said(Dropdown::GroupBy, "Groups to show");
             pills.push(self.pill_with_menu(
                 Dropdown::GroupBy,
                 "group-by",
-                format!("Groups: {} ▾", clip(&now, 24)),
-                "Groups to show",
+                name,
+                says,
                 cx,
                 |this, cx| {
                     columns
@@ -5202,17 +5216,12 @@ impl Viewer {
             ));
         }
         if matches!(self.view, View::Volcano | View::Conditions) {
-            let now = self.chosen.clone().unwrap_or_default();
-            let what = if self.view == View::Volcano {
-                "Compare"
-            } else {
-                "Cells of"
-            };
+            let (name, says) = said(Dropdown::Chosen, "Group to look at");
             pills.push(self.pill_with_menu(
                 Dropdown::Chosen,
                 "chosen",
-                format!("{what}: {} ▾", clip(&now, 20)),
-                "Group to look at",
+                name,
+                says,
                 cx,
                 |this, cx| {
                     this.groups
@@ -5237,12 +5246,12 @@ impl Viewer {
             ));
         }
         if self.view == View::Volcano && self.groups.len() > 1 {
-            let now = self.against.as_deref().unwrap_or("the rest");
+            let (name, says) = said(Dropdown::Against, "Group to compare with");
             pills.push(self.pill_with_menu(
                 Dropdown::Against,
                 "against",
-                format!("Against: {} ▾", clip(now, 20)),
-                "Group to compare with",
+                name,
+                says,
                 cx,
                 |this, cx| {
                     let others = this
@@ -5269,25 +5278,12 @@ impl Viewer {
         }
         let (groups, numbers) = self.colors();
         if groups || numbers {
-            let (key, _) = self.colors_now(groups, cx);
-            let list = if groups {
-                &info.palettes.groups
-            } else {
-                &info.palettes.numbers
-            };
-            let what = match self.chosen_panel() {
-                Some(i) => format!("Palette of {}", self.letter_of(i)),
-                None => "Palette".into(),
-            };
-            let name = match list.iter().find(|p| p.key == key) {
-                Some(p) if groups != numbers => format!("{what}: {} ▾", p.name),
-                _ => format!("{what} ▾"),
-            };
+            let (name, says) = said(Dropdown::Palette, "Colours of the plot");
             pills.push(self.pill_with_menu(
                 Dropdown::Palette,
                 "palette",
                 name,
-                "Colours of the plot",
+                says,
                 cx,
                 |this, cx| this.palette_items(cx),
             ));
@@ -5320,7 +5316,11 @@ impl Viewer {
             pills.push(
                 pill(
                     "reset-zoom",
-                    format!("{:.1}× · Reset", self.zoom),
+                    if fit == bar::Fit::Least {
+                        format!("{:.1}×", self.zoom)
+                    } else {
+                        format!("{:.1}× · Reset", self.zoom)
+                    },
                     false,
                     "Reset the zoom",
                 )
@@ -5335,7 +5335,7 @@ impl Viewer {
         if pills.is_empty() {
             return None;
         }
-        if always > 0 && pills.len() > always {
+        if always > 0 && pills.len() > always && fit != bar::Fit::Least {
             let line = div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.));
             pills.insert(always, line.bg(theme::border()).into_any_element());
         }
@@ -5365,8 +5365,9 @@ impl Viewer {
                 .children(self.pager(cx))
                 .child(
                     group(pills)
-                        // It begins at the left, and a second row goes above the first: so the
-                        // icons are where they were, whatever the plot has beside them.
+                        .debug_selector(|| "bar".into())
+                        // It begins at the left, so the icons are where they were, whatever the
+                        // plot has beside them.
                         .when(self.analysing, |d| {
                             let mut d = d.justify_start().flex_wrap_reverse();
                             d.style().align_self = Some(gpui::AlignItems::FlexStart);
@@ -5765,7 +5766,7 @@ impl Viewer {
                             .gap(px(2.))
                             .children(switches),
                     )
-                    .children(self.controls(cx))
+                    .children(self.controls(window, cx))
                     .children(self.hover_card(window))
                     .children(self.picked_card(cx))
                     .children(gallery)
@@ -5869,7 +5870,7 @@ impl Render for Viewer {
                             Some(page) => view
                                 .flex_col()
                                 .child(self.behind(page, window, cx))
-                                .children(self.bar_under(page, cx)),
+                                .children(self.bar_under(page, window, cx)),
                             None => view.child(self.stage(window, cx)),
                         }
                     }))

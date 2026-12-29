@@ -1775,7 +1775,8 @@ mod tests {
         let data = folder.join("tsne.h5ad");
         std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
         let (view, cx) = open(cx);
-        cx.simulate_resize(gpui::size(px(1180.), px(1100.)));
+        // Wide enough for the icons of the plots.
+        cx.simulate_resize(gpui::size(px(1400.), px(1100.)));
         view.update(cx, |w, cx| w.open_paths(vec![data], cx));
         until(&view, cx, "the cells", |s| s.leaving.is_some());
         // There are no components to make it of yet, and pressing it does nothing.
@@ -1821,7 +1822,8 @@ mod tests {
         let data = folder.join("cells.h5ad");
         std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
         let (view, cx) = open(cx);
-        cx.simulate_resize(gpui::size(px(980.), px(1500.)));
+        // Wide enough for the icons of the plots.
+        cx.simulate_resize(gpui::size(px(1400.), px(1500.)));
         view.update(cx, |w, cx| w.open_paths(vec![data], cx));
         until(&view, cx, "the cells", |s| s.leaving.is_some());
         click(cx, "analyse");
@@ -1996,6 +1998,8 @@ mod tests {
             return;
         }
         let (view, cx) = open(cx);
+        // Wide enough for the icons of the plots.
+        cx.simulate_resize(gpui::size(px(1400.), px(760.)));
         assert!(cx.debug_bounds("menu-save").is_none());
         for sample in &crate::ui::dataset::SAMPLES {
             assert!(cx.debug_bounds(sample.origin).is_some());
@@ -3625,6 +3629,51 @@ mod tests {
         click(cx, "offer-2");
         until(&view, cx, "one more", |s| s.view == View::Violin);
         assert_eq!(tabs(cx), (at, before));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn the_bar_under_the_view_stays_on_one_row(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("narrow");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1600.), px(760.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 2);
+        click(cx, "analysis");
+        click(cx, "view-X_umap");
+        let map = |s: &Seen| s.view == View::Embedding && s.picture.is_some();
+        until(&view, cx, "the map", map);
+        let bar = |cx: &mut VisualTestContext, width: f32| {
+            cx.simulate_resize(gpui::size(px(width), px(760.)));
+            cx.run_until_parked();
+            cx.debug_bounds("bar").unwrap()
+        };
+        let whole = bar(cx, 1600.);
+        let mut before = whole.size.width;
+        for width in [1180., 1080., 980.] {
+            let now = bar(cx, width);
+            assert_eq!(now.size.height, whole.size.height, "at {width}");
+            assert!(now.size.width <= before && now.right() < px(width - 300.));
+            before = now.size.width;
+        }
+        // The plots are a menu then, from which one is shown as from its icon.
+        click(cx, "plots-menu");
+        click(cx, "view-X_pca");
+        until(&view, cx, "the other map", map);
+        let session = view.read_with(cx, |w, cx| w.active().read(cx).session());
+        assert_eq!(session["embedding"], "X_pca");
+        assert_eq!(
+            cx.debug_bounds("bar").unwrap().size.height,
+            whole.size.height
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 
