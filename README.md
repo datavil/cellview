@@ -9,7 +9,6 @@ From raw counts to figures, in one window. No code needed.
 
 [![Release](https://img.shields.io/github/v/release/datavil/cellview?style=flat-square&color=2f6fe8&label=release)](https://github.com/datavil/cellview/releases/latest)
 [![macOS](https://img.shields.io/badge/macOS_12+-Apple_silicon-1c1c1b?style=flat-square&logo=apple)](#install)
-[![CI](https://img.shields.io/github/actions/workflow/status/datavil/cellview/ci.yml?branch=main&style=flat-square&label=tests)](https://github.com/datavil/cellview/actions/workflows/ci.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-00a087?style=flat-square)](LICENSE)
 
 [Install](#install) · [Analyse](#analyse) · [Explore](#explore) · [Plot](#plot) · [Publish](#publish) · [Guide](docs/guide.md)
