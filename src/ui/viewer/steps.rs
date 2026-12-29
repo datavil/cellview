@@ -465,7 +465,7 @@ impl Viewer {
 }
 
 /// The small heading over a list of steps.
-pub(super) fn label_row(text: &str) -> gpui::AnyElement {
+fn label_row(text: &str) -> gpui::AnyElement {
     div()
         .pt(px(4.))
         .pb(px(5.))

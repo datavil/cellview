@@ -87,7 +87,7 @@ use `uv` yourself, `~/.local/share/uv` and `~/.cache/uv` can go as well.
   set otherwise, how many cells changed cluster and where the cells of each cluster were. “Restore previous run”
   swaps them, with the names, groups and scores each had. The last two runs are kept, which takes room on the disk for
   both; “Delete previous run” frees it.
-- **Downstream analysis**: “All analyses”, under the steps in the Analysis tab, lists what can follow the clusters: what sets each group apart, which cell types they are,
+- **Downstream analysis**, under the steps in the Analysis tab, lists what can follow the clusters: what sets each group apart, which cell types they are,
   which cells come first, what is active in each group, which genes change between conditions, and whether
   groups differ in size between samples. Each leads to what answers it, or says what your data lack for it.
 - **Trajectory**, under “Downstream analysis” in the Analysis tab: choose the group the others come from,
