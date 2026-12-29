@@ -113,6 +113,8 @@ def layer_details(view: str, facts: dict) -> list[dict]:
         number("point_alpha", "Opacity", 0.7, 0.05, 1.0, 0.05),
         color("point_color", "Colour", INK),
     ]
+    # A name in a box has no halo.
+    boxed = (facts.get("tune") or {}).get("names_label")
     out = [
         *under("outline",
                number("outline_size", "Thickness", 0.3, 0.05, 2.0, 0.05),
@@ -126,9 +128,11 @@ def layer_details(view: str, facts: dict) -> list[dict]:
         *under("names",
                number("names_size", "Size", 12, 4, 40, 1),
                color("names_color", "Colour", None),
-               number("names_halo", "Halo width", 0.5, 0.0, 5.0, 0.1),
+               switch("names_bold", "Bold", True),
+               switch("names_label", "Filled label"),
+               *([] if boxed else [number("names_halo", "Halo width", 0.5, 0.0, 5.0, 0.1)]),
                *([color("names_halo_color", "Halo colour", None)]
-                 if (facts.get("tune") or {}).get("names_halo") != 0 else [])),
+                 if not boxed and (facts.get("tune") or {}).get("names_halo") != 0 else [])),
         *under("points", *points),
         *under("box",
                number("box_width", "Width", 0.12, 0.02, 1.0, 0.02),
@@ -214,8 +218,12 @@ ABOUT = {
     "Against": "Condition to compare with",
     "Also show": "Extra columns or genes on hover",
     "Arguments of the plot": "Extra Python arguments",
+    "Arrow colour": "Colour of the axes",
+    "Arrow length": "Share of the axis they cover",
+    "Arrow thickness": "Thickness of the axes",
     "At": "Sides with ticks",
     "Bins": "Number of bars",
+    "Bold": "Heavier letters",
     "Box inside": "Median and quartiles in each violin",
     "Caption": "Small text under the plot",
     "Cells a sample needs": "Fewest cells in a sample",
@@ -244,6 +252,7 @@ ABOUT = {
     "Expressed above": "Lowest value that counts as expressed",
     "Fade by rank": "Paler for weaker markers",
     "Fill": "Colour inside the shape",
+    "Filled label": "White box behind each name",
     "Fold change": "Lowest log fold change to mark",
     "Frame": "Box around the plot",
     "Gap across": "Space between columns",
@@ -592,6 +601,11 @@ def options(view: str, facts: dict) -> list[dict]:
     if view == "embedding" and facts.get("labels") and facts["by"] == "groups" and not deep:
         # Turned on by the button over the plot, for every plot of cells.
         layers.append(switch("names", "Names on cells", True))
+    if view in MAPS and facts.get("arrows") and not deep:
+        # The button over the plot has them on or off, for every map.
+        layers = [*layers, number("arrow_length", "Arrow length", 0.25, 0.05, 1.0, 0.05),
+                  number("arrow_size", "Arrow thickness", 1.0, 0.2, 5.0, 0.2),
+                  color("arrow_color", "Arrow colour", None)]
     if facts.get("cutoffs"):
         layers.append(switch("cutoffs", "Cutoff lines", True))
     axes = AXES.get(view, "")
@@ -776,7 +790,7 @@ class Themed(Call):
 
 
 ARGUMENTS = {
-    "size", "alpha", "outline", "adjust", "group_by", "n_pcs", "label", "linetype", "points",
+    "arrow_length", "arrow_size", "arrow_color", "size", "alpha", "outline", "adjust", "group_by", "n_pcs", "label", "linetype", "points",
     "point_size", "point_alpha", "point_color", "quantile_lines", "scale", "trim", "threshold", "notch",
     "width", "bins", "position", "size_scale", "expression_threshold", "rectangle",
     "scale_axis", "group_bars", "group_lines", "fill_statistic", "geom", "n_genes",
@@ -1011,6 +1025,10 @@ def _arguments(view: str, tune: dict) -> dict:
         out["ondata_size"] = tune["names_size"]
     if "names_color" in tune:
         out["ondata_color"] = tune["names_color"]
+    if "names_bold" in tune:
+        out["ondata_fontface"] = "plain"
+    if tune.get("names_label"):
+        out["ondata_label"] = True
     if "names_halo" in tune:
         out["halo_width"] = tune["names_halo"]
     if "names_halo_color" in tune:

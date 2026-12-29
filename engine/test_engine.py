@@ -883,8 +883,9 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         seen = set()
         cutoffs = {"min_genes": 300, "max_genes": 2000, "max_mito": 5}
         for view in views:
-            for more in ([{"by": "CST3"}, {"embedding": "X_pca"}, {"labels": True}]
+            for more in ([{"by": "CST3"}, {"embedding": "X_pca"}, {"labels": True, "arrows": True}]
                          if view == "embedding" else
+                         [{"arrows": True}] if view in ("density", "genes", "blend") else
                          [{}, {"genes": []}] if view in ("dotplot", "heatmap") else
                          [{"cutoffs": cutoffs}] if view in ("quality", "scatter") else [{}]):
                 more = {"genes": ["CST3"] if view in SPREADS else ["CST3", "NKG7"], **more}
@@ -950,6 +951,36 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         script = Path(self.folder.name) / "halo.py"
         self.engine.ask("save_script", path=str(script), spec=ask(tune=red)[2])
         self.assertIn("halo_color='#e4572e'", script.read_text())
+
+    def test_names_in_a_box_and_arrows_are_as_they_are_set(self):
+        def ask(**more):
+            of = spec("embedding", **{"labels": True, "arrows": True, **more})
+            out = self.engine.ask("plot", spec=of)
+            return out["png"], {o["key"] for s in out["options"] for o in s["options"]}, of
+
+        # A name in a box has no halo, and the arrows have settings while they are there.
+        boxed = ask(tune={"names_label": True})[1]
+        self.assertFalse(boxed & {"names_halo", "names_halo_color"})
+        arrows = {"arrow_length", "arrow_size", "arrow_color"}
+        self.assertLessEqual(arrows, boxed)
+        self.assertFalse(ask(arrows=False)[1] & arrows)
+        # The box is white on a dark page too, where the names would be white on it.
+        dark = {"dark": True}
+        self.assertEqual(ask(**dark, tune={"names_label": True})[0],
+                         ask(**dark, tune={"names_label": True, "names_color": "#3f3f3f"})[0])
+        self.assertNotEqual(ask(**dark, tune={"names_label": True})[0],
+                            ask(**dark, tune={"names_label": True, "names_color": "#ffffff"})[0])
+
+        # Nor are they turned into the grey that lines have there.
+        self.assertNotEqual(ask(**dark, tune={"names_label": True})[0],
+                            ask(**dark, tune={"names_label": True, "names_color": "#8f8b83"})[0])
+
+        tune = {"names_label": True, "names_bold": False, "arrow_length": 0.5, "arrow_color": "#e4572e"}
+        script = Path(self.folder.name) / "names.py"
+        self.engine.ask("save_script", path=str(script), spec=ask(tune=tune)[2])
+        for said in ("ondata_label=True", "ondata_fontface='plain'", "arrow_length=0.5",
+                     "arrow_color='#e4572e'", "axis_type='arrow'"):
+            self.assertIn(said, script.read_text())
 
     def test_the_most_variable_genes_come_first(self):
         ranked = self.engine.ask("rank_genes")

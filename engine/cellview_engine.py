@@ -3163,6 +3163,7 @@ class Dataset:
             "layers": [layer["name"] for layer in schema["layers"]],
             "layer": self.layer,
             "labels": bool(spec.get("labels")),
+            "arrows": bool(spec.get("arrows")),
             "tissue": self._is_tissue(spec),
             "cutoffs": view in ("scatter", "quality") and any(
                 (spec.get("cutoffs") or {}).get(k) is not None
@@ -3598,7 +3599,8 @@ class Dataset:
             named = spec.get("labels") and tune.get("names", True) and not tune.get("depth")
             options["legend_ondata"] = bool(named)
             if spec.get("dark"):
-                options |= {"ondata_color": "#ffffff", "halo_color": PAGE}
+                # In a box, which is white there too, they are dark as they are.
+                options |= {} if tune.get("names_label") else {"ondata_color": "#ffffff", "halo_color": PAGE}
         options |= told
         short = {"X_umap": cl.umap, "X_pca": cl.pca, "X_tsne": cl.tsne}.get(name)
         if short is not None:
@@ -4409,6 +4411,9 @@ def darken(plot, page: str):
     for layer in plot.layers:
         properties = layer.props()
         written = str(properties.get("geom", "")).startswith("text")
+        if str(properties.get("geom", "")).startswith("label") and properties.get("fill") == "white":
+            # What is written in a box is not on the page.
+            continue
         if properties.get("color") in DARK_INKS:
             properties["color"] = INK if written else SOFT
     return plot
