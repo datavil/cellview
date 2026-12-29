@@ -11,13 +11,20 @@ Single-cell analysis in a desktop window, for Macs with Apple silicon. The analy
 
 You need a Mac with Apple silicon (M1 or later), macOS 12 or later, and about 1 GB of room.
 
-1. Download the `.dmg` from the [latest release](https://github.com/datavil/cellview/releases/latest),
-   open it and drag cellview to Applications.
-2. Open cellview. macOS says that it cannot check the app, as it is not notarized by Apple yet. If you
-   trust it, go to System Settings, Privacy & Security, scroll down and press **Open Anyway**.
-   This is needed once for each version.
-3. The first file you open takes a few minutes: cellview downloads Python and its packages into
-   `~/.cellview`. After that it needs the network only for samples, models and tables of genes.
+Paste this in Terminal. It puts the latest version in Applications, and updates it when run again:
+
+```sh
+curl -LsSf https://raw.githubusercontent.com/datavil/cellview/main/scripts/install.sh | sh
+```
+
+Or by hand: download the `.dmg` from the [latest release](https://github.com/datavil/cellview/releases/latest),
+open it and drag cellview to Applications. When you open cellview, macOS says that it cannot check the app,
+as it is not notarized by Apple yet. If you trust it, go to System Settings, Privacy & Security, scroll down
+and press **Open Anyway**. This is needed once for each version, and not at all with the line above, as macOS
+asks only about what a browser downloaded.
+
+The first file you open takes a few minutes: cellview downloads Python and its packages into
+`~/.cellview`. After that it needs the network only for samples, models and tables of genes.
 
 To remove cellview, delete the app and the folder `~/.cellview`, which has your analyses too. Unless you
 use `uv` yourself, `~/.local/share/uv` and `~/.cache/uv` can go as well.

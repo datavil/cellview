@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Installed or updated with one line in Terminal: see [Install](https://github.com/datavil/cellview#install).
+
 ## 0.1.0
 
 The first version, for Macs with Apple silicon.

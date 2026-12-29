@@ -188,6 +188,8 @@ folders of before are still read (`is_store`).
 `scripts/package.sh` makes the disk image, with the `uv` of the PATH in the app: `find_uv` takes that first. The
 workflow Release does the same for a tag `v` and the version of `Cargo.toml`, and publishes it with that version's
 part of `CHANGELOG.md`. Started by hand it publishes nothing. Tag only when the user says so.
+`scripts/install.sh` is run from `main` by those who install with curl, so a push changes it for all at once. It goes
+by the name of the disk image. Try it with `CELLVIEW_APP_DIR=<folder>`.
 
 ## Testing
 
