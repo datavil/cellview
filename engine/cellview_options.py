@@ -126,7 +126,9 @@ def layer_details(view: str, facts: dict) -> list[dict]:
         *under("names",
                number("names_size", "Size", 12, 4, 40, 1),
                color("names_color", "Colour", None),
-               number("names_halo", "Halo width", 0.5, 0.0, 5.0, 0.1)),
+               number("names_halo", "Halo width", 0.5, 0.0, 5.0, 0.1),
+               *([color("names_halo_color", "Halo colour", None)]
+                 if (facts.get("tune") or {}).get("names_halo") != 0 else [])),
         *under("points", *points),
         *under("box",
                number("box_width", "Width", 0.12, 0.02, 1.0, 0.02),
@@ -251,7 +253,8 @@ ABOUT = {
     "Grid lines": "Lines behind the plot",
     "Group bars": "Coloured bar for each group",
     "Groups": "Stacked, overlaid or side by side",
-    "Halo width": "Light edge around the names",
+    "Halo colour": "Colour of the edge around the names",
+    "Halo width": "Edge around the names",
     "Joined by a line": "Line through the genes of a group",
     "Layers to add": "Extra Python layers",
     "Legend": "Place of the legend",
@@ -1010,6 +1013,8 @@ def _arguments(view: str, tune: dict) -> dict:
         out["ondata_color"] = tune["names_color"]
     if "names_halo" in tune:
         out["halo_width"] = tune["names_halo"]
+    if "names_halo_color" in tune:
+        out["halo_color"] = tune["names_halo_color"]
     if view == "markers" and "ncol" in tune:
         out["ncol"] = tune["ncol"]
     return out

@@ -935,6 +935,22 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertNotIn("point_size", keys({"points": False}))
         self.assertIn("line_y_color", keys({"line_y": 0}))
 
+    def test_the_halo_of_the_names_has_a_colour_while_there_is_one(self):
+        def ask(**more):
+            of = spec("embedding", labels=True, **more)
+            out = self.engine.ask("plot", spec=of)
+            return out["png"], {o["key"] for s in out["options"] for o in s["options"]}, of
+
+        red = {"names_halo": 3.0, "names_halo_color": "#e4572e"}
+        for dark in (False, True):
+            plain, there, _ = ask(dark=dark, tune={"names_halo": 3.0})
+            self.assertIn("names_halo_color", there)
+            self.assertNotEqual(ask(dark=dark, tune=red)[0], plain)
+        self.assertNotIn("names_halo_color", ask(tune={"names_halo": 0.0})[1])
+        script = Path(self.folder.name) / "halo.py"
+        self.engine.ask("save_script", path=str(script), spec=ask(tune=red)[2])
+        self.assertIn("halo_color='#e4572e'", script.read_text())
+
     def test_the_most_variable_genes_come_first(self):
         ranked = self.engine.ask("rank_genes")
         self.assertEqual(sorted(ranked["genes"]), sorted(self.info["genes"]))
