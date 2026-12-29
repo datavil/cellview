@@ -43,6 +43,7 @@ pub(super) struct Combining {
     /// The number of the request that combines them, and how far it is.
     request: Option<u64>,
     text: SharedString,
+    fraction: Option<f32>,
     error: Option<SharedString>,
 }
 
@@ -68,6 +69,7 @@ impl Viewer {
             data: engine::new_dataset(),
             request: None,
             text: SharedString::default(),
+            fraction: None,
             error: None,
         });
         if table.request.is_some() {
@@ -286,7 +288,7 @@ impl Viewer {
             // It answers for itself once it has stopped, and the table stays as it was.
             if let Some(request) = table.request {
                 engine::shared().cancel(table.data, request);
-                table.text = "Stopping".into();
+                (table.text, table.fraction) = ("Stopping".into(), None);
                 return cx.notify();
             }
         }
@@ -295,7 +297,7 @@ impl Viewer {
         cx.notify();
     }
 
-    fn combine_now(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn combine_now(&mut self, cx: &mut Context<Self>) {
         let Some(table) = self.combining.as_mut().filter(|t| t.request.is_none()) else {
             return;
         };
@@ -314,7 +316,7 @@ impl Viewer {
         let data = table.data;
         let (request, mut answers) = engine::shared().ask(data, "combine", with);
         (table.request, table.error) = (Some(request), None);
-        table.text = "Reading the samples".into();
+        (table.text, table.fraction) = ("Reading the samples".into(), None);
         cx.spawn(async move |this, cx| {
             while let Some(answer) = answers.next().await {
                 let _ = this.update(cx, |this, cx| {
@@ -322,9 +324,9 @@ impl Viewer {
                         return;
                     };
                     match answer {
-                        Answer::Progress { text, .. } => {
+                        Answer::Progress { text, fraction, .. } => {
                             if table.text != "Stopping" {
-                                table.text = text.into();
+                                (table.text, table.fraction) = (text.into(), fraction);
                             }
                         }
                         Answer::Done(value) => {
@@ -363,6 +365,7 @@ impl Viewer {
             .text_color(theme::ink())
             .child(match table.lines.len() {
                 0 | 1 => "Combine samples".to_string(),
+                n if working => format!("Combining {n} samples"),
                 n => format!("Combine {n} samples"),
             });
         let add = secondary("combine-add", "+ Files", "Add more samples")
@@ -412,11 +415,43 @@ impl Viewer {
         };
         let (cells, empty) = (sum(|s| s.0), sum(|s| s.1));
         let counted = table.lines.iter().all(|l| l.seen.is_some());
-        let said = match working {
-            true => table.text.to_string(),
-            false if !counted => "Counting cells".into(),
-            false => format!("{} cells", thousands(cells)),
+        let said = match counted {
+            false => "Counting cells".into(),
+            true => format!("{} cells", thousands(cells)),
         };
+        let percent = table.fraction.map(|f| format!("{:.0}%", f * 100.));
+        let progress = working.then(|| {
+            div()
+                .debug_selector(|| "combine-progress".into())
+                .pt(px(6.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(progress_bar(table.fraction))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .text_size(px(12.))
+                        .text_color(theme::ink())
+                        // It breathes, so that a long step is not taken for a stop.
+                        .child(div().child(table.text.clone()).with_animation(
+                            "breathe",
+                            Animation::new(Duration::from_millis(1600)).repeat(),
+                            |el, delta| {
+                                let wave = (delta * std::f32::consts::TAU).cos();
+                                el.opacity(0.7 + 0.3 * wave)
+                            },
+                        ))
+                        .children(percent.map(|p| {
+                            div()
+                                .font_family(theme::MONO)
+                                .text_size(px(11.5))
+                                .text_color(theme::muted())
+                                .child(p)
+                        })),
+                )
+        });
         let ready = table.lines.len() > 1 && !working;
         let sheet = div()
             .debug_selector(|| "combining".into())
@@ -452,6 +487,7 @@ impl Viewer {
                     .max_h(px(LINES))
                     .pr(px(10.))
                     .overflow_y_scroll()
+                    .when(working, |d| d.opacity(0.4))
                     .children(lines),
             )
             .when(empty > 0, |d| {
@@ -463,6 +499,7 @@ impl Viewer {
                     .debug_selector(|| "combine-empty".into()),
                 )
             })
+            .children(progress)
             .children(error.map(|e| small(e.to_string()).text_color(theme::danger())))
             .child(
                 row()

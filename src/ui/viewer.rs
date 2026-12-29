@@ -100,6 +100,39 @@ const CLOSEST: f32 = 12.;
 /// How many genes a plot of many is given.
 const MANY_GENES: usize = 40;
 
+/// How far some work is, or that it goes on where that is not known.
+fn progress_bar(fraction: Option<f32>) -> impl IntoElement {
+    div()
+        .relative()
+        .h(px(4.))
+        .w_full()
+        .rounded_full()
+        .bg(theme::sunken())
+        .overflow_hidden()
+        .child(match fraction {
+            Some(f) => div()
+                .h_full()
+                .w(relative(f.clamp(0.005, 1.0)))
+                .rounded_full()
+                .bg(theme::ink())
+                .into_any_element(),
+            None => div()
+                .id("indeterminate")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(relative(0.28))
+                .rounded_full()
+                .bg(theme::ink())
+                .with_animation(
+                    "travel",
+                    Animation::new(Duration::from_millis(1600)).repeat(),
+                    |el, delta| el.left(relative(-0.28 + delta * 1.28)),
+                )
+                .into_any_element(),
+        })
+}
+
 /// A plot as it was drawn.
 struct Picture {
     image: Arc<RenderImage>,
@@ -2271,10 +2304,19 @@ impl Viewer {
                     this.splitting.open = true;
                 }
                 if let Some(folder) = what.strip_prefix("combine:") {
+                    let start = folder.ends_with('!');
+                    let folder = folder.trim_end_matches('!');
                     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
                     let mut paths: Vec<_> = files.map(|f| f.path()).collect();
                     paths.sort();
                     this.combine_files(paths, window, cx);
+                    if start {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(4)).await;
+                            let _ = this.update(cx, |this, cx| this.combine_now(cx));
+                        })
+                        .detach();
+                    }
                 }
                 if what == "subset" {
                     this.start_subset(px(400.), window, cx);
@@ -5238,35 +5280,6 @@ impl Viewer {
 
     fn working(&self, busy: &Busy, cx: &mut Context<Self>) -> impl IntoElement {
         let percent = busy.fraction.map(|f| format!("{:.0}%", f * 100.0));
-        let bar = div()
-            .relative()
-            .h(px(4.))
-            .w_full()
-            .rounded_full()
-            .bg(theme::sunken())
-            .overflow_hidden()
-            .child(match busy.fraction {
-                Some(f) => div()
-                    .h_full()
-                    .w(relative(f.clamp(0.005, 1.0)))
-                    .rounded_full()
-                    .bg(theme::ink())
-                    .into_any_element(),
-                None => div()
-                    .id("indeterminate")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .w(relative(0.28))
-                    .rounded_full()
-                    .bg(theme::ink())
-                    .with_animation(
-                        "travel",
-                        Animation::new(Duration::from_millis(1600)).repeat(),
-                        |el, delta| el.left(relative(-0.28 + delta * 1.28)),
-                    )
-                    .into_any_element(),
-            });
         let log: Vec<String> = busy.log.iter().rev().take(6).rev().cloned().collect();
         div()
             .absolute()
@@ -5302,7 +5315,7 @@ impl Viewer {
                                     .child(p)
                             })),
                     )
-                    .child(bar)
+                    .child(progress_bar(busy.fraction))
                     .child(
                         div()
                             .flex()

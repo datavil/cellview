@@ -3495,7 +3495,9 @@ mod tests {
         cx.simulate_input("high");
         let doses = vec!["low".to_string(), "high".to_string()];
         assert_eq!(table(cx).unwrap().columns[1], ("dose".to_string(), doses));
+        assert!(cx.debug_bounds("combine-progress").is_none());
         click(cx, "combine-go");
+        assert!(cx.debug_bounds("combine-progress").is_some());
         let start = std::time::Instant::now();
         while table(cx).unwrap().error.is_none() {
             assert!(start.elapsed() < Duration::from_secs(25));

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -83,11 +84,33 @@ def _genes_seen(path: Path):
     if path.suffix.lower() != ".h5":
         return None
     with h5py.File(path, "r") as file:
-        if "matrix/features/feature_type" not in file:
+        if "matrix/features/feature_type" not in file or set(file["matrix"]) != {
+                "barcodes", "data", "features", "indices", "indptr", "shape"}:
             return None
         if set(file["matrix/features/feature_type"][:]) != {b"Gene Expression"}:
             return None
         return np.diff(file["matrix/indptr"][:]), int(file["matrix/shape"][0])
+
+
+def without_empty(source, target, fewest):
+    """Copies the barcodes of an unfiltered 10x file that have enough genes. Nearly all are empty
+    droplets, so to store them first takes most of the time."""
+    import h5py
+    import numpy as np
+
+    with h5py.File(source, "r") as file, h5py.File(target, "w") as copy:
+        matrix = file["matrix"]
+        starts = matrix["indptr"][:]
+        seen = np.diff(starts)
+        kept = seen >= fewest
+        counts = np.repeat(kept, seen)
+        to = copy.create_group("matrix")
+        file.copy(matrix["features"], to)
+        to["barcodes"] = matrix["barcodes"][:][kept]
+        to["data"] = matrix["data"][:][counts]
+        to["indices"] = matrix["indices"][:][counts]
+        to["indptr"] = np.concatenate([[0], np.cumsum(seen[kept])])
+        to["shape"] = np.array([matrix["shape"][0], kept.sum()], matrix["shape"].dtype)
 
 
 def look(path: Path, read, room: Path, panel: int) -> dict:
@@ -148,7 +171,7 @@ def _said(value) -> str:
 def _joining(parts: list[str], label: str, names: list[str], joined: str) -> list[str]:
     return ["cp.concat(", f"    {_said(parts)},", f"    {_said(joined)},",
             f"    label={_said(label)}, keys={_said(names)},",
-            '    on_duplicate_ids="suffix", overwrite=True,', ")", f"atlas = cp.scan({_said(joined)})"]
+            '    on_duplicate_ids="suffix", overwrite=True,', ")", f'atlas = cp.scan({_said(joined)}).with_default_layer("counts")']
 
 
 def _describing(label: str, names: list[str], columns: list[dict], symbols: str | None) -> list[str]:
@@ -215,6 +238,9 @@ def _at_once() -> int:
 
 def _kept(i: int, path: Path, name: str, read, place: Path, panel: int) -> dict:
     """Writes what is kept of one file to the `place`, and says what it was."""
+    seen, genes = _genes_seen(path) or (None, 0)
+    if seen is not None and (empty := _empty(seen, genes, panel)):
+        return _kept_quickly(i, path, name, place, {"cells": len(seen) - empty, "empty": empty}, genes)
     own = place / f"reading-{i + 1}"
     own.mkdir()
     with contextlib.closing(read(path, own)) as data:
@@ -227,6 +253,22 @@ def _kept(i: int, path: Path, name: str, read, place: Path, panel: int) -> dict:
     shutil.rmtree(own)
     return {"part": part, "code": code, "columns": columns, "genes": genes,
             "sample": {"name": name, "path": str(path), "cells": len(seen) - empty, "empty": empty}}
+
+
+def _kept_quickly(i: int, path: Path, name: str, place: Path, found: dict, genes: int) -> dict:
+    """The same of an unfiltered 10x file, without storing its empty droplets."""
+    import cytoplex as cp
+
+    def lines(copy: str, part: str) -> list[str]:
+        return [f"without_empty({_said(str(path))}, {_said(copy)}, {FEWEST})",
+                f'cp.convert({_said(copy)}, {_said(part)}, on_duplicate_ids="suffix")']
+
+    copy, part = f"file-{i + 1}.h5", f"sample-{i + 1}.cpx"
+    _run(lines(str(place / copy), str(place / part)), without_empty=without_empty)
+    (place / copy).unlink()
+    columns = {column["name"] for column in cp.scan(place / part).schema()["cells"]["columns"]}
+    return {"part": part, "code": [f"# {name}", *lines(copy, part), ""], "columns": columns, "genes": genes,
+            "sample": {"name": name, "path": str(path), **found}}
 
 
 def combine(files: list[dict], columns: list[dict], read, room: Path, panel: int, prints, report) -> Path:
@@ -250,7 +292,7 @@ def combine(files: list[dict], columns: list[dict], read, room: Path, panel: int
                      for i, (path, name) in enumerate(zip(paths, names, strict=True))]
             try:
                 for done, _ in enumerate(as_completed(begun)):
-                    report(f"Read {done + 1} of {len(paths)} samples", (done + 1) / (len(paths) + 1))
+                    report(f"Read {done + 1} of {len(paths)} samples", (done + 1) / len(paths))
             except BaseException:
                 pool.shutdown(cancel_futures=True)
                 raise
@@ -258,6 +300,8 @@ def combine(files: list[dict], columns: list[dict], read, room: Path, panel: int
         for one in found:
             code += one["code"]
             taken |= one["columns"]
+        if any(line.startswith("without_empty(") for line in code):
+            code = [*inspect.getsource(without_empty).splitlines(), "", "", *code]
         parts, genes, samples = ([one[key] for one in found] for key in ("part", "genes", "sample"))
         label = next(one for one in ("sample", "sample_file", "sample_combined") if one not in taken)
         for column in columns:
@@ -271,6 +315,7 @@ def combine(files: list[dict], columns: list[dict], read, room: Path, panel: int
             raise Refused("The files have no gene in common. Some may name genes by symbol and others by Ensembl ID.")
         had = "symbol" in _run([f"atlas = cp.scan({_said(str(place / parts[0]))})"])["atlas"].features.columns
         symbols = had and "symbol" not in atlas.features.columns
+        report("Saving them as one dataset")
         done = place / "done"
         done.mkdir()
         _run([*_describing(label, names, columns, str(place / parts[0]) if symbols else None),
