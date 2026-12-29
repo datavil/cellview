@@ -4,6 +4,7 @@
 """
 
 import base64
+import contextlib
 import functools
 import hashlib
 import json
@@ -1332,7 +1333,9 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.engine.ask("save_script", path=str(path), spec=one)
         text = path.read_text("utf-8").replace("cl.save(plot", "0 and cl.save(plot")
         path.write_text(text, "utf-8")
-        boxes = [panel["box"] for panel in runpy.run_path(str(path))["plot"].panels()]
+        # It writes its analysis to the folder it runs in.
+        with contextlib.chdir(self.folder.name):
+            boxes = [panel["box"] for panel in runpy.run_path(str(path))["plot"].panels()]
         return [wide / tall for _, _, wide, tall in boxes]
 
     def test_names_go_beside_those_that_came_with_the_file(self):
