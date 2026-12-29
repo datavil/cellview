@@ -41,6 +41,8 @@ SHAPES = ((21, "Circle"), (22, "Square"), (23, "Diamond"), (24, "Triangle"), (4,
 # The colours at hand for a layer. Any other is typed.
 COLORS = ("#1f1f1f", "#6b6b6b", "#bfbfbf", "#ffffff", "#e4572e", "#c61c71", "#8e44ad", "#2f6fe8",
           "#17a2b8", "#00b3a1", "#42a85f", "#ffbd00")
+# How wide the halo around the names on a map is. Cellestial has half of it, which is hardly seen.
+HALO = 1.0
 # The counts of fewer cells than this say little of a sample.
 LEAST_CELLS = 10
 # As many plots as a grid takes.
@@ -131,7 +133,7 @@ def layer_details(view: str, facts: dict) -> list[dict]:
                color("names_color", "Colour", None),
                switch("names_bold", "Bold", True),
                switch("names_label", "Filled label"),
-               *([] if boxed else [number("names_halo", "Halo width", 0.5, 0.0, 5.0, 0.1)]),
+               *([] if boxed else [number("names_halo", "Halo width", HALO, 0.0, 5.0, 0.1)]),
                *([color("names_halo_color", "Halo colour", None)]
                  if not boxed and (facts.get("tune") or {}).get("names_halo") != 0 else [])),
         *under("points", *points),

@@ -952,6 +952,12 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
             self.assertIn("names_halo_color", there)
             self.assertNotEqual(ask(dark=dark, tune=red)[0], plain)
         self.assertNotIn("names_halo_color", ask(tune={"names_halo": 0.0})[1])
+        # Of itself it is wider than Cellestial's, in the script as well.
+        self.assertEqual(ask()[0], ask(tune={"kwargs": "halo_width=1"})[0])
+        self.assertNotEqual(ask()[0], ask(tune={"names_halo": 0.5})[0])
+        plain = Path(self.folder.name) / "plain-halo.py"
+        self.engine.ask("save_script", path=str(plain), spec=ask()[2])
+        self.assertIn("halo_width=1.0", plain.read_text())
         script = Path(self.folder.name) / "halo.py"
         self.engine.ask("save_script", path=str(script), spec=ask(tune=red)[2])
         self.assertIn("halo_color='#e4572e'", script.read_text())

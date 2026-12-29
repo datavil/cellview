@@ -3642,6 +3642,8 @@ class Dataset:
         if grouped:
             named = spec.get("labels") and tune.get("names", True) and not tune.get("depth")
             options["legend_ondata"] = bool(named)
+            if named and not tune.get("names_label"):
+                options["halo_width"] = tuning.HALO
             if spec.get("dark"):
                 # In a box, which is white there too, they are dark as they are.
                 options |= {} if tune.get("names_label") else {"ondata_color": "#ffffff", "halo_color": PAGE}
@@ -4027,6 +4029,7 @@ class Dataset:
             short = {"X_umap": "umap", "X_pca": "pca", "X_tsne": "tsne"}.get(name)
             named = spec.get("labels") and tune.get("names", True) and not tune.get("depth")
             options = {"legend_ondata": True} if named else {}
+            options |= {"halo_width": tuning.HALO} if named and not tune.get("names_label") else {}
             options |= {"axis_type": "arrow"} if spec.get("arrows") and not tune.get("depth") else {}
             options = more(**options)
             if short:
