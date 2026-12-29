@@ -1,11 +1,26 @@
 # cellview
 
-Single-cell analysis in a desktop window, for macOS; Windows and Linux are planned, but not
-ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
+Single-cell analysis in a desktop window, for Macs with Apple silicon. The analysis is
+[Cytoplex](https://pypi.org/project/cytoplex/)'s, the plots are
 [Cellestial](https://pypi.org/project/cellestial/)'s, and the window is drawn with
 [GPUI](https://www.gpui.rs).
 
 ![cellview showing a UMAP of PBMC 3k](docs/window.png)
+
+## Install
+
+You need a Mac with Apple silicon (M1 or later), macOS 12 or later, and about 1 GB of room.
+
+1. Download the `.dmg` from the [latest release](https://github.com/datavil/cellview/releases/latest),
+   open it and drag cellview to Applications.
+2. Open cellview. macOS says that it cannot check the app, as it is not notarized by Apple yet. If you
+   trust it, go to System Settings, Privacy & Security, scroll down and press **Open Anyway**.
+   This is needed once for each version.
+3. The first file you open takes a few minutes: cellview downloads Python and its packages into
+   `~/.cellview`. After that it needs the network only for samples, models and tables of genes.
+
+To remove cellview, delete the app and the folder `~/.cellview`, which has your analyses too. Unless you
+use `uv` yourself, `~/.local/share/uv` and `~/.cache/uv` can go as well.
 
 ## What it does
 
@@ -181,17 +196,15 @@ is where it was, with its tabs, plots and settings, and every file you open agai
 was left with. Analyses are kept under `~/.cellview/cache` until you delete them. They go by the
 place and the date of the file, so one that is moved or changed has to be analysed again.
 
-## Running it
+## Build it yourself
 
 ```sh
 cargo run --release
 cargo run --release -- cells.h5ad more.h5ad   # a window for each
 ```
 
-[`uv`](https://docs.astral.sh/uv/) has to be installed. The first time a file is opened,
-cellview uses it to put Python, Cytoplex and Cellestial into `~/.cellview/engine` (about
-600 MB). This needs the network; after it, only the
-samples, models and tables of genes to download do.
+This needs Rust, Xcode and [`uv`](https://docs.astral.sh/uv/). `scripts/package.sh` makes the disk
+image, with `uv` in the app. Linux and Windows are planned, but not ready yet.
 
 ## Keys
 
