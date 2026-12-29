@@ -68,6 +68,8 @@ Every file says at its head what it is for. Beyond that:
 - What is open is written to `session.json` for the next start, and to `looks/` for each file,
   whenever it changes. A new thing the user sets in a tab goes in `session` and `restore` of
   `viewer.rs`, or it is lost with the window.
+- The t-SNE is not in `steps`, as it can take longer than they do. `add_tsne` makes it when it is first opened, by
+  the code `_tsne_step` writes, and keeps it in the store of the analysis. Another analysis has none.
 - Scores are columns the engine joins to the cells in `_apply_scores`, from the code
   `_score_step` writes, which a saved script has too. They are made again after each analysis.
 - Groups that were split are columns the engine joins in `_apply_splits`, from the code

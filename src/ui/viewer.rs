@@ -654,7 +654,7 @@ impl Viewer {
     pub fn icon(&self) -> &'static str {
         match &self.embedding {
             _ if self.is_empty() => "new",
-            Some(name) if self.view == View::Embedding && name.contains("pca") => "pca",
+            Some(name) if self.view == View::Embedding => grid::map_icon(name),
             _ => self.view.key(),
         }
     }
@@ -900,7 +900,7 @@ impl Viewer {
             View::Quality | View::Scatter | View::Highest => {
                 return (!info.has_counts).then_some("Needs raw counts, and this file has none")
             }
-            View::Elbow => info.analysed,
+            View::Elbow | View::Variable => info.analysed,
             View::Grid => return self.grid.is_empty().then_some("Add plots to it first"),
             // Statistics of raw counts would mean nothing.
             View::Volcano | View::Markers => self.grouping.is_some() && info.layer_kind == "log",
@@ -993,6 +993,17 @@ impl Viewer {
         self.finish_editing(cx);
         let then = Self::then(cx, Self::after_analysis);
         self.set.update(cx, |set, cx| set.cluster(cx, then));
+    }
+
+    /// Adds a t-SNE to the analysis, and then does what it was wanted for.
+    fn make_tsne(
+        &mut self,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.finish_editing(cx);
+        let then = Self::then(cx, then);
+        self.set.update(cx, |set, cx| set.add_tsne(cx, then));
     }
 
     /// Shows what was found, in the tab it was asked for in. The others stay as they are.

@@ -517,12 +517,14 @@ pub enum View {
     Heatmap,
     Matrix,
     Tracks,
+    Pair,
     Volcano,
     Markers,
     Conditions,
     Quality,
     Scatter,
     Highest,
+    Variable,
     /// Several of the others together. Not among the kinds, as it has a tab of its own.
     Grid,
     /// A cell of a grid that has no plot yet.
@@ -563,7 +565,13 @@ pub const KINDS: [(&str, &[View]); 5] = [
     ),
     (
         "Expression by group",
-        &[View::Dots, View::Heatmap, View::Matrix, View::Tracks],
+        &[
+            View::Dots,
+            View::Heatmap,
+            View::Matrix,
+            View::Tracks,
+            View::Pair,
+        ],
     ),
     (
         "Differential expression",
@@ -571,7 +579,7 @@ pub const KINDS: [(&str, &[View]); 5] = [
     ),
     (
         "Quality control",
-        &[View::Quality, View::Scatter, View::Highest],
+        &[View::Quality, View::Scatter, View::Highest, View::Variable],
     ),
 ];
 
@@ -599,12 +607,14 @@ impl View {
             View::Heatmap => "heatmap",
             View::Matrix => "matrix",
             View::Tracks => "tracks",
+            View::Pair => "pair",
             View::Volcano => "volcano",
             View::Conditions => "conditions",
             View::Markers => "markers",
             View::Quality => "quality",
             View::Scatter => "scatter",
             View::Highest => "highest",
+            View::Variable => "variable",
             View::Grid => "grid",
             View::Blank => "blank",
         }
@@ -634,12 +644,14 @@ impl View {
             View::Heatmap => "Heatmap",
             View::Matrix => "Matrix",
             View::Tracks => "Tracks",
+            View::Pair => "Gene against gene",
             View::Volcano => "Volcano",
             View::Conditions => "Between conditions",
             View::Markers => "Marker genes",
             View::Quality => "Cell quality",
             View::Scatter => "Counts and genes",
             View::Highest => "Highest expressed",
+            View::Variable => "Variable genes",
             View::Grid => "Grid",
             View::Blank => "Empty",
         }
@@ -663,12 +675,14 @@ impl View {
             View::Heatmap => "Genes across all cells",
             View::Matrix => "Mean of each gene in each group",
             View::Tracks => "Genes across all cells, as lines",
+            View::Pair => "Two genes in each cell",
             View::Volcano => "One group against the rest",
             View::Conditions => "Genes changed between conditions",
             View::Markers => "Top marker genes of each group",
             View::Quality => "Genes, counts and mitochondrial share",
             View::Scatter => "Counts against genes in each cell",
             View::Highest => "Genes with the most counts",
+            View::Variable => "Genes chosen for the analysis",
             View::Grid => "Several plots in one picture",
             View::Blank => "A cell of a grid with no plot yet",
         }
@@ -686,6 +700,7 @@ impl View {
                     | View::Tracks
                     | View::Genes
                     | View::Blend
+                    | View::Pair
             )
     }
 
@@ -694,7 +709,12 @@ impl View {
         !self.on_cells()
             && !matches!(
                 self,
-                View::Quality | View::Scatter | View::Highest | View::Elbow | View::Grid
+                View::Quality
+                    | View::Scatter
+                    | View::Highest
+                    | View::Variable
+                    | View::Elbow
+                    | View::Grid
             )
     }
 
@@ -721,7 +741,7 @@ impl View {
         match self {
             View::Embedding => (by == Some(Kind::Groups), by == Some(Kind::Numbers)),
             View::Heatmap => (true, true),
-            View::Sizes | View::Shares | View::Tracks => (true, false),
+            View::Sizes | View::Shares | View::Tracks | View::Pair => (true, false),
             View::Density
             | View::Genes
             | View::Scatter
@@ -1118,7 +1138,7 @@ impl Look {
                     json!({"min_genes": min_genes, "max_genes": max_genes, "max_mito": max_mito}),
                 );
             }
-            View::Elbow | View::Highest | View::Grid | View::Blank => {}
+            View::Elbow | View::Highest | View::Variable | View::Grid | View::Blank => {}
             _ => {
                 put("group", json!(self.group));
                 if self.view.takes_genes() {
@@ -1751,7 +1771,7 @@ mod tests {
     fn every_view_is_in_the_list_once() {
         let all: Vec<View> = View::all().collect();
         let keys: std::collections::HashSet<&str> = all.iter().map(|v| v.key()).collect();
-        assert_eq!((all.len(), keys.len()), (22, 22));
+        assert_eq!((all.len(), keys.len()), (24, 24));
         assert!(all.iter().all(|v| View::from_key(v.key()) == Some(*v)));
     }
 }

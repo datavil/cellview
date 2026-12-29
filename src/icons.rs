@@ -45,6 +45,7 @@ icons!(
     "new",
     "order",
     "outline",
+    "pair",
     "pca",
     "points",
     "quality",
@@ -56,6 +57,8 @@ icons!(
     "stacked",
     "test",
     "tracks",
+    "tsne",
+    "variable",
     "violin",
     "volcano",
 );

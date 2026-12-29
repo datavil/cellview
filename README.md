@@ -79,11 +79,12 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   [CollecTRI](https://zenodo.org/records/8192729) (human only). Each table is downloaded (3 to 4 MB) only if
   you agree. Beside a regulator is the share of the group's cells its own gene is seen in, as regulators
   share genes and some are listed for the work of another.
-- **Plots**, chosen from “Add a plot” in the middle of a new tab, by what they are for: dimensional reduction (UMAP, PCA,
+- **Plots**, chosen from “Add a plot” in the middle of a new tab, by what they are for: dimensional reduction (UMAP, t-SNE, PCA,
   density, genes side by side, co-expression, elbow), distribution (violin, box, ridge,
   histogram, stacked violins, group sizes, shares of samples), expression by group (dot plot, heatmap,
-  matrix, tracks), differential expression (volcano, of a group
-  against the rest or against another; marker genes) and quality control.
+  matrix, tracks, gene against gene), differential expression (volcano, of a group
+  against the rest or against another; marker genes) and quality control (also the variable genes the
+  analysis chose, against their mean).
   The two panes under a plot add another next to it, and “Change the plot” in the menu of
   a right-click puts another in its place. Point at a
   mark (a point, bar, box or tile) to read it beside its colour, scroll to zoom: in to 12×,
@@ -93,6 +94,8 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Pages**: whatever a map was coloured by stays a page of it. The dots under the plot stand
   for them, and the arrows, or `←` and `→`, turn from one to the next. The cells stay in place from page to page. A volcano plot has a
   page for each group.
+- **t-SNE** is not part of the analysis, as it can take longer than all the rest. It is computed from the same
+  components the first time you open it, kept with the analysis, and written into the script and the methods.
 - **3D**: a map of three components or more, such as a 3D UMAP in the file or the PCA, is drawn in depth by
   the cube over it. Drag to turn it, and double-click to go back. Names, contours and what is
   said of a cell under the pointer are only on a flat map.

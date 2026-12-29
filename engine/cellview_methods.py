@@ -23,6 +23,9 @@ WORKS = {
                   "https://doi.org/10.1038/s41592-019-0619-0"),
     "mcinnes": ("McInnes et al., 2018", "McInnes L, et al. (2018). UMAP: uniform manifold approximation and "
                 "projection for dimension reduction. arXiv 1802.03426. https://doi.org/10.48550/arXiv.1802.03426"),
+    "maaten": ("van der Maaten and Hinton, 2008", "van der Maaten L, Hinton G (2008). Visualizing data using t-SNE. "
+               "Journal of Machine Learning Research 9, 2579-2605. "
+               "https://www.jmlr.org/papers/v9/vandermaaten08a.html"),
     "traag": ("Traag et al., 2019", "Traag VA, et al. (2019). From Louvain to Leiden: guaranteeing well-connected "
               "communities. Scientific Reports 9, 5233. https://doi.org/10.1038/s41598-019-41695-z"),
     "tirosh": ("Tirosh et al., 2016", "Tirosh I, et al. (2016). Dissecting the multicellular ecosystem of "
@@ -145,6 +148,9 @@ def _clusters(text: Text, data, p: dict) -> None:
         f"On the graph of these neighbours, the cells were laid out with UMAP ({text.cite('mcinnes')}) at a minimum "
         f"distance of {float(p['min_dist']):g}, and clustered with the Leiden algorithm ({text.cite('traag')}) at a "
         f"resolution of {float(p['resolution'])}, which gave {many(clusters, 'cluster')}.",
+        f"The cells were also laid out with t-SNE ({text.cite('maaten')}) from the "
+        f"{'corrected ' if batch else ''}components, by {metric} distance and at a perplexity of "
+        f"{data.tsne_perplexity():g}." if data.made_tsne() else None,
     )
 
 

@@ -64,9 +64,9 @@ class Engine:
 # What draws only once a gene is chosen.
 VIEWS = ("embedding", "violin", "dotplot", "heatmap", "matrix", "stacked", "volcano", "markers",
          "quality", "elbow", "density", "genes", "blend", "box", "ridge", "histogram", "sizes",
-         "tracks", "scatter", "highest")
+         "tracks", "scatter", "highest", "pair", "variable")
 SPREADS = ("violin", "box", "ridge", "histogram")
-NEED_GENES = ("violin", "box", "ridge", "histogram", "genes", "blend")
+NEED_GENES = ("violin", "box", "ridge", "histogram", "genes", "blend", "pair")
 
 
 def spec(view, **rest):
@@ -688,7 +688,7 @@ print(top["feature_id"][:20].to_list())
     def added(self, view, **more):
         """What there is to add to a plot, with the code each starts from."""
         one = spec(view, genes=["CST3"] if view in ("genes", "violin", "box", "ridge", "histogram") else
-                   ["CST3", "NKG7"] if view in ("blend", "dotplot", "heatmap", "matrix", "stacked") else [], **more)
+                   ["CST3", "NKG7"] if view in ("blend", "pair", "dotplot", "heatmap", "matrix", "stacked") else [], **more)
         listed = self.engine.ask("additions", spec=one)["additions"]
         return one, {a["name"]: {**a, "code": a["before"] + a["value"] + a["after"]} for a in listed}
 
@@ -716,7 +716,7 @@ print(top["feature_id"][:20].to_list())
     def test_what_is_offered_first_works(self):
         for view in ("embedding", "genes", "density", "blend", "violin", "box", "ridge", "histogram", "dotplot",
                      "heatmap", "matrix", "stacked", "volcano", "sizes", "scatter", "quality", "elbow", "markers",
-                     "tracks", "highest"):
+                     "tracks", "highest", "pair", "variable"):
             one, listed = self.added(view)
             plain = self.engine.ask("plot", spec=one)["png"]
             offered = [a for a in listed.values() if a["first"]]
@@ -1689,6 +1689,97 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertIsNone(ask("drop_order")["trajectory"])
         ask("order_cells", column="leiden", group="0")
         self.assertIsNone(ask("analyse", params=params)["trajectory"])
+
+    def test_a_tsne_is_added_to_the_analysis(self):
+        import anndata
+        import numpy as np
+
+        path = self.with_samples("tsne.h5ad", lambda i: "ab"[i % 2])
+        ask = functools.partial(self.engine.ask, data="tsne")
+        self.assertNotIn("X_tsne", ask("open", path=str(path))["embeddings"])
+        self.assertIn("Run the analysis first", self.engine.wait(
+            self.engine.post("add_tsne", data="tsne"))["error"])
+        ask("analyse", params=TUTORIAL)
+        names = ask("name", column="leiden", names={"0": "Kept"})
+        done = ask("add_tsne")
+        self.assertEqual(done["embeddings"][:3], ["X_umap", "X_tsne", "X_pca"])
+        # The rest of the analysis is as it was.
+        for key in ("cells", "names", "params", "can_compare"):
+            self.assertEqual(done[key], names[key], key)
+
+        # Those near each other among the components are so on the map (trustworthiness, of Venna and
+        # Kaski, as scikit-learn has it). Of scikit-learn's own for these cells, which scanpy
+        # runs, it is 0.9335.
+        saved = Path(self.folder.name) / "tsne-saved.h5ad"
+        ask("save_data", path=str(saved))
+        after = anndata.read_h5ad(saved)
+
+        def apart(places):
+            squares = (places ** 2).sum(1)
+            far = squares[:, None] + squares[None] - 2 * places @ places.T
+            np.fill_diagonal(far, np.inf)
+            return far
+
+        count, near = after.n_obs, 15
+        ranks = apart(np.asarray(after.obsm["X_pca"], float)).argsort(1).argsort(1) + 1
+        shown = apart(np.asarray(after.obsm["X_tsne"], float)).argsort(1)[:, :near]
+        beyond = np.maximum(np.take_along_axis(ranks, shown, 1) - near, 0).sum()
+        self.assertGreater(1 - 2 * beyond / (count * near * (2 * count - 3 * near - 1)), 0.93)
+
+        # The methods and the script have it, and the script makes the same.
+        self.assertIn("also laid out with t-SNE (van der Maaten and Hinton, 2008) from the components, by "
+                      "Euclidean distance and at a perplexity of 30.", " ".join(ask("methods")["paragraphs"]))
+        script = path.with_name("tsne.py")
+        ask("save_script", path=str(script), spec=spec("embedding", embedding="X_tsne"))
+        script.write_text(script.read_text("utf-8")
+                          + '\natlas.sink_h5ad("tsne-script.h5ad", overwrite=True)\n', "utf-8")
+        run = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                             cwd=self.folder.name)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        again = anndata.read_h5ad(path.with_name("tsne-script.h5ad"))
+        np.testing.assert_allclose(again.obsm["X_tsne"], after.obsm["X_tsne"], atol=1e-3)
+
+        # It stays with the analysis, also with other clusters, and is not of another one.
+        self.assertIn("X_tsne", ask("open", path=str(path))["embeddings"])
+        self.assertNotIn("X_tsne", ask("forget")["embeddings"])
+        self.assertIn("X_tsne", ask("bring_back")["embeddings"])
+        self.assertIn("X_tsne", ask("cluster", resolution=0.5)["embeddings"])
+        self.assertNotIn("X_tsne", ask("analyse", params={"batch": "donor", "metric": "cosine"})["embeddings"])
+        # That is of the corrected components.
+        ask("add_tsne")
+        self.assertIn('.tsne("X_pca_harmony", into="X_tsne", perplexity=30.0, metric="cosine", seed=0)',
+                      self.engine.progress[0]["code"])
+        self.assertIn("from the corrected components, by cosine distance", " ".join(ask("methods")["paragraphs"]))
+        ask("plot", spec=spec("variable"))
+
+    def test_the_variable_genes_are_those_the_analysis_went_by(self):
+        import anndata
+
+        copy = Path(self.folder.name) / "variable.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="variable")
+        ask("open", path=str(copy))
+        self.assertIn("Run the analysis first", self.engine.wait(
+            self.engine.post("plot", data="variable", spec=spec("variable")))["error"])
+        for flavor in ("seurat", "cell_ranger", "seurat_v3"):
+            ask("analyse", params={"flavor": flavor, "n_top_genes": 500})
+            plot = ask("plot", spec=spec("variable"))
+            layer, = plot["tooltips"]
+            genes = next(line for line in layer["lines"] if line["label"] == "Gene")
+            saved = copy.with_name("variable-saved.h5ad")
+            ask("save_data", path=str(saved))
+            table = anndata.read_h5ad(saved).var
+            values = "variances_norm" if flavor == "seurat_v3" else "dispersions_norm"
+            self.assertEqual(table["highly_variable"].sum(), 500)
+            shown = [genes["values"][code] for code in genes["codes"]]
+            self.assertEqual(set(shown), set(table.index[table[values].notna()]))
+            # The higher in the picture, the more variable, and those chosen are in their colour.
+            top = shown[min(range(len(shown)), key=lambda i: layer["targets"]["y"][i])]
+            self.assertEqual(top, table[values].idxmax())
+            scale = [o for s in plot["options"] for o in s["options"] if o["key"] == "x_trans"]
+            self.assertEqual(scale[0]["default"], "log10" if flavor == "seurat_v3" else None)
+            self.assertNotEqual(ask("plot", spec=spec("variable", tune={"x_trans": "identity"}))["png"]
+                                == plot["png"], flavor == "seurat_v3")
 
     def test_what_is_active_is_found_and_shown(self):
         import anndata
@@ -3053,9 +3144,9 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         folder.mkdir()
         head, lines = "", []
         for view in ("embedding", "heatmap", "density", "genes", "blend", "violin", "box", "ridge", "histogram", "sizes",
-                     "tracks", "scatter", "highest", "stacked"):
+                     "tracks", "scatter", "highest", "stacked", "pair", "variable"):
             for genes in (["CST3", "NKG7"], ["CST3"]):
-                if view == "blend" and len(genes) < 2:
+                if view in ("blend", "pair") and len(genes) < 2:
                     continue
                 to = folder / f"{view}{len(genes)}.py"
                 # Once in the usual colours and once in others.

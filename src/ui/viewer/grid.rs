@@ -8,6 +8,11 @@ const MOST: usize = 16;
 /// The cells of the grid a plot takes are kept with what was changed of it.
 const PLACE: [&str; 2] = ["grid_cols", "grid_rows"];
 
+/// The t-SNE, as the engine calls it. The analysis leaves it out, as it can take long, and it is
+/// made the first time it is wanted.
+const TSNE: &str = "X_tsne";
+const MAKES: &str = "Computed when first opened";
+
 /// Among what was changed of a plot, the size it was given. In a grid it has none.
 const SIZE: [&str; 2] = ["plot_width", "plot_height"];
 
@@ -19,6 +24,10 @@ pub(super) fn look_name(look: &Look) -> String {
     };
     let of = match look.view {
         View::Embedding => look.by.clone(),
+        // Only the last two are drawn.
+        View::Pair if look.genes.len() > 1 => {
+            Some(look.genes[look.genes.len() - 2..].join(" and "))
+        }
         view if view.takes_genes() && !look.genes.is_empty() => Some(look.genes.join(", ")),
         view if view.is_spread() => look.by.clone(),
         View::Volcano => match (&look.chosen, &look.against) {
@@ -594,16 +603,25 @@ impl Viewer {
 
     // -- the plots of the analysis ---------------------------------------------------
 
-    /// The embeddings there are, and the two an analysis makes, with whether each is there.
+    /// The embeddings there are, and those an analysis makes, with whether each is there.
     fn maps(info: &Info) -> Vec<(String, bool)> {
         let mut maps: Vec<(String, bool)> =
             info.embeddings.iter().map(|m| (m.clone(), true)).collect();
-        for name in ["X_umap", "X_pca"] {
+        for name in ["X_umap", TSNE, "X_pca"] {
             if !info.embeddings.iter().any(|m| m == name) {
                 maps.push((name.into(), false));
             }
         }
+        maps.sort_by_key(|(name, _)| {
+            let first = ["X_umap", TSNE, "X_pca"].iter().position(|m| m == name);
+            first.unwrap_or(3)
+        });
         maps
+    }
+
+    /// Whether a map is not there yet, and is made once it is asked for.
+    fn is_to_make(info: &Info, name: &str) -> bool {
+        name == TSNE && info.analysed && !info.embeddings.iter().any(|m| m == name)
     }
 
     /// The plots the settings of the analysis are judged by, as pictures in the bar under the
@@ -662,7 +680,9 @@ impl Viewer {
                 true => "Main axes of variation",
                 false => "Similar cells close together",
             };
-            let why = (!there).then_some("Run the analysis first");
+            let make = Self::is_to_make(info, &name);
+            let why = (!there && !make).then_some("Run the analysis first");
+            let says = if make { MAKES } else { says };
             button(
                 format!("view-{name}"),
                 map_icon(&name),
@@ -672,8 +692,10 @@ impl Viewer {
                 says,
                 why,
             )
-            .when(there, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| this.show_embedding(name.clone(), cx)))
+            .when(there || make, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick(View::Embedding, Some(name.clone()), false, cx)
+                }))
             })
             .into_any_element()
         });
@@ -685,6 +707,11 @@ impl Viewer {
             .children(plots)
             .children(maps)
             .into_any_element()
+    }
+
+    fn has_map(&self, name: &str) -> bool {
+        let info = self.info.as_ref();
+        info.is_some_and(|i| i.embeddings.iter().any(|m| m == name))
     }
 
     /// Whether the tab has no plot yet.
@@ -700,6 +727,19 @@ impl Viewer {
     /// Takes a plot from the list: in place of the one shown, or `beside` what is there.
     fn pick(&mut self, view: View, map: Option<String>, beside: bool, cx: &mut Context<Self>) {
         self.open = None;
+        let info = self.info.as_ref();
+        if let Some(name) = map
+            .clone()
+            .filter(|m| info.is_some_and(|i| Self::is_to_make(i, m)))
+        {
+            let then = move |this: &mut Self, cx: &mut Context<Self>| {
+                // Never asked for twice, whatever came of it.
+                if this.has_map(&name) {
+                    this.pick(view, map, beside, cx);
+                }
+            };
+            return self.make_tsne(then, cx);
+        }
         // One that cannot be drawn says why when it is tried.
         if !beside || self.is_empty() || !self.can_show(view) {
             self.filling = None;
@@ -888,6 +928,7 @@ impl Viewer {
                 };
                 let maps = maps.into_iter().map(|(name, there)| {
                     let icon = map_icon(&name);
+                    let make = Self::is_to_make(info, &name);
                     let title = clip(&embedding_label(&name), 18);
                     entry(
                         &name.clone(),
@@ -895,9 +936,11 @@ impl Viewer {
                         title,
                         View::Embedding,
                         Some(name),
-                        !there,
+                        !there && !make,
                     )
-                    .tooltip(tip(if there {
+                    .tooltip(tip(if make {
+                        MAKES
+                    } else if there {
                         View::Embedding.tip()
                     } else {
                         "Run the analysis first"
@@ -1123,9 +1166,11 @@ impl Viewer {
 }
 
 /// The picture of a map of the cells, by its name.
-fn map_icon(name: &str) -> &'static str {
+pub(super) fn map_icon(name: &str) -> &'static str {
     if name.contains("pca") {
         "pca"
+    } else if name.contains("tsne") {
+        "tsne"
     } else {
         "embedding"
     }

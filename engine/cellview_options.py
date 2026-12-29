@@ -21,6 +21,7 @@ ACCENT, INK = "#e4572e", "#1f1f1f"
 AXES = {
     "violin": "y", "box": "y", "ridge": "x", "histogram": "xy", "sizes": "y",
     "volcano": "xy", "conditions": "xy", "elbow": "xy", "scatter": "xy", "quality": "y", "highest": "y",
+    "pair": "xy", "variable": "xy",
 }
 MAPS = ("embedding", "density", "genes", "blend")
 SPREADS = ("violin", "box", "ridge", "histogram")
@@ -593,6 +594,16 @@ def options(view: str, facts: dict) -> list[dict]:
             switch("sides", "Densities beside"),
             switch("rug", "Ticks at the edges"),
         ],
+        "pair": [
+            size, alpha,
+            choice("trend", "Trend", (("lm", "Straight line"), ("loess", "Curve")),
+                   unset="None"),
+            switch("correlation", "Correlation"),
+            switch("contours", "Density contours"),
+            switch("rug", "Ticks at the edges"),
+            *([split] if columns else []),
+        ],
+        "variable": [size, alpha],
         "highest": [number("n", "Genes", 20, 2, 60, 1)],
     }["volcano" if view == "conditions" else view]
     if view in TABLES and not genes:
@@ -615,7 +626,7 @@ def options(view: str, facts: dict) -> list[dict]:
         layers = layers + [number("ncol", "Columns", None, 1, 12, 1, start=facts["ncol"])]
 
     # Which of the layers of the file the values are read from.
-    reads = view in ("genes", "blend") or (view in TABLES and genes) or (
+    reads = view in ("genes", "blend", "pair") or (view in TABLES and genes) or (
         view == "embedding" and facts["gene"]) or (view in SPREADS and genes)
     values = []
     if reads and len(facts["layers"]) > 1:
@@ -634,7 +645,11 @@ def options(view: str, facts: dict) -> list[dict]:
         scales.append(number("behind", "Component behind", 3, 1, facts["width"], 1))
     for a in axes:
         name = a.upper()
-        scales.append(choice(f"{a}_trans", f"{name} scale", TRANSFORMS, unset="Linear"))
+        if a == "x" and facts.get("counted"):
+            # Means of counts are drawn so from the start.
+            scales.append(choice("x_trans", "X scale", (("identity", "Linear"), *TRANSFORMS), "log10"))
+        else:
+            scales.append(choice(f"{a}_trans", f"{name} scale", TRANSFORMS, unset="Linear"))
         if view != "quality":
             scales += [bound(f"{a}_from", f"{name} from"), bound(f"{a}_to", f"{name} to")]
     if view in ("violin", "box", "histogram", "sizes", "shares"):
@@ -875,6 +890,8 @@ FIRST = {
     "shares": ("coord_flip", "theme_classic"),
     "scatter": ("geom_density_2d", "geom_smooth", "stat_cor", "geom_hline", "geom_vline", "scale_x_log10",
                 "scale_y_log10"),
+    "pair": ("geom_smooth", "geom_density_2d", "geom_hline", "geom_vline", "facet_wrap"),
+    "variable": ("geom_hline", "geom_vline", "scale_x_sqrt", "theme_classic"),
     "quality": ("geom_hline", "stat_summary", "scale_y_log10", "coord_flip"),
     "elbow": ("geom_vline", "geom_area", "scale_y_log10", "theme_classic"),
     "conditions": ("geom_hline", "geom_vline", "geom_rug", "annotate", "theme_classic"),
@@ -917,7 +934,7 @@ def to_add(view: str, shown: set[str] | None, facts: dict[str, str]) -> list[dic
         scale = re.match("scale_([a-z]+)_", name)
         if scale and shown is not None and scale[1] not in shown | {"x", "y"}:
             continue
-        if name == "geom_pwc" and view in (*MAPS, "scatter", "volcano", "elbow", "markers"):
+        if name == "geom_pwc" and view in (*MAPS, "scatter", "pair", "variable", "volcano", "elbow", "markers"):
             # It compares each two of what is along x, which are groups in other plots.
             continue
         before, _, rest = STARTS.get(name, "").format(**facts).partition("«")

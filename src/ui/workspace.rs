@@ -1648,6 +1648,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_tsne_is_made_when_it_is_wanted(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("tsne");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("tsne.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1100.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the cells", |s| s.leaving.is_some());
+        // There are no components to make it of yet, and pressing it does nothing.
+        click(cx, "view-X_tsne");
+        assert_eq!(seen(&view, cx).page, Some("cells"));
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "step-neighbours");
+        click(cx, "neighbors-more");
+        let changed = until(&view, cx, "the map", |_| true).params;
+
+        // Beside the map there is, from the list of plots.
+        click(cx, "tab-0");
+        let umap = until(&view, cx, "the map", |s| s.picture.is_some());
+        view.update(cx, |w, cx| {
+            w.active().update(cx, |tab, cx| tab.add_a_plot(cx))
+        });
+        cx.run_until_parked();
+        click(cx, "view-X_tsne");
+        let now = until(&view, cx, "both", |s| s.grid.len() == 2);
+        assert_eq!(now.error, None);
+        assert!(now.grid[1].contains("t-SNE"), "{:?}", now.grid);
+        // The clusters are the same, and so is what was being changed.
+        assert_eq!(now.groups, umap.groups);
+        assert!(changed.n_neighbors > 15.);
+        assert_eq!(now.params.n_neighbors, changed.n_neighbors);
+
+        // It is there from now on.
+        click(cx, "view-X_tsne");
+        let now = until(&view, cx, "the t-SNE", |s| s.view == View::Embedding);
+        assert_eq!(now.error, None);
+        assert!(now.drawn.contains("embedding:X_tsne"));
+        assert_ne!(now.picture, umap.picture);
+    }
+
+    #[gpui::test]
     fn a_run_is_compared_with_the_one_before(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;
@@ -1932,6 +1978,7 @@ mod tests {
             "view-tracks",
             "view-scatter",
             "view-highest",
+            "view-variable",
             "view-dotplot",
             "view-heatmap",
             "view-matrix",
@@ -2096,6 +2143,7 @@ mod tests {
             "view-histogram",
             "view-genes",
             "view-blend",
+            "view-pair",
         ] {
             click(cx, id);
             let now = until(&view, cx, id, |_| true);

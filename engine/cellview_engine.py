@@ -124,6 +124,10 @@ MOST_SHAPES = 40_000_000
 VARIABLE = (("variances_norm", True), ("highly_variable_rank", False),
             ("dispersions_norm", True), ("vst.variance.standardized", True),
             ("residual_variances", True), ("dispersions", True))
+# The t-SNE of the cells, under the name scanpy gives it.
+TSNE = "X_tsne"
+# The colours of the genes that were chosen as highly variable, and of the others.
+CHOSEN = {"true": "#e4572e", "false": "#bfbfbf"}
 # How long to wait, in seconds, for another window to let go of a file. One that was just closed
 # may still be drawing a plot.
 WAIT = 3
@@ -2346,6 +2350,38 @@ class Dataset:
         self._save(store)
         return self.info()
 
+    def _tsne_step(self) -> str:
+        """Laying the cells out with t-SNE, from the components and by the distance the neighbours of
+        the analysis were found by. It is this that runs, and that a saved script has."""
+        p = {**DEFAULTS, **self.params}
+        close = "X_pca_harmony" if p["batch"] else "X_pca"
+        apart = f", metric={quoted(p['metric'])}" if p["metric"] != DEFAULTS["metric"] else ""
+        return f'.tsne("{close}", into="{TSNE}", perplexity={self.tsne_perplexity()}{apart}, seed=0)'
+
+    def tsne_perplexity(self) -> float:
+        """As scanpy has it, and less where there are too few cells for that."""
+        return min(30.0, round((self.atlas.count_cells() - 1) / 3, 1))
+
+    def made_tsne(self) -> bool:
+        """Whether the t-SNE shown was made here. The one that came with a file is left as it is."""
+        def has(atlas) -> bool:
+            return any(e["name"] == TSNE for e in atlas.schema()["embeddings"])
+
+        return self.params is not None and has(self.atlas) and not has(self.raw)
+
+    def add_tsne(self, report) -> dict:
+        """Adds a t-SNE to the analysis shown, which stays as it is otherwise. It is made only when
+        it is asked for, as it can take longer than all the rest."""
+        if self.params is None:
+            raise Problem("Run the analysis first. A t-SNE is made of its components.")
+        if TSNE not in self.maps():
+            code = "plan = atlas" + self._tsne_step()
+            report("Computing the t-SNE", code=code)
+            store = self._run(self._planned([code], self.atlas), report, "Computing the t-SNE")
+            self._settle()
+            self._save(store)
+        return self.info()
+
     def _clusters_now(self):
         """The cluster of each cell in the analysis shown, which others are compared with."""
         if self.params is None or not self.has_graph():
@@ -3163,6 +3199,7 @@ class Dataset:
             "layers": [layer["name"] for layer in schema["layers"]],
             "layer": self.layer,
             "labels": bool(spec.get("labels")),
+            "counted": view == "variable" and self.params is not None and self._varies_by()[2],
             "arrows": bool(spec.get("arrows")),
             "tissue": self._is_tissue(spec),
             "cutoffs": view in ("scatter", "quality") and any(
@@ -3420,7 +3457,8 @@ class Dataset:
         return {"additions": tuning.to_add(view, shown, {
             "group": group or "column",
             "groups": repr(groups[0]["name"]) if groups else "'group'",
-            "label": "variable" if view in ("volcano", "markers", "highest") else group or "column",
+            "label": "variable" if view in ("volcano", "markers", "highest") else (
+                "Variable" if view == "variable" else group or "column"),
             "colors": ", ".join(repr(g["color"]) for g in groups) or "'#4c78a8', '#e4572e'",
         })}
 
@@ -3487,6 +3525,8 @@ class Dataset:
             return self.quality_figure(spec)
         if view == "scatter":
             return self.scatter_figure(spec)
+        if view == "variable":
+            return self.variable_figure(spec)
         if view == "highest":
             if self.counts is None:
                 raise Problem("This plot needs raw counts, and this file has none.")
@@ -3519,6 +3559,10 @@ class Dataset:
         # The groups in the colours they have among the cells.
         hues = [g["color"] for g in self.groups(group, spec.get("palette"))]
         colors = scale_fill_manual(hues)
+        if view == "pair":
+            if len(genes) < 2:
+                raise Problem("Search for two genes to see one against the other.")
+            return cl.xyplot(atlas, *genes[-2:], mapping=aes(color=group), **more) + scale_color_manual(hues)
         if view in SPREADS:
             keys = self._spread_of(genes, by)
             if not keys:
@@ -3635,6 +3679,28 @@ class Dataset:
                 plot += geom_hline(yintercept=float(value), **lines)
         plot = ramped(plot, spec, "color", default=SCATTER_RAMP)
         return plot + labs(x="Counts in a cell", y="Genes in a cell", color="Mitochondrial, %")
+
+    def _varies_by(self) -> tuple[str, str, bool]:
+        """The column variable genes were chosen by, what it is called, and whether their means are
+        of counts, which are too far apart to be shown as they are."""
+        if self.params is None:
+            raise Problem("Run the analysis first. It chooses the variable genes.")
+        if {**DEFAULTS, **self.params}["flavor"] == "seurat_v3":
+            return "variances_norm", "Standardised variance", True
+        return "dispersions_norm", "Normalised dispersion", False
+
+    def variable_figure(self, spec: dict):
+        """How much each gene varies against its mean, with those the analysis went by in colour."""
+        import cellestial as cl
+        from ggrust import aes, labs, layer_tooltips, scale_color_manual, scale_x_log10
+
+        column, name, counted = self._varies_by()
+        plot = cl.xyplot(self.shown, "means", column, mapping=aes(color="highly_variable"), axis=1, **{
+            "tooltips": layer_tooltips().line("Gene|@Variable"),
+            **tuning.arguments("variable", self.tuned(spec))})
+        plot += scale_color_manual(CHOSEN, breaks=list(CHOSEN), labels=["Highly variable", "Other genes"])
+        plot += labs(x="Mean expression", y=name, color="")
+        return plot + scale_x_log10() if counted else plot
 
     def quality_figure(self, spec: dict):
         """The three measures of a cell, with the cutoffs drawn across them."""
@@ -3871,6 +3937,8 @@ class Dataset:
             store = quoted(self.path.stem + "-analysis.cpx")
             out += ["", *self.steps({**DEFAULTS, **self.params})]
             out += [f"plan.sink_zarr({store}, overwrite=True)", f"atlas = cp.scan({store})"]
+            if self.made_tsne():
+                out.append("atlas = atlas" + self._tsne_step())
         if self.layer:
             out.append(f"atlas = atlas.with_default_layer({quoted(self.layer)})")
         out += [one["code"] for one in self.named.values()]
@@ -3993,6 +4061,14 @@ class Dataset:
             return [f"plot = cl.blend(atlas, {tuple(genes[-2:])!r}, {place}{more()})"]
         if view == "elbow":
             return [f"plot = cl.elbow(atlas{more()})"]
+        if view == "variable":
+            column, name, counted = self._varies_by()
+            return [f"plot = cl.xyplot(atlas, 'means', {column!r}, "
+                    f"mapping=ggrust.aes(color='highly_variable'), axis=1{more()})",
+                    f"plot += ggrust.scale_color_manual({CHOSEN!r}, breaks={list(CHOSEN)!r}, "
+                    "labels=['Highly variable', 'Other genes'])",
+                    f"plot += ggrust.labs(x='Mean expression', y={name!r}, color='')",
+                    *(["plot += ggrust.scale_x_log10()"] if counted else [])]
         if view == "highest":
             if self.params is None:
                 return [f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}){more()})"]
@@ -4006,6 +4082,12 @@ class Dataset:
         if view == "quality":
             return ["# The cells after filtering; the window shows them before it.",
                     f"plot = cl.violins(atlas, {list(METRICS)!r}{more()})"]
+        if view == "pair":
+            if len(genes) < 2:
+                raise Problem("Choose two genes first: there is no plot to write down yet.")
+            hues = palette or f" + ggrust.scale_color_manual({[g['color'] for g in self.groups(group)]!r})"
+            return [f"plot = cl.xyplot(atlas, {genes[-2]!r}, {genes[-1]!r}, "
+                    f"mapping=ggrust.aes(color={group!r}){more()}){hues}"]
         fills = written(spec.get("palette"), "groups", "fill")
         if not fills and group:
             fills = [g["color"] for g in self.groups(group)]
@@ -4538,6 +4620,8 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.analyse(request["params"], report)
     if op == "cluster":
         return data.cluster(request["resolution"], report)
+    if op == "add_tsne":
+        return data.add_tsne(report)
     if op == "name":
         return data.name_groups(request["column"], request["names"])
     if op == "pick":

@@ -489,6 +489,33 @@ impl Dataset {
         self.work("Finding clusters", "cluster", with, cx, then, after);
     }
 
+    /// Adds a t-SNE to the analysis there is.
+    pub fn add_tsne(
+        &mut self,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
+    ) {
+        if !self.idle() {
+            return;
+        }
+        // Settings being changed are no part of it.
+        let kept = self.known.params.clone();
+        let then = |this: &mut Self, value, cx: &mut Context<Self>| {
+            this.take(value)?;
+            this.known.params = kept;
+            this.look_ahead(cx);
+            Ok(())
+        };
+        self.work(
+            "Computing the t-SNE",
+            "add_tsne",
+            json!({}),
+            cx,
+            then,
+            after,
+        );
+    }
+
     /// Goes back to the file as it was opened. What was made of it is put away.
     pub fn forget(
         &mut self,
