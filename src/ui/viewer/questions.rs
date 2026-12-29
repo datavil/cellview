@@ -179,10 +179,20 @@ impl Viewer {
             .text_color(theme::ink())
             .tooltip(tip("What can follow the clusters"))
             .on_click(cx.listener(|this, _, _, cx| this.show_downstream(cx)))
-            .child(div().flex_1().child("Downstream analysis"))
-            .child(div().text_color(theme::muted()).child("›"));
+            .gap(px(11.))
+            .child(
+                // As wide as the marks of the steps, so that the name is under theirs.
+                div()
+                    .flex_none()
+                    .w(px(18.))
+                    .flex()
+                    .justify_center()
+                    .child(crate::icons::icon("active", 15., theme::ink())),
+            )
+            .child("Downstream analysis");
         let mut out = vec![div()
-            .pt(px(6.))
+            .mt(px(4.))
+            .pt(px(8.))
             .border_t_1()
             .border_color(theme::border())
             .child(way)
