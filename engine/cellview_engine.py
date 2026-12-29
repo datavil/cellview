@@ -2604,7 +2604,7 @@ class Dataset:
     def bring_back(self) -> dict:
         """Show the analysis again that was there before going back to the file."""
         if not self.can_bring_back():
-            raise Problem("There is no analysis to bring back. Run it again.")
+            raise Problem("There is no analysis to redo. Run it again.")
         self._change_places()
         return self.info()
 
@@ -2616,8 +2616,8 @@ class Dataset:
         """Said of what was made of the file after going back to it, and is not in the analysis."""
         if self.params is None or not self.aside:
             return []
-        return ["Names, groups, scores and the like made after going back to the file are kept with it. Go back "
-                "to the file to see them."]
+        return ["Names, groups, scores and the like made on the data as opened are kept with it. Undo the "
+                "analysis to see them."]
 
     def _change_places(self) -> None:
         """What is shown and what was put away change places. So names given to groups of the file
@@ -3432,7 +3432,7 @@ class Dataset:
                 and any(VELOCITIES.get(e["name"].lower()) == spec.get("embedding")
                         for e in self.raw.schema()["embeddings"])):
             raise Problem("The velocities in the file go with its own map of the cells, not with "
-                          "the one made here. Press Revert to file to draw them.")
+                          "the one made here. Press Undo analysis to draw them.")
 
     def refuse_faults(self, spec: dict) -> None:
         """What is saved has all that was typed, or is not saved."""

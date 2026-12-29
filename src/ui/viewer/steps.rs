@@ -342,7 +342,7 @@ impl Viewer {
             })
             .when(analysed, |d| {
                 d.child(
-                    secondary("forget", "Revert to file", "Undo the analysis, but keep it")
+                    secondary("forget", "Undo analysis", "Back to the data as opened")
                         .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
                 )
             })
@@ -350,8 +350,8 @@ impl Viewer {
                 d.child(
                     secondary(
                         "bring-back",
-                        "Restore analysis",
-                        "Bring back the last analysis",
+                        "Redo analysis",
+                        "Bring it back, without running it",
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
                 )

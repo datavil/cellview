@@ -50,7 +50,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   Samples can be corrected for with Harmony: choose the column that names them. That moves
   the map and the clusters, and leaves the values of the genes as they are.
   Numbers that name clusters or samples, as in `seurat_clusters`, are read as groups.
-  “Revert to file” shows the data as they were, and “Restore analysis” undoes that, with the
+  “Undo analysis” shows the data as they were, and “Redo analysis” brings it back, with the
   names, drawn groups, scores and splits. The analysis is kept for it until you run another.
   Variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
   by Euclidean or cosine distance, to match an analysis made elsewhere. “Reset” puts all settings back, once you changed any.

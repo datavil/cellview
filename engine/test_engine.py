@@ -1345,7 +1345,7 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertFalse(ask("analyse", params=TUTORIAL)["can_bring_back"])
         self.assertEqual(len(list(home.glob("analysis-*.cpx"))), 1)
         refused = self.engine.wait(self.engine.post("bring_back", data="undone"))
-        self.assertIn("no analysis to bring back", refused["error"])
+        self.assertIn("no analysis to redo", refused["error"])
 
     def test_a_file_is_open_in_one_window_at_a_time(self):
         copy = Path(self.folder.name) / "once.h5ad"
