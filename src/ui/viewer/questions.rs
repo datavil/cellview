@@ -170,6 +170,14 @@ impl Viewer {
             .into_any_element()
     }
 
+    /// Opens the page.
+    pub fn show_downstream(&mut self, cx: &mut Context<Self>) {
+        self.finish_editing(cx);
+        self.open = None;
+        self.reading = Some(behind::Page::Questions);
+        cx.notify();
+    }
+
     /// The page, in the place of the plot.
     pub(super) fn questions(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let cards = Question::ALL.map(|q| self.question_card(q, cx));

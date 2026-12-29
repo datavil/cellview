@@ -266,6 +266,43 @@ impl Viewer {
         window.focus(&self.focus);
     }
 
+    /// Puts the plot on the clipboard as it is shown, sharp enough for print.
+    pub fn copy_plot(&mut self, cx: &mut Context<Self>) {
+        self.open = None;
+        cx.notify();
+        let ready = self.info.is_some() && self.busy.is_none() && !self.is_empty();
+        if !ready || self.nothing_to_save(cx) {
+            return;
+        }
+        let Some((width, height)) = self.picture.as_ref().map(|p| (p.width, p.height)) else {
+            return;
+        };
+        let mut choice = Choice::new(theme::dark());
+        (choice.width, choice.height) = (f64::from(width) / LAID_OUT, f64::from(height) / LAID_OUT);
+        let longest = choice.width.max(choice.height) * f64::from(choice.resolution);
+        let with = json!({
+            "spec": self.export_spec(&choice, cx),
+            "export": choice.to_engine(),
+            "longest": longest.round(),
+        });
+        self.ask_soon("preview_export", with, cx, |this, answer, cx| {
+            let bytes = match answer {
+                Ok(value) => png_of(&value).map_err(|e| e.to_string()),
+                Err(f) if f.stopped => return,
+                Err(f) => Err(f.error),
+            };
+            match bytes {
+                Ok(bytes) => {
+                    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes);
+                    cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                    this.error = None;
+                }
+                Err(e) => this.error = Some(e.into()),
+            }
+            cx.notify();
+        });
+    }
+
     pub(super) fn stop_exporting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
         self.forget_export();
@@ -696,10 +733,15 @@ fn checked(place: Bounds<Pixels>, window: &mut Window) {
     }
 }
 
-fn painted_from(value: &Value) -> anyhow::Result<Arc<RenderImage>> {
+/// The file the engine drew.
+fn png_of(value: &Value) -> anyhow::Result<Vec<u8>> {
     use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(value["png"].as_str().unwrap_or_default())?;
+    let text = value["png"].as_str().unwrap_or_default();
+    Ok(base64::engine::general_purpose::STANDARD.decode(text)?)
+}
+
+fn painted_from(value: &Value) -> anyhow::Result<Arc<RenderImage>> {
+    let bytes = png_of(value)?;
     let mut image = image::load_from_memory(&bytes)?.into_rgba8();
     // gpui paints blue first.
     for pixel in image.chunks_exact_mut(4) {

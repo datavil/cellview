@@ -44,7 +44,14 @@ actions!(
         HideOthers,
         ShowAll,
         SavePlot,
+        CopyPlot,
         SaveData,
+        SaveMarkers,
+        SaveScript,
+        About,
+        ReadGuide,
+        ReportProblem,
+        Downstream,
         Analyse,
         Find,
         AddToPlot,
@@ -70,6 +77,8 @@ pub struct ShowPlot(pub View);
 /// The bar at the top, which has the menus and the tabs. A tab's own part of the window begins
 /// under it.
 pub const TOP: f32 = 40.;
+/// Where the guide is, and where problems are reported.
+const HOME_PAGE: &str = "https://github.com/datavil/cellview";
 /// Room at its left for a Mac's window buttons.
 const LIGHTS: f32 = if cfg!(target_os = "macos") { 82. } else { 12. };
 
@@ -97,6 +106,7 @@ pub fn bind_keys(cx: &mut App) {
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("alt-f4", Quit, None),
         KeyBinding::new("secondary-s", SavePlot, None),
+        KeyBinding::new("secondary-shift-c", CopyPlot, None),
         KeyBinding::new("secondary-shift-s", SaveData, None),
         KeyBinding::new("secondary-r", Analyse, None),
         KeyBinding::new("secondary-f", Find, None),
@@ -131,6 +141,8 @@ pub fn bind_keys(cx: &mut App) {
     ]);
     cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
     cx.on_action(|_: &NewWindow, cx: &mut App| cx.defer(|cx| crate::open_window(None, false, cx)));
+    cx.on_action(|_: &ReadGuide, cx: &mut App| cx.open_url(&format!("{HOME_PAGE}#readme")));
+    cx.on_action(|_: &ReportProblem, cx: &mut App| cx.open_url(&format!("{HOME_PAGE}/issues/new")));
     cx.on_action(|_: &HideApp, cx: &mut App| cx.hide());
     cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
@@ -144,6 +156,8 @@ pub fn menus() -> Vec<Menu> {
         Menu {
             name: "cellview".into(),
             items: vec![
+                MenuItem::action("About cellview", About),
+                MenuItem::separator(),
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
                 MenuItem::action("Hide cellview", HideApp),
@@ -162,6 +176,8 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Export Plot…", SavePlot),
                 MenuItem::action("Save Data…", SaveData),
+                MenuItem::action("Save Marker Genes…", SaveMarkers),
+                MenuItem::action("Save Python Script…", SaveScript),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
             ],
@@ -174,17 +190,26 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
                 MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
                 MenuItem::separator(),
+                MenuItem::action("Copy Plot", CopyPlot),
+                MenuItem::separator(),
                 MenuItem::action("Find a Gene", Find),
                 MenuItem::action("Add to the Plot…", AddToPlot),
             ],
         },
         Menu {
-            name: "Cells".into(),
+            name: "Analysis".into(),
             items: vec![
                 MenuItem::action("Run the Analysis", Analyse),
                 MenuItem::separator(),
-                MenuItem::action("Embedding", ShowPlot(View::Embedding)),
-            ]
+                MenuItem::action("Downstream Analysis", Downstream),
+            ],
+        },
+        Menu {
+            name: "Plot".into(),
+            items: vec![MenuItem::action(
+                View::Embedding.label(),
+                ShowPlot(View::Embedding),
+            )]
             .into_iter()
             .chain(KINDS.iter().map(|(title, views)| {
                 MenuItem::submenu(Menu {
@@ -240,6 +265,13 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Next Tab", NextTab),
                 MenuItem::action("Previous Tab", PreviousTab),
+            ],
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("cellview Guide", ReadGuide),
+                MenuItem::action("Report a Problem…", ReportProblem),
             ],
         },
     ]
@@ -855,8 +887,8 @@ impl Workspace {
         let panel = front.read(cx).has_panel();
         let menus = front.update(cx, |tab, cx| tab.toolbar(cx).into_any_element());
         let side = if panel { theme::side_width() } else { 0. };
-        // What is open is said where that leaves the tabs enough room.
-        let roomy = f32::from(window.viewport_size().width) - side > 640.;
+        // What is open is said here only while the panel, which says it too, is hidden.
+        let roomy = !panel && f32::from(window.viewport_size().width) > 640.;
         let origin = self.set.read(cx).known().origin.as_ref();
         let name = origin.filter(|_| roomy).map(|o| clip(&origin_name(o), 28));
         div()
@@ -936,18 +968,19 @@ impl Workspace {
             }))
             .child(self.sidebar_button(cx))
             .child(self.theme_button(cx))
-            .child(
-                div()
-                    .flex_none()
-                    .mb(px(6.))
-                    .px(px(7.))
-                    .py(px(3.))
-                    .text_size(px(10.5))
-                    .text_color(theme::faint())
-                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
-            )
+            // On a Mac it is in About cellview, in the menu bar.
             .when(cfg!(not(target_os = "macos")), |d| {
-                d.children(window_buttons(window))
+                d.child(
+                    div()
+                        .flex_none()
+                        .mb(px(6.))
+                        .px(px(7.))
+                        .py(px(3.))
+                        .text_size(px(10.5))
+                        .text_color(theme::faint())
+                        .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                )
+                .children(window_buttons(window))
             })
     }
 
@@ -1274,6 +1307,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleDark, _, cx| this.toggle_theme(cx)))
             .on_action(cx.listener(|this, _: &TogglePanel, _, cx| this.toggle_panel(cx)))
             .on_action(cx.listener(|this, _: &AdjustPlot, _, cx| this.toggle_sidebar(cx)))
+            .on_action(|_: &About, window, cx| {
+                let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+                // It has one button, and nothing follows from it.
+                drop(window.prompt(
+                    gpui::PromptLevel::Info,
+                    "cellview",
+                    Some(version),
+                    &["Close"],
+                    cx,
+                ));
+            })
             // Without data these have nothing to act on, and the menu bar shows them grey.
             .when(self.active().read(cx).is_ready(), |d| {
                 d.on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
@@ -1283,6 +1327,16 @@ impl Render for Workspace {
                     }))
                     .on_action(cx.listener(|this, _: &SavePlot, window, cx| {
                         this.active().update(cx, |tab, cx| tab.export(window, cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &CopyPlot, _, cx| {
+                        this.active().update(cx, |tab, cx| tab.copy_plot(cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &SaveScript, _, cx| {
+                        this.active().update(cx, |tab, cx| tab.save_script(cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &Downstream, window, cx| {
+                        this.analyse_in_front(window, cx);
+                        this.analysis.update(cx, |tab, cx| tab.show_downstream(cx))
                     }))
                     .on_action(cx.listener(|this, _: &SaveData, _, cx| {
                         this.active()
@@ -1313,6 +1367,11 @@ impl Render for Workspace {
                     .on_action(
                         cx.listener(|this, a: &ShowPlot, window, cx| this.show(a.0, window, cx)),
                     )
+            })
+            .when(self.active().read(cx).can_save_markers(), |d| {
+                d.on_action(cx.listener(|this, _: &SaveMarkers, _, cx| {
+                    this.active().update(cx, |tab, cx| tab.save_markers(cx))
+                }))
             })
             .on_action(|_: &ToggleFullScreen, window, _| window.toggle_fullscreen())
             .on_action(|_: &Minimize, window, _| window.minimize_window())
@@ -1645,6 +1704,16 @@ mod tests {
         let now = until(&view, cx, "it to be gone", |s| s.page.is_none());
         assert_eq!((now.params.resolution, now.error), (1.1, None));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn the_version_is_told_from_the_menu_bar(cx: &mut TestAppContext) {
+        let (_, cx) = open(cx);
+        assert!(!cx.has_pending_prompt());
+        cx.dispatch_action(About);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Close");
+        assert!(!cx.has_pending_prompt());
     }
 
     #[gpui::test]
@@ -2507,6 +2576,31 @@ mod tests {
             click(cx, id);
             last = until(&view, cx, id, |s| s.picture != last.picture);
         }
+
+        // Copied, it is a picture of the same shape and larger, and nothing in the window changes.
+        cx.simulate_keystrokes("secondary-shift-c");
+        let mut copied = None;
+        for _ in 0..600 {
+            copied = cx.update(|_, cx| cx.read_from_clipboard());
+            if copied.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            cx.run_until_parked();
+        }
+        let copied = copied.expect("a copy").into_entries().next();
+        let Some(gpui::ClipboardEntry::Image(copied)) = copied else {
+            panic!("no picture was copied");
+        };
+        let copied = image::load_from_memory(&copied.bytes).unwrap();
+        let (across, down) = view.read_with(cx, |w, cx| w.active().read(cx).picture_size());
+        let (wide, high) = (copied.width() as f32, copied.height() as f32);
+        assert!(
+            (wide.max(high) - across.max(down) / 96. * 300.).abs() < 3.,
+            "{wide} {high}"
+        );
+        assert!((wide / high - across / down).abs() < 0.01, "{wide} {high}");
+        assert_eq!(seen(&view, cx).error, None);
 
         // A group stands out when pressed, and no longer when pressed again.
         click(cx, "group-1");

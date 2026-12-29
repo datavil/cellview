@@ -2034,7 +2034,7 @@ impl Viewer {
         true
     }
 
-    fn save_script(&mut self, cx: &mut Context<Self>) {
+    pub fn save_script(&mut self, cx: &mut Context<Self>) {
         if self.nothing_to_save(cx) {
             return;
         }
@@ -2054,7 +2054,11 @@ impl Viewer {
         });
     }
 
-    fn save_markers(&mut self, cx: &mut Context<Self>) {
+    pub fn can_save_markers(&self) -> bool {
+        self.can_show(View::Markers) && self.busy.is_none()
+    }
+
+    pub fn save_markers(&mut self, cx: &mut Context<Self>) {
         let Some(column) = self.grouping.clone() else {
             return;
         };
@@ -2500,6 +2504,9 @@ impl Viewer {
                     .into_any_element(),
             );
         }
+        let copy = item("plot-copy", "Copy", false)
+            .child(keys("⇧⌘C"))
+            .on_click(cx.listener(|this, _, _, cx| this.copy_plot(cx)));
         let export = item("plot-export", "Export…", false)
             .child(keys("⌘S"))
             .on_click(cx.listener(|this, _, window, cx| this.export(window, cx)));
@@ -2507,7 +2514,7 @@ impl Viewer {
             first,
             look,
             self.reset_item(cx),
-            vec![export.into_any_element()],
+            vec![copy.into_any_element(), export.into_any_element()],
         ];
         menu(250.)
             .relative()
@@ -2644,6 +2651,11 @@ impl Viewer {
         menu(250.)
             .child(heading("PLOT"))
             .child(
+                item("copy-plot", "Copy the plot", false)
+                    .child(keys("⇧⌘C"))
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_plot(cx))),
+            )
+            .child(
                 item("save-plot", "Export the plot…", false)
                     .child(keys("⌘S"))
                     .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
@@ -2674,8 +2686,9 @@ impl Viewer {
                 },
             )
             .child(divide())
+            .child(heading("CODE"))
             .child(
-                item("save-script", "All of it as Python…", false)
+                item("save-script", "Python script…", false)
                     .on_click(cx.listener(|this, _, _, cx| this.save_script(cx))),
             )
     }
@@ -5677,6 +5690,13 @@ impl Viewer {
     pub fn fail(&mut self, why: &'static str, cx: &mut Context<Self>) {
         self.error = Some(why.into());
         cx.notify();
+    }
+
+    /// How large the plot is in the window.
+    pub fn picture_size(&self) -> (f32, f32) {
+        self.picture
+            .as_ref()
+            .map_or((0., 0.), |p| (p.width, p.height))
     }
 
     /// What the tests look at, in one line.

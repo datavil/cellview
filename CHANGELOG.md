@@ -32,6 +32,7 @@ a file open in one window at a time, which comes to the front when the file is o
 the cells put in order along a trajectory from the group it starts with, under “Further analysis”, and
 the pathways and regulators that are active in each group, told by the genes of PROGENy and CollecTRI, and
 one bar at the top for the menus and the tabs, with the button of each panel on its side, and
+copying a plot to paste it elsewhere, and
 a card to export a plot from in seven formats, at the size, resolution and background you set, with a picture of it, and
 the steps of the analysis as a list, each with its settings, what came of it and whether it is to be run again, apart from the plots, and
 “Filtering”, where the cutoffs are lines to drag, with the cells they would leave out counted by reason and

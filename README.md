@@ -158,6 +158,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   cluster to name it. The names are in a column of their own, `annotation`, and the clusters stay as
   they were found. Those of a second column are in `<column>_annotation`. A file that has a column
   of that name keeps it, and the new names are in `annotation_2`.
+- **Copies the plot** with `⇧⌘C`, or from the menu of a right-click on it, to paste into slides or a message.
 - **Exports the plot** with `⌘S`, or from the menu of a right-click on it: PNG, JPEG, TIFF, SVG, PDF, an HTML
   page that says what a mark is under the pointer, or, under “Advanced”, a `.ggrs` that ggrust opens again. Set its size in pixels,
   mm, cm or inches, the resolution, light or dark colours, a transparent background and the quality of a JPEG,
@@ -195,6 +196,7 @@ samples, models and tables of genes to download do.
 | `⌘L` | add a layer, a scale or a theme to the plot |
 | `⌘R` | run the analysis |
 | `⌘S` `⇧⌘S` | export the plot, save the data |
+| `⇧⌘C` | copy the plot |
 | `⌥⌘1` to `⌥⌘9`, `⌥⌘0` | embedding, violin, dots, heatmap, matrix, stacked, volcano, markers, quality; add a plot |
 | `⌘0` `⌘=` `⌘-` | reset the view, zoom in, zoom out |
 | `⇧⌘D` `⇧⌘L` | dark or light, show or hide the left panel |
