@@ -103,6 +103,8 @@ Every file says at its head what it is for. Beyond that:
 - The methods text is written in `engine/cellview_methods.py` from what was run and what came of it, never from the
   settings in the panel. A new step or setting needs its words there and in its test, and what cannot be known is
   said in `left`. A work it cites is in `WORKS`: check its DOI.
+- What a run of all the steps took is `cost`, kept with it in `analysis.json`. The memory is that of the whole engine, as the
+  system counts it from the start of the run (`peak_memory`); Windows has none.
 - Two runs are told apart by `_differences`, which has a line for each setting. A new setting needs one, or a run
   with it is taken for the same and the one before is not kept.
 - Colours of groups come from `groups()` in the engine, so the panel and plots agree.

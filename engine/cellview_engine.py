@@ -571,6 +571,8 @@ class Dataset:
         self.counts = self._first("counts", COUNTED)
         # The counts the analysis shown started from, which may be others than one would now.
         self.began = self.counts
+        # How long the analysis took, and the most memory meanwhile.
+        self.cost: dict | None = None
         self._note_kinds()
         self.raw, self.numbered = self._number_groups(self.raw)
         self.atlas = self.raw
@@ -881,6 +883,7 @@ class Dataset:
 
         self.atlas, self.params, self.store = self.raw, None, state.get("store")
         self.began = self.counts
+        self.cost = state.get("cost")
         self.names = state.get("names", {})
         self.picked = state.get("picked", {})
         self.scores = state.get("scores", {})
@@ -927,7 +930,7 @@ class Dataset:
     def _kept(self) -> dict:
         """All there is to keep of what is shown."""
         return {"store": self.store, "counts": self.began, "from_raw": self.from_raw,
-                "params": self.params, "names": self.names,
+                "params": self.params, "cost": self.cost, "names": self.names,
                 "picked": self.picked, "splits": self.splits, "scores": self.scores,
                 "trajectory": self.trajectory, "activity": self.activity}
 
@@ -1807,6 +1810,7 @@ class Dataset:
             "layer": self.layer,
             "layer_kind": self.layer_says,
             "analysed": self.params is not None,
+            "cost": self.cost if self.params is not None else None,
             "can_bring_back": self.can_bring_back(),
             "can_compare": self.can_compare(),
             "has_counts": self.counts is not None,
@@ -2312,6 +2316,8 @@ class Dataset:
 
     def analyse(self, params: dict, report) -> dict:
         report("Checking the cells")
+        began = time.monotonic()
+        peak = peak_memory()
         plan, p, code = self.plan(params)
         doublets = "doublets, " if p["doublets"] is not None and self.counts is not None else ""
         batch = "batch correction, " if p["batch"] else ""
@@ -2334,6 +2340,7 @@ class Dataset:
         # another.
         self.splits, self.trajectory = {}, None
         self._settle()
+        self.cost = {"seconds": time.monotonic() - began, "memory": peak()}
         self._save(store)
         return self.info()
 
@@ -4326,6 +4333,33 @@ def squeezed(view: str, plot) -> bool | None:
     if columns == rows == 1:
         return None
     return columns != rows or not hasattr(plot, "figures")
+
+
+def peak_memory():
+    """Starts to watch how much memory the engine takes. What it gives says the most there was since
+    then, in bytes, as the system counted it, or None where it does not tell."""
+    if sys.platform == "darwin":
+        import ctypes
+
+        system, told = ctypes.CDLL(None), (ctypes.c_uint64 * 64)()
+
+        def most() -> int | None:
+            # `ri_interval_max_phys_footprint` of `rusage_info_v4`: what Activity Monitor calls memory.
+            failed = system.proc_pid_rusage(os.getpid(), 4, ctypes.byref(told))
+            return None if failed else told[35] or None
+
+        reset = getattr(system, "proc_reset_footprint_interval", None)
+        return most if reset is not None and reset(os.getpid()) == 0 else lambda: None
+    try:
+        Path("/proc/self/clear_refs").write_text("5")
+    except OSError:
+        return lambda: None
+
+    def most() -> int | None:
+        found = re.search(r"VmHWM:\s*(\d+) kB", Path("/proc/self/status").read_text())
+        return int(found[1]) * 1024 if found else None
+
+    return most
 
 
 def columns_for(panels: int) -> int:

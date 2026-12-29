@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -2886,6 +2887,39 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         alone = cp.scan(path).scrublet(
             layer="counts", batch_key="donor", expected_doublet_rate=0.05, seed=0)
         self.assertEqual(found, alone.pull("predicted_doublet").sum())
+
+    def test_an_analysis_says_what_it_took(self):
+        copy = Path(self.folder.name) / "cost.h5ad"
+        copy.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="cost")
+        self.assertIsNone(ask("open", path=str(copy))["cost"])
+        start = time.monotonic()
+        cost = ask("analyse", params=TUTORIAL)["cost"]
+        took = time.monotonic() - start
+        # The answer takes a moment more, to say what there is now.
+        self.assertTrue(took / 4 < cost["seconds"] <= took, (cost, took))
+        if sys.platform != "win32":
+            # Python with Cytoplex alone has more than the one, and these data need less than the other.
+            self.assertTrue(1e8 < cost["memory"] < 8e9, cost)
+        # It is of the run of all the steps, and there again with the file.
+        self.assertEqual(ask("cluster", resolution=0.4)["cost"], cost)
+        self.assertEqual(ask("open", path=str(copy))["cost"], cost)
+        self.assertIsNone(ask("forget")["cost"])
+        self.assertEqual(ask("bring_back")["cost"], cost)
+
+    def test_the_peak_of_memory_is_the_one_since_it_was_asked_for(self):
+        import cellview_engine
+        import numpy as np
+
+        if sys.platform == "win32":
+            self.assertIsNone(cellview_engine.peak_memory()())
+            return
+        peak = cellview_engine.peak_memory()
+        before = peak()
+        held = np.ones(50_000_000)
+        self.assertAlmostEqual(peak() - before, held.nbytes, delta=5e7)
+        del held
+        self.assertGreater(peak() - before, 3e8)
 
     def test_a_run_is_compared_with_the_one_before(self):
         import cytoplex as cp

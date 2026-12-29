@@ -1642,10 +1642,12 @@ mod tests {
         until(&view, cx, "the suggested ones", |s| s.leaving > Some(0));
 
         // After the analysis its map is shown, and the step is still there to go back to.
+        assert!(cx.debug_bounds("cost").is_none());
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| {
             s.groups.len() > 1 && s.picture.is_some()
         });
+        assert!(cx.debug_bounds("cost").is_some());
         click(cx, "step-filtering");
         until(&view, cx, "the cells again", |s| s.leaving > Some(0));
     }

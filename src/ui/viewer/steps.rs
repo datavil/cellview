@@ -1,8 +1,9 @@
 //! The steps of the analysis, listed in the panel in the order they are run. Each says how it
 //! stands, and opens to its settings and to what they are judged by over the view.
 
-use super::behind::Page;
+use super::behind::{bytes, Page};
 use super::*;
+use crate::data::duration;
 
 /// The steps in their order, as parts of the panel.
 const STEPS: [Part; 6] = [
@@ -169,6 +170,18 @@ impl Viewer {
             ));
         }
         out.push(self.run_part(info, cx));
+        out.extend(info.cost.as_ref().map(|cost| {
+            let memory = cost.memory.map(|n| format!(" · {} peak memory", bytes(n)));
+            div()
+                .id("cost")
+                .debug_selector(|| "cost".into())
+                .pt(px(8.))
+                .text_size(px(11.))
+                .text_color(theme::muted())
+                .tooltip(tip("The last run of all the steps"))
+                .child(duration(cost.seconds) + &memory.unwrap_or_default())
+                .into_any_element()
+        }));
         out
     }
 

@@ -27,6 +27,9 @@ pub struct Info {
     pub layer_kind: String,
     /// Whether the analysis was made here.
     pub analysed: bool,
+    /// What the analysis took. Those of a cellview that did not measure it have none.
+    #[serde(default)]
+    pub cost: Option<Cost>,
     /// Whether there is an analysis to show again, after going back to the file.
     pub can_bring_back: bool,
     /// Whether the run this one took the place of is kept, to compare them.
@@ -1393,6 +1396,24 @@ impl Tips {
 }
 
 /// 4779 as 4,779: the counts are easier to size up at a glance.
+/// How long an analysis took, and the most memory the engine had meanwhile, in bytes.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Cost {
+    pub seconds: f64,
+    pub memory: Option<f64>,
+}
+
+/// So long, as it is said at a glance.
+pub fn duration(seconds: f64) -> String {
+    let whole = seconds.round() as u64;
+    match whole {
+        _ if seconds < 9.95 => format!("{seconds:.1} s"),
+        0..60 => format!("{whole} s"),
+        60..3600 => format!("{} min {} s", whole / 60, whole % 60),
+        _ => format!("{} h {} min", whole / 3600, whole % 3600 / 60),
+    }
+}
+
 pub fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -1601,6 +1622,20 @@ mod tests {
             (0.4, None, None)
         );
         assert_eq!((&*read.flavor, &*read.metric), ("seurat", "euclidean"));
+    }
+
+    #[test]
+    fn a_time_is_said_as_people_say_it() {
+        for (seconds, said) in [
+            (0.34, "0.3 s"),
+            (9.96, "10 s"),
+            (59.4, "59 s"),
+            (59.6, "1 min 0 s"),
+            (133., "2 min 13 s"),
+            (3870., "1 h 4 min"),
+        ] {
+            assert_eq!(duration(seconds), said);
+        }
     }
 
     #[test]
