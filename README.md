@@ -91,6 +91,9 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
 - **Pages**: whatever a map was coloured by stays a page of it. The dots under the plot stand
   for them, and the arrows, or `←` and `→`, turn from one to the next. The cells stay in place from page to page. A volcano plot has a
   page for each group.
+- **3D**: a map of three components or more, such as a 3D UMAP in the file or the PCA, is drawn in depth by
+  the cube over it. Drag to turn it, and double-click to go back. Names, contours and what is
+  said of a cell under the pointer are only on a flat map.
 - **Shares of samples**: how much of each sample each group is, as bars. The Adjust panel says
   which column holds the samples, and sets their conditions side by side.
 - **Suggested cell types**: under Groups, choose the tissue your sample came from, and each cluster

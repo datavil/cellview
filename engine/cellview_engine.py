@@ -2849,7 +2849,10 @@ class Dataset:
         def around(one) -> list[float]:
             """What is left of, over, right of and under the panels, where they fill their
             room: one with the same unit both ways is in the middle of it."""
-            boxes = [panel["box"] for panel in (one + coord_cartesian()).panels()]
+            with warnings.catch_warnings():
+                # A map in 3D is measured flat, which leaves its depth out and says so.
+                warnings.simplefilter("ignore")
+                boxes = [panel["box"] for panel in (one + coord_cartesian()).panels()]
             return [min(b[0] for b in boxes), min(b[1] for b in boxes),
                     width - max(b[0] + b[2] for b in boxes), height - max(b[1] + b[3] for b in boxes)]
 
@@ -3340,8 +3343,9 @@ class Dataset:
     @staticmethod
     def key_of(spec: dict) -> str:
         keep = {k: v for k, v in spec.items() if k not in ("width", "height", "scale", "path", "beside")}
-        # Tooltips are no part of the picture.
-        keep["tune"] = {k: v for k, v in (spec.get("tune") or {}).items() if not k.startswith("tip")}
+        # Tooltips are no part of the picture, and `figure` turns a map in 3D once it is made.
+        keep["tune"] = {k: v for k, v in (spec.get("tune") or {}).items()
+                        if not k.startswith("tip") and k not in ("turn", "tilt")}
         return json.dumps(keep, sort_keys=True)
 
     def sound(self, spec: dict) -> tuple[dict, dict[str, str]]:
@@ -3355,7 +3359,9 @@ class Dataset:
             return spec, {}
         key = self.key_of(spec)
         if key in self.sounded:
-            return self.sounded[key]
+            before, trouble = self.sounded[key]
+            left = [k for k in typed if k not in before["tune"]]
+            return {**spec, "tune": {k: v for k, v in tune.items() if k not in left}}, trouble
 
         def without(*keys) -> dict:
             return {**spec, "tune": {k: v for k, v in tune.items() if k not in keys}}
@@ -3434,6 +3440,15 @@ class Dataset:
                 raise Problem(f"What was typed for the plot does not work: {'. '.join(trouble.values())}")
 
     def figure(self, spec: dict):
+        """A plot, from those kept where it can be. A map in 3D is turned as it is dragged, which
+        has to be quick, so it is kept and only seen from elsewhere."""
+        plot, tune = self._figure(spec), spec.get("tune") or {}
+        if spec["view"] != "embedding" or not tune.get("depth") or "coord_" in tune.get("layers", ""):
+            return plot
+        tune = self.tuned(spec)
+        return plot + tuning.seen_from(tune).on(plot) if tune.get("depth") else plot
+
+    def _figure(self, spec: dict):
         key = self.key_of(spec)
         if key in self.plots:
             self.plots.move_to_end(key)
@@ -3573,12 +3588,13 @@ class Dataset:
         from ggrust import scale_color_manual
 
         grouped = by is not None and self._groups_things(by)
-        name, options = spec["embedding"], self._axes(spec)
-        tune = self.tuned(spec)
+        name, tune = spec["embedding"], self.tuned(spec)
+        options = {} if tune.get("depth") else self._axes(spec)
         atlas = self.read_from(tune)
         told = tuning.arguments(spec["view"], tune)
         if grouped:
-            options["legend_ondata"] = bool(spec.get("labels")) and tune.get("names", True)
+            named = spec.get("labels") and tune.get("names", True) and not tune.get("depth")
+            options["legend_ondata"] = bool(named)
             if spec.get("dark"):
                 options |= {"ondata_color": "#ffffff", "halo_color": PAGE}
         options |= told
@@ -3936,9 +3952,9 @@ class Dataset:
         if view == "embedding":
             name = spec["embedding"]
             short = {"X_umap": "umap", "X_pca": "pca", "X_tsne": "tsne"}.get(name)
-            named = spec.get("labels") and tune.get("names", True)
+            named = spec.get("labels") and tune.get("names", True) and not tune.get("depth")
             options = {"legend_ondata": True} if named else {}
-            options |= {"axis_type": "arrow"} if spec.get("arrows") else {}
+            options |= {"axis_type": "arrow"} if spec.get("arrows") and not tune.get("depth") else {}
             options = more(**options)
             if short:
                 out = [f"plot = cl.{short}(atlas, {by!r}{options})"]

@@ -760,6 +760,69 @@ print(top["feature_id"][:20].to_list())
         self.assertIn("more than a picture can hold", self.troubles(out)["layers"])
         self.assertEqual(out["png"], self.engine.ask("plot", spec=spec("embedding"))["png"])
 
+    def test_a_map_of_three_components_is_drawn_in_depth(self):
+        import anndata
+        import numpy as np
+
+        data = anndata.read_h5ad(SAMPLE)[:300].copy()
+        place = np.random.default_rng(0).normal(size=(300, 4))
+        data.obsm["X_umap"], data.obsm["X_umap_3d"] = place[:, :2], place[:, :3]
+        data.obsm["X_wide"], data.obsm["spatial"] = place, place[:, :3]
+        path = Path(self.folder.name) / "deep.h5ad"
+        data.write_h5ad(path)
+        self.engine.ask("open", data="deep", path=str(path))
+
+        def ask(embedding, by="CST3", **tune):
+            of = spec("embedding", embedding=embedding, by=by, labels=True, arrows=True, tune=tune)
+            return self.engine.ask("plot", data="deep", spec=of), of
+
+        def keys(out):
+            return {o["key"] for s in out["options"] for o in s["options"]}
+
+        # Only where there is a third, and not in a picture of a tissue.
+        for flat in ("X_umap", "spatial"):
+            self.assertNotIn("depth", keys(ask(flat)[0]))
+            self.assertEqual(ask(flat, depth=True)[0]["png"], ask(flat)[0]["png"])
+        plain, deep = ask("X_umap_3d")[0], ask("X_umap_3d", depth=True)[0]
+        self.assertIn("contours", keys(plain))
+        self.assertFalse(keys(deep) & {"contours", "fixed", "names"})
+        self.assertLessEqual({"turn", "tilt", "behind"}, keys(deep))
+        # Seen from elsewhere it is another picture, and the same again when turned back.
+        turned = ask("X_umap_3d", depth=True, turn=40.0)[0]
+        self.assertEqual(len({one["png"] for one in (plain, deep, turned)}), 3)
+        self.assertEqual(ask("X_umap_3d", depth=True)[0]["png"], deep["png"])
+        # Typed code is kept as it is turned, and what does not work is still left out.
+        typed = [ask("X_umap_3d", depth=True, turn=t, layers="labs(tag='T')")[0]["png"] for t in (0.0, 40.0)]
+        self.assertEqual(len({*typed, turned["png"]}), 3)
+        wrong = [ask("X_umap_3d", depth=True, turn=t, layers="geom_foo()")[0]["png"] for t in (0.0, 40.0)]
+        self.assertEqual(wrong[1], turned["png"])
+
+        # In a grid each is turned on its own.
+        parts = [ask("X_umap_3d", depth=True, turn=t)[1] for t in (0.0, 40.0)]
+        grids = [self.engine.ask("plot", data="deep", spec=spec("grid", panels=[parts[0], other]))
+                 for other in parts]
+        self.assertFalse(grids[0]["blanks"])
+        self.assertNotEqual(grids[0]["png"], grids[1]["png"])
+
+        # The script has each axis from the component it is named by, and as it was turned.
+        for embedding, tune, (x, y, z) in (("X_umap_3d", {}, (0, 2, 1)), ("X_wide", {"behind": 4}, (0, 3, 1)),
+                                           ("X_wide", {"up": 4}, (0, 3, 2))):
+            _, of = ask(embedding, depth=True, turn=40.0, **tune)
+            to = path.with_suffix(".py")
+            self.engine.ask("save_script", data="deep", spec=of, path=str(to))
+            text = to.read_text()
+            self.assertIn("azimuth=40.0", text)
+            to.write_text(text + """
+import json
+layer = plot.build()["layers"][0]
+print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in "xyz"]]))
+""")
+            run = subprocess.run([sys.executable, to.name], cwd=to.parent, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            drawn, named = json.loads(run.stdout.splitlines()[-1])
+            np.testing.assert_allclose(np.array(drawn).T, place[:, [x, y, z]], atol=1e-5)
+            self.assertEqual([name[-1] for name in named], [str(n + 1) for n in (x, y, z)])
+
     def test_streams_are_drawn_where_the_velocities_belong(self):
         import anndata
         import numpy as np
@@ -843,6 +906,8 @@ print(top["feature_id"][:20].to_list())
                         # What the change leaves without effect is no longer listed.
                         had = "legend_title" in json.dumps(options)
                         gone = int(key == "legend" and had) - int(key == "names" and not had)
+                        # No contours and no units in 3D, but a component behind.
+                        gone += int(key == "depth")
                         self.assertEqual(listed(first) - listed(out), gone, key)
                         # A layer that was added has settings of its own, and each does something.
                         there = {o["key"] for o in options}

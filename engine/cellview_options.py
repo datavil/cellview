@@ -100,6 +100,10 @@ def stroke(key, ink, size, line=None) -> list[dict]:
             *([choice(f"{key}_linetype", "Line", LINES, line)] if line else [])]
 
 
+# Where a map in 3D is seen from, in degrees, until it is turned.
+TURN, TILT = -60.0, 20.0
+
+
 def layer_details(view: str, facts: dict) -> list[dict]:
     """What can be changed of the layers that are added to a plot, each under its own."""
     ink = ACCENT if view == "scatter" else INK
@@ -116,6 +120,9 @@ def layer_details(view: str, facts: dict) -> list[dict]:
         *under("contours", *stroke("contours", ink, 0.4, "solid"),
                number("contours_alpha", "Opacity", 1.0, 0.05, 1.0, 0.05),
                number("contours_bins", "Levels", None, 2, 40, 1, start=10)),
+        *under("depth",
+               number("turn", "Turn", TURN, -180.0, 180.0, 15.0),
+               number("tilt", "Tilt", TILT, -90.0, 90.0, 5.0)),
         *under("names",
                number("names_size", "Size", 12, 4, 40, 1),
                color("names_color", "Colour", None),
@@ -201,6 +208,7 @@ SHELVES = {
 # in a phrase of at most 40 letters that is read at a glance.
 # X stands for either axis.
 ABOUT = {
+    "3D": "A third component as depth",
     "Against": "Condition to compare with",
     "Also show": "Extra columns or genes on hover",
     "Arguments of the plot": "Extra Python arguments",
@@ -218,6 +226,7 @@ ABOUT = {
     "Columns wide": "Width in grid columns",
     "Compare": "Condition of interest",
     "Component across": "Component on the horizontal axis",
+    "Component behind": "Component on the depth axis",
     "Component up": "Component on the vertical axis",
     "Components": "Number of components",
     "Conditions": "Column with the conditions",
@@ -293,6 +302,7 @@ ABOUT = {
     "Thickness": "Thickness of the line",
     "Threshold lines": "Lines at the cutoffs",
     "Ticks at the edges": "One tick for each cell",
+    "Tilt": "Seen from above or below",
     "Title": "Text over the plot",
     "Trend": "Line through the cells",
     "Width": "Width of this layer",
@@ -304,6 +314,7 @@ ABOUT = {
     "X scale": "Linear, log or root",
     "X text": "Angle of the names",
     "X to": "End of the axis",
+    "Turn": "Angle around the upright axis",
 }
 
 
@@ -434,6 +445,9 @@ def options(view: str, facts: dict) -> list[dict]:
     changed: an option that would do nothing because of it is not listed.
     """
     genes, panels = facts["genes"], facts["panels"]
+    # Only points can be drawn in depth: no text, no contours, and no plane to measure in.
+    can_be_deep = view == "embedding" and facts["width"] > 2 and not facts["tissue"]
+    deep = can_be_deep and bool((facts.get("tune") or {}).get("depth"))
     columns = [(name, name) for name in facts["columns"]]
     split = choice("split", "Split by", columns, unset="Nothing")
     alpha = number("alpha", "Opacity", 1.0, 0.05, 1.0, 0.05)
@@ -446,7 +460,8 @@ def options(view: str, facts: dict) -> list[dict]:
         "embedding": [
             size, alpha,
             switch("outline", "Outline the cells"),
-            switch("contours", "Density contours"),
+            *([] if deep else [switch("contours", "Density contours")]),
+            *([switch("depth", "3D")] if can_be_deep else []),
             *([split] if columns else []),
         ],
         "density": [
@@ -571,7 +586,7 @@ def options(view: str, facts: dict) -> list[dict]:
     if view in TABLES and not genes:
         layers = [number("n_genes", "Genes a group", 3, 1, 20, 1), *layers,
                   switch("key_labels", "Name the groups", True)]
-    if view == "embedding" and facts.get("labels") and facts["by"] == "groups":
+    if view == "embedding" and facts.get("labels") and facts["by"] == "groups" and not deep:
         # Turned on by the button over the plot, for every plot of cells.
         layers.append(switch("names", "Names on cells", True))
     if facts.get("cutoffs"):
@@ -591,13 +606,15 @@ def options(view: str, facts: dict) -> list[dict]:
                          facts["layer"], unset="The main matrix")]
 
     scales = []
-    if view in MAPS:
+    if view in MAPS and not deep:
         scales.append(switch("fixed", "Same unit both ways", facts["tissue"]))
     if view == "embedding" and facts["width"] > 2:
         scales += [
             number("across", "Component across", 1, 1, facts["width"], 1),
             number("up", "Component up", 2, 1, facts["width"], 1),
         ]
+    if deep:
+        scales.append(number("behind", "Component behind", 3, 1, facts["width"], 1))
     for a in axes:
         name = a.upper()
         scales.append(choice(f"{a}_trans", f"{name} scale", TRANSFORMS, unset="Linear"))
@@ -661,7 +678,7 @@ def options(view: str, facts: dict) -> list[dict]:
     idle = set()
     if tune.get("legend") == "none" or (
         view == "embedding" and facts.get("labels") and facts["by"] == "groups"
-        and tune.get("names", True)):
+        and tune.get("names", True) and not deep):
         idle.add("legend_title")
     return [
         section(title, [o for o in items if o["key"] not in idle])
@@ -946,6 +963,17 @@ def typed_layers(text: str) -> list[Typed]:
     return out
 
 
+def in_depth(tune: dict) -> tuple[int, int, int]:
+    """The components of a map in 3D: across, behind and up. Cellestial has the components up to
+    the highest of the two it is given, so the highest has to be one of them."""
+    across, up, behind = tune.get("across", 1), tune.get("up", 2), tune.get("behind", 3)
+    return (across, up, behind) if up > max(across, behind) else (across, behind, up)
+
+
+def seen_from(tune: dict) -> Call:
+    return Call("coord_3d", azimuth=tune.get("turn", TURN), elevation=tune.get("tilt", TILT))
+
+
 def arguments(view: str, tune: dict, write: bool = False) -> dict:
     """What the function that draws the plot is told. To be written, what was typed is left
     as it is."""
@@ -964,7 +992,9 @@ def _arguments(view: str, tune: dict) -> dict:
         out["quantiles"] = [0.25, 0.5, 0.75]
     if tune.get("split") and view != "shares":
         out["add_keys"] = [tune["split"]]
-    if view == "embedding" and ("across" in tune or "up" in tune):
+    if view == "embedding" and tune.get("depth"):
+        out["xy"] = in_depth(tune)[:2]
+    elif view == "embedding" and ("across" in tune or "up" in tune):
         out["xy"] = (tune.get("across", 1), tune.get("up", 2))
     if tune.get("outline"):
         # Cellestial fades outlined cells unless it is told, and the panel would still say 1.
@@ -1073,6 +1103,15 @@ def additions(view: str, tune: dict, plot, colors) -> list[Call | Typed]:
         out.append(Call("coord_cartesian", **ends))
     elif tune.get("fixed"):
         out.append(Call("coord_fixed"))
+    if tune.get("depth"):
+        across, _, up = in_depth(tune)
+        column, name = cl.get_mapping(plot)["x"], plot.labels["x"]
+        out += [Call("aes", z=f"{column.removesuffix(str(across))}{up}"),
+                Call("labs", z=f"{name.removesuffix(str(across))}{up}"),
+                seen_from(tune),
+                # Nothing says how deep a cell is without them.
+                Call("theme", axis_line=Call("element_line", color="#8a8a8a"),
+                     panel_grid=Call("element_line", color="#e5e5e5"))]
 
     if any(k in tune for k in ("c_trans", "c_from", "c_to", "c_reverse")):
         listed, name = colors(plot)
@@ -1086,7 +1125,8 @@ def additions(view: str, tune: dict, plot, colors) -> list[Call | Typed]:
             scale["trans"] = tune["c_trans"]
         out.append(Call(f"scale_{RAMPS[view]}_gradientn", **scale))
 
-    names = {"x": tune.get("x_label"), "y": tune.get("y_label")}
+    over = "z" if tune.get("depth") and in_depth(tune)[2] == tune.get("up", 2) else "y"
+    names = {"x": tune.get("x_label"), over: tune.get("y_label")}
     if tune.get("legend_title"):
         names["fill" if RAMPS.get(view) == "fill" or view == "shares" else "color"] = tune["legend_title"]
     names = {k: v for k, v in names.items() if v}

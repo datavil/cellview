@@ -60,7 +60,8 @@ const SPARE: usize = 2;
 const SWITCH: f32 = 24.;
 /// The options that are on or off and show in the plot, which have a button there, with its icon.
 /// The panel lists them too, with what else there is.
-const OVER: [(&str, &str); 10] = [
+const OVER: [(&str, &str); 11] = [
+    ("depth", "cube"),
     ("outline", "outline"),
     ("contours", "contours"),
     ("points", "points"),
@@ -203,6 +204,8 @@ struct Scoring {
 struct Drag {
     from: Point<Pixels>,
     pan: Point<Pixels>,
+    /// Where a map in 3D was seen from, which is turned and not moved.
+    turned: Option<(f64, f64)>,
     moved: bool,
 }
 
@@ -1483,6 +1486,32 @@ impl Viewer {
         cx.notify();
     }
 
+    /// An option of the plot shown, if it has it.
+    fn option(&self, key: &str) -> Option<&Opt> {
+        let (_, sections) = self.options.as_ref().filter(|(v, _)| *v == self.view)?;
+        let mut all = sections.iter().flat_map(|s| &s.options);
+        all.find(|o| o.key == key)
+    }
+
+    /// The angles a map is seen from, if it is in 3D.
+    fn seen_from(&self) -> Option<(f64, f64)> {
+        let angle = |key| self.tuned(self.option(key)?).as_f64();
+        Some((angle("turn")?, angle("tilt")?))
+    }
+
+    /// Turns a map in 3D by as far as it was dragged: half a degree for each point.
+    fn turn_map(&mut self, from: (f64, f64), by: Point<Pixels>, cx: &mut Context<Self>) {
+        let far = |v: Pixels| f64::from(f32::from(v)) * 0.5;
+        let turn = (from.0 - far(by.x) + 180.).rem_euclid(360.) - 180.;
+        let tilt = (from.1 + far(by.y)).clamp(-90., 90.);
+        self.hover = None;
+        for (key, angle) in [("turn", turn), ("tilt", tilt)] {
+            if let Some(o) = self.option(key).cloned() {
+                self.tune(&o, json!(angle.round()), cx);
+            }
+        }
+    }
+
     fn untune(&mut self, cx: &mut Context<Self>) {
         self.editing = None;
         self.open = None;
@@ -1816,10 +1845,14 @@ impl Viewer {
             self.start_loop(e.position);
         } else if e.click_count >= 2 {
             self.reset_zoom();
+            if let Some(tune) = self.tunes.get_mut(&self.view) {
+                tune.retain(|key, _| key != "turn" && key != "tilt");
+            }
         } else {
             self.drag = Some(Drag {
                 from: e.position,
                 pan: self.pan,
+                turned: self.seen_from(),
                 moved: false,
             });
         }
@@ -1856,7 +1889,10 @@ impl Viewer {
         if let Some(drag) = &mut self.drag {
             let by = e.position - drag.from;
             drag.moved |= f32::from(by.x).abs() + f32::from(by.y).abs() > 4.;
-            if drag.moved {
+            let turned = drag.turned;
+            if let Some(from) = turned.filter(|_| drag.moved) {
+                self.turn_map(from, by, cx);
+            } else if drag.moved {
                 self.pan = drag.pan + by;
                 self.hover = None;
                 self.hold();
@@ -4803,7 +4839,9 @@ impl Viewer {
         let now = cx.global::<Settings>();
         let (labels, arrows) = (now.labels, now.arrows);
         let mut out = Vec::new();
-        if self.view == View::Embedding && self.names_cells() {
+        // In 3D there are only points, which know no pointer and no names.
+        let deep = self.seen_from().is_some();
+        if self.view == View::Embedding && self.names_cells() && !deep {
             out.push(
                 button(
                     "labels".into(),
@@ -4819,15 +4857,8 @@ impl Viewer {
             );
         }
         // Between the names, which only groups have, and those that every map has: so none moves.
-        let listed = self.options.iter().filter(|(view, _)| *view == self.view);
-        let listed: Vec<&Opt> = listed
-            .flat_map(|(_, s)| s.iter().flat_map(|s| &s.options))
-            .collect();
         for (key, icon) in OVER {
-            let Some(&o) = listed
-                .iter()
-                .find(|o| o.key == key && o.kind == OptKind::Switch)
-            else {
+            let Some(o) = self.option(key).filter(|o| o.kind == OptKind::Switch) else {
                 continue;
             };
             let on = self.tuned(o) == &json!(true);
@@ -4840,7 +4871,7 @@ impl Viewer {
                     .into_any_element(),
             );
         }
-        if self.view.on_cells() {
+        if self.view.on_cells() && !deep {
             out.push(
                 button(
                     "arrows".into(),
@@ -5602,6 +5633,9 @@ impl Viewer {
                                 }
                                 _ if self.picking && self.can_pick() => {
                                     "draw around cells to select them · Escape when done".into()
+                                }
+                                _ if self.seen_from().is_some() => {
+                                    "drag to turn · scroll to zoom · double-click to reset".into()
                                 }
                                 _ => "point at a mark to read it · scroll to zoom · drag to move \
                                       · double-click to reset"

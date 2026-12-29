@@ -63,7 +63,10 @@ impl Viewer {
 
     /// Whether there are cells here to draw around.
     pub(super) fn can_pick(&self) -> bool {
-        self.view == View::Embedding && self.picture.is_some() && self.busy.is_none()
+        self.view == View::Embedding
+            && self.picture.is_some()
+            && self.busy.is_none()
+            && self.seen_from().is_none()
     }
 
     fn place_at(&self, at: Point<Pixels>) -> Option<Place> {

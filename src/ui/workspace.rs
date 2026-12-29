@@ -3433,6 +3433,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_map_in_3d_is_turned_by_dragging_it(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("deep");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("deep.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(1200.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "tab-0");
+        click(cx, "view-X_pca");
+        let flat = until(&view, cx, "the map", |s| {
+            s.view == View::Embedding && s.picture.is_some()
+        });
+        click(cx, "over-depth");
+        let deep = until(&view, cx, "the depth", |s| s.picture != flat.picture);
+        assert_eq!(deep.tune, json!({"depth": true}));
+        // To the right by 100 and down by 40, at half a degree for each.
+        let middle = cx.debug_bounds("stage").unwrap().center();
+        let to = middle + point(px(100.), px(40.));
+        cx.simulate_mouse_down(middle, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        let turned = until(&view, cx, "another side", |s| s.picture != deep.picture);
+        assert_eq!(
+            turned.tune,
+            json!({"depth": true, "turn": -110.0, "tilt": 40.0})
+        );
+        assert_eq!(turned.zoom, 1.);
+        // A double-click goes back to how it was, and the switch to the flat map.
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: middle,
+            modifiers: Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        until(&view, cx, "the first side", |s| s.picture == deep.picture);
+        click(cx, "over-depth");
+        until(&view, cx, "the flat map", |s| s.picture == flat.picture);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn a_plot_of_a_grid_can_have_its_own_colours(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

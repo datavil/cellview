@@ -28,6 +28,7 @@ icons!(
     "contours",
     "correlation",
     "counts",
+    "cube",
     "cutoffs",
     "density",
     "dotplot",
