@@ -175,6 +175,7 @@ impl Viewer {
     }
 
     /// Types in the bar for a screenshot, once the engine has said what there is.
+    #[cfg(debug_assertions)]
     pub(super) fn type_addition(&mut self, text: String, cx: &mut Context<Self>) {
         if let Some(adding) = &self.adding {
             adding

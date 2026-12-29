@@ -335,6 +335,10 @@ fn quiet(program: &Path) -> Command {
 }
 
 fn find_uv() -> Option<PathBuf> {
+    // The app that is downloaded has its own, beside the program.
+    if let Some(own) = own_uv(&std::env::current_exe().unwrap_or_default()) {
+        return Some(own);
+    }
     if let Ok(p) = which::which("uv") {
         return Some(p);
     }
@@ -356,6 +360,13 @@ fn find_uv() -> Option<PathBuf> {
         .into_iter()
         .map(|d| d.join(&name))
         .find(|p| p.is_file())
+}
+
+/// The `uv` in the same app. A build that is in no app has none.
+fn own_uv(program: &Path) -> Option<PathBuf> {
+    let program = program.canonicalize().ok()?;
+    let own = program.parent()?.join("uv");
+    (own.is_file() && own.parent()?.ends_with("Contents/MacOS")).then_some(own)
 }
 
 fn python_in(venv: &Path) -> PathBuf {
@@ -392,7 +403,10 @@ fn python(home: &Path, say: &dyn Fn(&str)) -> Result<PathBuf> {
     say("Setting up Python. This happens once.");
     let made = run(
         quiet(&uv)
-            .args(["venv", "--relocatable", "--python", PYTHON])
+            // Not one from elsewhere on the computer, which can be for another processor, or gone
+            // after an upgrade.
+            .args(["venv", "--relocatable", "--managed-python"])
+            .args(["--python", PYTHON])
             .arg(&part),
         say,
     )
@@ -526,6 +540,25 @@ pub(crate) mod tests {
         assert!(matches!(wait(rx), Answer::Failed { stopped: true, .. }));
         let state = engine.state.lock().unwrap();
         assert_eq!((state.held.len(), state.waiting.len()), (1, 1));
+    }
+
+    #[test]
+    fn the_app_uses_the_uv_inside_it() {
+        let folder = std::env::temp_dir().join(format!("cellview-own-uv-{}", std::process::id()));
+        let programs = folder.join("cellview.app/Contents/MacOS");
+        std::fs::create_dir_all(&programs).unwrap();
+        for file in [&folder, &programs] {
+            std::fs::write(file.join("cellview"), "").unwrap();
+        }
+        let inside = programs.join("cellview");
+        assert_eq!(own_uv(&inside), None);
+        std::fs::write(programs.join("uv"), "").unwrap();
+        std::fs::write(folder.join("uv"), "").unwrap();
+        let own = programs.join("uv").canonicalize().unwrap();
+        assert_eq!(own_uv(&inside), Some(own));
+        // One that lies beside a build is not its own.
+        assert_eq!(own_uv(&folder.join("cellview")), None);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
