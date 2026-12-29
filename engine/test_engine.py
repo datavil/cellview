@@ -1095,6 +1095,19 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         some = self.engine.ask("plot", spec=spec("grid", panels=[plot, blank, wide], **more))
         self.assertEqual([(b["panel"], b["width"]) for b in some["blanks"]], [(1, 392), (2, 788)])
         self.assertEqual([p[0]["title"] for p in some["panels"]], ["Place in the grid"] * 3)
+        self.assertEqual([some["cells"][b["panel"]]["width"] for b in some["blanks"]], [392, 788])
+        # A legend that is shared takes room beside them all, also where the plots are lined up.
+        umap = {"view": "embedding", "by": "leiden", "embedding": "X_umap"}
+        for lined in (False, True):
+            tune = {**more["tune"], "collect": True, "align": lined}
+            shared = self.engine.ask("plot", spec=spec("grid", panels=[umap, blank, wide, umap], **{**more, "tune": tune}))
+            first, second, third, last = shared["cells"]
+            self.assertEqual((first["x"], first["y"]), (6, 6))
+            self.assertLess(first["width"], 390)
+            self.assertAlmostEqual(first["width"], second["width"], 1)
+            self.assertAlmostEqual(third["width"], second["x"] + second["width"] - first["x"], 1)
+            self.assertAlmostEqual(last["y"] + last["height"], 594, 0)
+            self.assertEqual({k: shared["blanks"][0][k] for k in second}, second)
         path = Path(self.folder.name) / "some.py"
         self.engine.ask("save_script", path=str(path), spec=spec("grid", panels=[plot, blank], **more))
         self.assertIn("ggrust.gggrid([plot_a, None]", path.read_text("utf-8"))

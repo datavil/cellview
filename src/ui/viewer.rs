@@ -105,7 +105,8 @@ struct Picture {
     width: f32,
     height: f32,
     tips: Tips,
-    /// The cells of a grid that are empty.
+    /// Where each plot of a grid is, and the cells that are empty.
+    cells: Vec<grid::Cell>,
     blanks: Vec<grid::Empty>,
     /// What has to be known to read it, if there is anything.
     about: Option<String>,
@@ -1936,6 +1937,14 @@ impl Viewer {
             return;
         }
         let Some(drag) = self.drag.take() else { return };
+        // A press on a plot of a grid selects it first, and one beside them all the whole grid.
+        if !drag.moved && self.has_several() {
+            let at = self.panel_at(e.position);
+            if at != self.chosen_panel() {
+                self.panel = at;
+                return cx.notify();
+            }
+        }
         // A press on a mark that stands for a gene chooses the gene.
         if drag.moved || self.view == View::Embedding || self.view.takes_genes() {
             return;
@@ -2271,6 +2280,7 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
             width,
             height,
             tips,
+            cells: serde_json::from_value::<Option<_>>(value["cells"].take())?.unwrap_or_default(),
             blanks: serde_json::from_value::<Option<_>>(value["blanks"].take())?
                 .unwrap_or_default(),
             about: value["about"].as_str().map(String::from),
@@ -5558,6 +5568,7 @@ impl Viewer {
                 d.children(self.loop_over(place))
                     .children(self.corner(place, window, cx))
                     .children(self.empty_cells(place, cx))
+                    .children(self.outlines(place))
                     .child(
                         div()
                             .absolute()
@@ -5614,6 +5625,10 @@ impl Viewer {
                                 _ if self.seen_from().is_some() => {
                                     "drag to turn · scroll to zoom · double-click to reset".into()
                                 }
+                                _ if self.has_several() => "press a plot to change it · scroll to \
+                                                            zoom · drag to move · double-click \
+                                                            to reset"
+                                    .into(),
                                 _ => "point at a mark to read it · scroll to zoom · drag to move \
                                       · double-click to reset"
                                     .into(),
@@ -5747,6 +5762,7 @@ impl Viewer {
     /// What the tests look at, in one line.
     pub fn seen(&self) -> Seen {
         Seen {
+            panel: self.chosen_panel(),
             cells: self.info.as_ref().map(|i| i.cells),
             view: self.view,
             by: self.by.clone(),
@@ -5841,6 +5857,8 @@ impl Viewer {
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct Seen {
+    /// The plot of the grid that is selected.
+    pub panel: Option<usize>,
     pub cells: Option<usize>,
     pub view: View,
     pub by: Option<String>,

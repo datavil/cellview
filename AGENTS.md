@@ -129,7 +129,8 @@ Every file says at its head what it is for. Beyond that:
   `View::Grid` is not in `KINDS`, nor is `View::Blank`, an empty cell: the engine says where
   those are (`blanks`), also of a plot that cannot be drawn, and the window puts a button there.
 - The layouts a grid can take are `LAYOUTS` in `grid.rs`. They only set those cells and the columns, so
-  a layout is never kept itself.
+  a layout is never kept itself. Where each plot is comes from `cells_of_grid`, which measures it
+  in the drawing if legends are shared.
 - The picture of a whole plot is at most `LARGEST` pixels; beyond that `look_closer` draws
   the part in sight from the op `shapes`. `assets/fonts/LiberationSans` are ggrust's fonts, so
   its text is the same: update them with ggrust.

@@ -3698,6 +3698,21 @@ mod tests {
             assert_eq!([&now.grid[0], &now.grid[1]], [&two.grid[0], &two.grid[2]]);
             assert_eq!(now.tune["ncol"], json!(columns));
         }
+        // A press on a plot selects it, with a line around it, and one beside them none.
+        let press = |at: gpui::Point<Pixels>, cx: &mut VisualTestContext| {
+            cx.simulate_click(at, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let stage = cx.debug_bounds("stage").unwrap();
+        assert_eq!(seen(&view, cx).panel, None);
+        for (down, plot) in [(0.3, 0), (0.7, 1)] {
+            let at = point(stage.center().x, stage.top() + stage.size.height * down);
+            press(at, cx);
+            assert_eq!(seen(&view, cx).panel, Some(plot));
+            assert!(cx.debug_bounds("selected-plot").unwrap().contains(&at));
+        }
+        press(stage.origin + point(px(12.), stage.size.height / 2.), cx);
+        assert_eq!(seen(&view, cx).panel, None);
         click(cx, "layout");
         click(cx, "grid-add");
         click(cx, "view-highest");

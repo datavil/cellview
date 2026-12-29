@@ -46,6 +46,15 @@ pub(super) struct Empty {
     why: Option<String>,
 }
 
+/// Where a plot of a grid is, in the units of the picture.
+#[derive(serde::Deserialize)]
+pub(super) struct Cell {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
 /// A way to lay a grid out: how many columns it has, and how many columns and rows each plot
 /// takes. A plot goes to the first place with room for it, as in `design` of the engine.
 struct Layout {
@@ -69,9 +78,10 @@ const fn layout(
     }
 }
 
-const LAYOUTS: [Layout; 7] = [
+const LAYOUTS: [Layout; 8] = [
     layout("grid-1x2", "Side by side", 2, &[(1, 1); 2]),
     layout("grid-2x1", "Stacked", 1, &[(1, 1); 2]),
+    layout("grid-1x3", "1 × 3", 3, &[(1, 1); 3]),
     layout("grid-2x2", "2 × 2", 2, &[(1, 1); 4]),
     layout("grid-2x3", "2 × 3", 3, &[(1, 1); 6]),
     layout("grid-3x3", "3 × 3", 3, &[(1, 1); 9]),
@@ -252,12 +262,57 @@ impl Viewer {
     #[cfg(debug_assertions)]
     pub(super) fn start_layout(&mut self, cx: &mut Context<Self>) {
         self.clear(cx);
-        self.lay_out(&LAYOUTS[2], cx);
+        self.lay_out(&LAYOUTS[3], cx);
         self.genes.clear();
         for view in [View::Embedding, View::Genes] {
             let look = self.look_at(view, cx);
             self.add(look, cx);
         }
+    }
+
+    /// Where the plots of the grid are in the window, none while it is being laid out anew.
+    fn cells(&self, place: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+        let picture = self
+            .picture
+            .as_ref()
+            .filter(|p| self.has_several() && p.cells.len() == self.grid.len());
+        let Some(picture) = picture else {
+            return Vec::new();
+        };
+        let scale = f32::from(place.size.width) / picture.width;
+        let bounds = |c: &Cell| Bounds {
+            origin: place.origin + point(px(c.x * scale), px(c.y * scale)),
+            size: size(px(c.width * scale), px(c.height * scale)),
+        };
+        picture.cells.iter().map(bounds).collect()
+    }
+
+    /// The plot of the grid at this place in the window.
+    pub(super) fn panel_at(&self, at: Point<Pixels>) -> Option<usize> {
+        let cells = self.cells(self.painted.get());
+        cells.iter().position(|cell| cell.contains(&at))
+    }
+
+    /// A line around the plot that is selected, and a pale one around that under the pointer.
+    pub(super) fn outlines(&self, place: Bounds<Pixels>) -> Vec<impl IntoElement> {
+        let chosen = self.chosen_panel();
+        let cells = self.cells(place).into_iter().enumerate();
+        cells
+            .map(|(i, cell)| {
+                let on = chosen == Some(i);
+                div()
+                    .absolute()
+                    .left(cell.left())
+                    .top(cell.top())
+                    .w(cell.size.width)
+                    .h(cell.size.height)
+                    .rounded(px(8.))
+                    .border_2()
+                    .border_color(theme::ink().opacity(if on { 1. } else { 0. }))
+                    .when(on, |d| d.debug_selector(|| "selected-plot".into()))
+                    .when(!on, |d| d.hover(|s| s.border_color(theme::border())))
+            })
+            .collect()
     }
 
     /// The empty cells of the grid, each with what fills it, or why its plot is not there.
@@ -710,7 +765,7 @@ impl Viewer {
                 .flex_col()
                 .items_center()
                 .gap(px(6.))
-                .w(px(78.))
+                .w(px(69.))
                 .py(px(8.))
                 .rounded(px(7.))
                 .text_size(px(11.))
@@ -724,7 +779,7 @@ impl Viewer {
                 .tooltip(tip(says))
                 .on_click(cx.listener(move |this, _, _, cx| this.lay_out(layout, cx)))
         });
-        div().flex().flex_wrap().gap(px(2.)).children(layouts)
+        div().flex().flex_wrap().gap(px(1.)).children(layouts)
     }
 
     /// The button that lays the plots out as a grid, with the layouts there are.
@@ -737,7 +792,7 @@ impl Viewer {
                 false => "This plot first, then more",
             };
             let pages = Some(self.pages.len()).filter(|n| self.view == View::Embedding && *n > 1);
-            let card = menu(332.)
+            let card = menu(294.)
                 .relative()
                 .top_0()
                 .left_0()

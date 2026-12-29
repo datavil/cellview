@@ -2811,7 +2811,8 @@ class Dataset:
             # What is compared can be the reason, and has to be there to be changed.
             return {"refused": explain(error), "options": self.options(spec, trouble=trouble)}
         if spec["view"] == "grid":
-            said = {**self.grid_options(spec), "blanks": self.blanks(sound, faults, width, height)}
+            cells = self.cells_of_grid(sound, width, height, plot)
+            said = {**self.grid_options(spec), "cells": cells, "blanks": self.blanks(sound, faults, cells)}
         else:
             theme = self.themes[self.key_of(sound)]
             said = {"options": self.options(spec, theme=theme, trouble=trouble)}
@@ -2830,7 +2831,7 @@ class Dataset:
             "png": base64.b64encode(drawn.png).decode("ascii"),
             "width": width,
             "height": height,
-            "tooltips": self.tips(spec, layers, said, width, height),
+            "tooltips": self.tips(spec, layers, said),
             "about": self.about(spec),
             **said,
         }
@@ -2881,7 +2882,7 @@ class Dataset:
             return None
         return {**spec, "panels": [new or old for new, old in zip(panels, spec["panels"])]}
 
-    def tips(self, spec: dict, layers: list[dict], said: dict, width: int, height: int) -> list[dict]:
+    def tips(self, spec: dict, layers: list[dict], said: dict) -> list[dict]:
         """What the marks of a plot say, as it was set for each plot. Its settings are added to
         those in `said`: which lines there are is only known once it is drawn. A saved picture
         has no tooltips, so the script has none of this."""
@@ -2889,8 +2890,7 @@ class Dataset:
         if spec["view"] != "grid":
             self._set_tips(spec, told, said["options"])
             return told
-        whole = self.cells_of_grid(spec, width, height)
-        for (one, _), place, options in zip(self.panels_of(spec), whole, said["panels"]):
+        for (one, _), place, options in zip(self.panels_of(spec), said["cells"], said["panels"]):
             def inside(layer, place=place):
                 x, y, wide, tall = layer["panel"]
                 x, y = x + wide / 2 - place["x"], y + tall / 2 - place["y"]
@@ -3041,18 +3041,19 @@ class Dataset:
                 panels[number] = {**panels[number], "view": "blank"}
         return {**spec, "panels": panels}, faults
 
-    def blanks(self, spec: dict, faults: dict[int, str], width: int, height: int) -> list[dict]:
+    def blanks(self, spec: dict, faults: dict[int, str], cells: list[dict]) -> list[dict]:
         """Where the empty cells of a grid are, for the window to offer plots there."""
-        cells = self.cells_of_grid(spec, width, height)
         return [
             {"panel": number, **place, "why": faults.get(number)}
             for number, ((one, _), place) in enumerate(zip(self.panels_of(spec), cells))
             if one["view"] == "blank"
         ]
 
-    def cells_of_grid(self, spec: dict, width: int, height: int) -> list[dict]:
-        """Where each plot of a grid is."""
+    def cells_of_grid(self, spec: dict, width: int, height: int, plot) -> list[dict]:
+        """Where each plot of a grid is, which is `plot` as ggrust has it."""
         layout = self.grid_layout(spec)
+        if "guides" in layout:
+            return measured_cells(plot)
         tune = tuning.cleaned(tuning.grid_options(1, 1), spec.get("tune"))
         rows = layout["design"].split("\n")
         # What ggrust leaves around the plots, between them, and for what is written.
@@ -4162,6 +4163,23 @@ def draw_shares(table, sample: str, group: str, **more):
     says = says.line(f"{share}|@{{{share}}}")
     return (ggplot(table, aes(x=sample, y=share, fill=group))
             + geom_col(**{"tooltips": says, "size": 0.1, "width": 0.8, **more}) + theme_classic())
+
+
+def measured_cells(grid) -> list[dict]:
+    """Where each plot of a grid is drawn, found by a background of its own colour. Legends that are
+    shared take room beside the plots, and only ggrust knows how much."""
+    from ggrust import element_rect, ggplot, theme
+
+    colors = [f"#fe01{number:02x}" for number in range(len(grid.figures))]
+    # Lined up, a plot is less than its cell.
+    marked = grid.with_layout(align=False)
+    for number, (figure, color) in enumerate(zip(grid.figures, colors)):
+        marked = marked.with_figure(number, (figure or ggplot()) + theme(plot_background=element_rect(fill=color)))
+    svg, out = marked.to_svg(), []
+    for color in colors:
+        found = re.search(rf'<g fill="{color}"[^>]*>\s*<rect ([^>]*)/>', svg)
+        out.append({k: float(v) for k, v in re.findall(r'(x|y|width|height)="([\d.]+)"', found[1])})
+    return out
 
 
 def columns_for(panels: int) -> int:
