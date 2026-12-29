@@ -163,6 +163,7 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
                         "analysis-tab",
                         "cells",
                         "clusters",
+                        "questions",
                         "methods",
                         "compare",
                         "code",

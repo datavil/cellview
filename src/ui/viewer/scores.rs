@@ -194,7 +194,7 @@ impl Viewer {
             .when_some(shown, |d, column| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(theme::sunken()))
-                    .tooltip(tip("Colour by this score"))
+                    .tooltip(tip(self.column_tip("Colour by this score")))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.show_column(column.clone(), cx)),
                     )

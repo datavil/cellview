@@ -87,9 +87,9 @@ use `uv` yourself, `~/.local/share/uv` and `~/.cache/uv` can go as well.
   set otherwise, how many cells changed cluster and where the cells of each cluster were. “Restore previous run”
   swaps them, with the names, groups and scores each had. The last two runs are kept, which takes room on the disk for
   both; “Delete previous run” frees it.
-- **Downstream analysis**, under the steps in the Analysis tab, lists what can follow the clusters: marker genes,
-  cell types, differential expression between conditions, cell composition, subsets, trajectories, and pathways and
-  regulators. Press one to go to it. What your data cannot answer is grey, and says what is missing when you point at it.
+- **Downstream analysis**: “All analyses”, under the steps in the Analysis tab, lists what can follow the clusters: what sets each group apart, which cell types they are,
+  which cells come first, what is active in each group, which genes change between conditions, and whether
+  groups differ in size between samples. Each leads to what answers it, or says what your data lack for it.
 - **Trajectory**, under “Downstream analysis” in the Analysis tab: choose the group the others come from,
   such as the stem cells, and the cells are put in order from there by diffusion pseudotime, as scanpy's
   `dpt` does it, starting at the cell in the middle of that group. The groups are listed in that order,
@@ -185,7 +185,7 @@ use `uv` yourself, `~/.local/share/uv` and `~/.cache/uv` can go as well.
   scale and theme of ggrust and Cellestial for the plot, by name or by what it does, as `horizontal`.
   Those worth a look for the plot come first. `↵` adds one, after you have changed its value if it
   has one. What was added is listed in the panel, each with a × that takes it away.
-- **Marker genes** of each group; press one to see it on the cells. Double-click a
+- **Marker genes** of each group; press one to see it on the cells. A plot with no place for a gene stays, and the map opens in a tab beside it. Double-click a
   cluster to name it. The names are in a column of their own, `annotation`, and the clusters stay as
   they were found. Those of a second column are in `<column>_annotation`. A file that has a column
   of that name keeps it, and the new names are in `annotation_2`.

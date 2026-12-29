@@ -636,7 +636,10 @@ impl Workspace {
         let tab = cx.new(|cx| Viewer::new(set, window, cx));
         // The tab's name and activity show in the bar, which is drawn here, and what it
         // has open goes into the session.
-        cx.observe(&tab, |this, _, cx| {
+        cx.observe_in(&tab, window, |this, tab, window, cx| {
+            if let Some(name) = tab.update(cx, |tab, _| tab.to_map.take()) {
+                this.map_beside(&tab, name, window, cx);
+            }
             this.save(cx);
             cx.notify();
         })
@@ -666,6 +669,32 @@ impl Workspace {
                 tab.clear(cx)
             })
         });
+    }
+
+    /// Shows a gene or column on a map in another tab, so that the plot it was pressed in stays.
+    /// The tab opened for the one before is used again while it shows a map.
+    fn map_beside(
+        &mut self,
+        from: &Entity<Viewer>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // What takes long can come when another tab is looked at.
+        if self.active() != *from {
+            return;
+        }
+        let map = from.read(cx).map.as_ref().and_then(|t| t.upgrade());
+        let map = map.filter(|t| t.read(cx).is_map());
+        match map.and_then(|t| self.tabs.iter().position(|o| *o == t)) {
+            Some(i) => self.activate(i, window, cx),
+            None => {
+                self.new_tab(window, cx);
+                let map = self.active().downgrade();
+                from.update(cx, |from, _| from.map = Some(map));
+            }
+        }
+        self.active().update(cx, |tab, cx| tab.map_of(name, cx));
     }
 
     /// Move a tab to another place in the bar, keeping the one in front.
@@ -1906,31 +1935,33 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1180.), px(760.)));
         view.update(cx, |w, cx| w.open_paths(vec![data], cx));
         until(&view, cx, "the cells", |s| s.leaving.is_some());
+        click(cx, "downstream");
         let before = seen(&view, cx);
+        assert_eq!(before.page, Some("questions"));
+        // All of them are in sight, over the bar.
+        let last = cx.debug_bounds("ask-active-card").unwrap();
+        assert!(last.bottom() < px(700.), "{last:?}");
         // What no analysis would bring is said even before one is run.
         let why = |s: &Seen, name: &str| {
             let mut all = s.unanswered.iter();
             all.find(|(q, _)| q == name).map(|(_, why)| *why)
         };
         assert_eq!(why(&before, "Markers"), Some("Run the analysis first"));
-        assert!(why(&before, "Shares").unwrap().contains("samples"));
+        assert!(why(&before, "Shares")
+            .unwrap()
+            .contains("column of samples"));
 
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
-        // With the steps closed all of them are in sight. What cannot be answered leads nowhere.
-        click(cx, "step-filtering");
-        click(cx, "step-filtering");
-        let last = cx.debug_bounds("ask-active").unwrap();
-        assert!(last.bottom() < px(760.), "{last:?}");
-        click(cx, "ask-shares");
+        click(cx, "downstream");
         let now = seen(&view, cx);
-        assert!(view.read_with(cx, |w, _| w.analysing));
         let left: Vec<_> = now.unanswered.iter().map(|(q, _)| q.as_str()).collect();
         assert_eq!(left, ["Conditions", "Shares"]);
 
-        // One has its settings under it.
+        // One is answered in the panel, beside the map.
         click(cx, "ask-order");
-        cx.run_until_parked();
+        let now = until(&view, cx, "the map", |s| s.picture.is_some());
+        assert_eq!((now.page, now.view), (None, View::Embedding));
         // In sight, though it is at the end of a panel longer than the window.
         let start = cx.debug_bounds("start").unwrap();
         assert!(
@@ -1939,16 +1970,19 @@ mod tests {
         );
         assert!(view.read_with(cx, |w, _| w.analysing));
 
-        assert!(cx.debug_bounds("ask-active").unwrap().top() > last.top());
-        click(cx, "ask-order");
-        assert_eq!(cx.debug_bounds("ask-active").unwrap(), last);
+        // It is in the panel until it is closed, and no other is.
+        assert!(cx.debug_bounds("find-active").is_none());
+        click(cx, "close-analysis");
+        assert!(!view.read_with(cx, |w, cx| w.active().read(cx).seen().further));
 
-        // Others are answered in a tab for plots.
+        // Others in a tab for plots.
+        click(cx, "downstream");
         click(cx, "ask-markers");
         let now = until(&view, cx, "the markers", |s| s.picture.is_some());
         assert_eq!((now.view, now.error), (View::Markers, None));
         assert!(!view.read_with(cx, |w, _| w.analysing));
         click(cx, "analysis");
+        assert_eq!(seen(&view, cx).page, Some("questions"));
         click(cx, "ask-types");
         let now = until(&view, cx, "the tissues", |s| s.picture.is_some());
         assert_eq!((now.view, now.menu), (View::Embedding, true));
@@ -3315,11 +3349,9 @@ mod tests {
         view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
         click(cx, "analysis");
-        // Without neighbours there is nothing to choose.
-        click(cx, "ask-order");
-        assert!(cx.debug_bounds("start").is_none());
         cx.simulate_keystrokes("secondary-r");
         until(&view, cx, "the analysis", |s| s.groups.len() > 2);
+        click(cx, "downstream");
         click(cx, "ask-order");
         // No start is guessed.
         assert!(cx.debug_bounds("order-cells").is_none());
@@ -3334,7 +3366,6 @@ mod tests {
         );
         assert_eq!(made.by.as_deref(), Some("dpt_pseudotime"));
         assert_eq!((made.view, made.error), (View::Embedding, None));
-        assert!(cx.debug_bounds("ask-order-done").is_some());
         click(cx, "drop-order");
         let left = until(&view, cx, "no order", |s| s.order.is_none());
         assert_eq!(left.by.as_deref(), Some("leiden"));
@@ -3357,6 +3388,7 @@ mod tests {
         click(cx, "analysis");
         cx.simulate_keystrokes("secondary-r");
         until(&view, cx, "the analysis", |s| s.groups.len() > 2);
+        click(cx, "downstream");
         click(cx, "ask-active");
         // Nothing is downloaded without asking.
         click(cx, "find-active");
@@ -3526,6 +3558,73 @@ mod tests {
         click(cx, "combine-cancel");
         assert_eq!(table(cx), None);
         assert_eq!(seen(&view, cx).cells, Some(5400));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn a_gene_is_shown_on_a_map_beside_a_plot_without_a_place_for_it(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("beside");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 2);
+        cx.dispatch_action(ShowPlot(View::Volcano));
+        until(&view, cx, "the volcano", |s| {
+            s.view == View::Volcano && s.picture.is_some()
+        });
+        let tabs = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |w, cx| {
+                let views = w.tabs.iter().map(|t| t.read(cx).seen().view);
+                (w.active, views.collect::<Vec<_>>())
+            })
+        };
+        let (at, before) = tabs(cx);
+
+        // The volcano stays, with the map in a tab after it.
+        click(cx, "offer-0");
+        let map = until(&view, cx, "the map", |s| {
+            s.view == View::Embedding && s.picture.is_some()
+        });
+        let first = map.by.unwrap();
+        assert_ne!(first, "leiden");
+        let (now, after) = tabs(cx);
+        assert_eq!((now, after.len()), (at + 1, before.len() + 1));
+        assert_eq!(after[at], View::Volcano);
+
+        // The next one is shown in the same tab, and so is a column.
+        let back = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |w, window, cx| w.activate(at, window, cx));
+            until(&view, cx, "the volcano again", |s| s.view == View::Volcano)
+        };
+        back(cx);
+        click(cx, "offer-1");
+        let other = until(&view, cx, "another gene", |s| s.view == View::Embedding);
+        assert_ne!(other.by.as_ref(), Some(&first));
+        assert_eq!(tabs(cx), (now, after.clone()));
+        back(cx);
+        view.update(cx, |w, cx| {
+            w.active()
+                .update(cx, |tab, cx| tab.choose_column("n_genes_by_counts", cx))
+        });
+        let column = until(&view, cx, "the column", |s| s.view == View::Embedding);
+        assert_eq!(column.by.as_deref(), Some("n_genes_by_counts"));
+        assert_eq!(tabs(cx), (now, after));
+
+        // A plot of genes takes one itself.
+        cx.dispatch_action(ShowPlot(View::Violin));
+        until(&view, cx, "the violins", |s| s.view == View::Violin);
+        let (at, before) = tabs(cx);
+        click(cx, "offer-2");
+        until(&view, cx, "one more", |s| s.view == View::Violin);
+        assert_eq!(tabs(cx), (at, before));
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -4026,6 +4125,7 @@ mod tests {
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 4);
         assert_eq!(seen(&view, cx).unanswered, []);
+        click(cx, "downstream");
         click(cx, "ask-conditions");
         let first = until(&view, cx, "the comparison", |s| s.view == View::Conditions);
         assert_eq!(first.error, None);

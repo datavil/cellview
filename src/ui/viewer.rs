@@ -318,6 +318,10 @@ pub struct Viewer {
     filling: Option<usize>,
     /// Whether data were opened that the window has not taken note of.
     pub opened: bool,
+    /// A gene or column to be shown on a map in another tab, as the plot here has no place for it,
+    /// and the tab that was opened for the one before.
+    pub to_map: Option<String>,
+    pub map: Option<gpui::WeakEntity<Viewer>>,
     /// The plots of the grid, which of them is being changed, and which was taken out of it
     /// to be shown alone.
     grid: Vec<Look>,
@@ -508,6 +512,8 @@ impl Viewer {
             panel_options: Arc::default(),
             analysing: false,
             opened: false,
+            to_map: None,
+            map: None,
             reading: None,
             shelf: Shelf::default(),
             filling: None,
@@ -964,11 +970,38 @@ impl Viewer {
             }
             View::Elbow | View::Variable => info.analysed,
             View::Grid => return self.grid.is_empty().then_some("Add plots to it first"),
+            View::Conditions | View::Shares => return self.no_samples(view, info),
             // Statistics of raw counts would mean nothing.
             View::Volcano | View::Markers => self.grouping.is_some() && info.layer_kind == "log",
             _ => self.grouping.is_some(),
         };
         (!can).then_some(FIRST)
+    }
+
+    /// What the data lack for a plot that compares samples.
+    fn no_samples(&self, view: View, info: &Info) -> Option<&'static str> {
+        if view == View::Conditions && !info.has_counts {
+            return Some("Needs raw counts");
+        }
+        // The engine takes no more than these for samples, nor for their conditions.
+        let columns = info.batches.iter();
+        let columns = columns.filter(|c| info.kind(c) == Some(Kind::Groups));
+        let (all, left) = columns.fold((0, 0), |(all, left), c| {
+            (
+                all + 1,
+                left + usize::from(Some(c) != self.grouping.as_ref()),
+            )
+        });
+        let needed = if view == View::Conditions { 2 } else { 1 };
+        match all {
+            0 => Some("Needs a column of samples"),
+            n if n < needed => Some("Needs a column of conditions"),
+            _ if self.grouping.is_none() => Some("Run the analysis first"),
+            // The samples themselves are the groups now.
+            _ if left < needed && !info.analysed => Some("Run the analysis first"),
+            _ if left < needed => Some("Group by clusters first"),
+            _ => None,
+        }
     }
 
     /// The colours of the groups in the panel: those of the plot beside it.
@@ -1346,9 +1379,64 @@ impl Viewer {
     fn show_column(&mut self, column: String, cx: &mut Context<Self>) {
         self.reading = None;
         if self.view != View::Embedding && !self.view.is_spread() {
+            if self.is_kept() {
+                self.to_map = Some(column);
+                return cx.notify();
+            }
             self.show(View::Embedding, cx);
         }
         self.color_by(column, cx)
+    }
+
+    #[cfg(test)]
+    pub fn choose_column(&mut self, column: &str, cx: &mut Context<Self>) {
+        self.show_column(column.into(), cx)
+    }
+
+    /// Whether the plot stays when a map is asked for. In the analysis the plots are looked at one
+    /// after another, and an empty tab has none.
+    fn is_kept(&self) -> bool {
+        !self.analysing && !self.is_empty() && self.can_show(View::Embedding)
+    }
+
+    /// Whether a gene has a place in the plot shown.
+    fn has_room_for_genes(&self) -> bool {
+        self.view.takes_genes() || [View::Embedding, View::Grid].contains(&self.view)
+    }
+
+    /// What a press on a gene does.
+    fn gene_tip(&self) -> &'static str {
+        if !self.has_room_for_genes() && self.is_kept() {
+            "Show this gene on a map in another tab"
+        } else if self.view == View::Embedding {
+            "Colour by this gene"
+        } else {
+            "Add this gene"
+        }
+    }
+
+    /// What a press on a column or a score does.
+    fn column_tip(&self, here: &'static str) -> &'static str {
+        if self.view != View::Embedding && !self.view.is_spread() && self.is_kept() {
+            "Show on a map in another tab"
+        } else {
+            here
+        }
+    }
+
+    /// Shows a gene or a column on the map of this tab.
+    pub fn map_of(&mut self, name: String, cx: &mut Context<Self>) {
+        self.show(View::Embedding, cx);
+        if self.info.as_ref().is_some_and(|i| i.kind(&name).is_some()) {
+            self.color_by(name, cx)
+        } else {
+            self.choose_gene(&name, cx)
+        }
+    }
+
+    /// Whether it shows a map alone.
+    pub fn is_map(&self) -> bool {
+        self.view == View::Embedding
     }
 
     fn group_by(&mut self, column: String, cx: &mut Context<Self>) {
@@ -1371,6 +1459,10 @@ impl Viewer {
         if self.gene_for_panel(gene) {
             return cx.notify();
         }
+        if !self.has_room_for_genes() && self.is_kept() {
+            self.to_map = Some(gene.to_string());
+            return cx.notify();
+        }
         self.by = Some(gene.to_string());
         if !self.genes.iter().any(|g| g == gene) {
             if self.genes.len() == MANY_GENES {
@@ -1378,7 +1470,7 @@ impl Viewer {
             }
             self.genes.push(gene.to_string());
         }
-        if !self.view.takes_genes() && ![View::Embedding, View::Grid].contains(&self.view) {
+        if !self.has_room_for_genes() {
             let to = [View::Embedding, View::Violin]
                 .into_iter()
                 .find(|v| self.can_show(*v));
@@ -1470,10 +1562,11 @@ impl Viewer {
         match hit {
             Hit::Gene(gene) => self.choose_gene(&gene, cx),
             Hit::Column(column) => {
-                if ![View::Embedding, View::Grid].contains(&self.view) && !self.view.is_spread() {
-                    self.show(View::Embedding, cx);
+                if self.view == View::Grid {
+                    self.color_by(column, cx);
+                } else {
+                    self.show_column(column, cx);
                 }
-                self.color_by(column, cx);
             }
         }
         self.input.update(cx, |i, cx| i.set_text("", cx));
@@ -2242,7 +2335,8 @@ impl Viewer {
                         this.start_layout(cx);
                         None
                     }
-                    "cells" | "clusters" | "methods" | "compare" | "code" | "plan" | "data" => {
+                    "cells" | "clusters" | "questions" | "methods" | "compare" | "code"
+                    | "plan" | "data" => {
                         this.reading = behind::Page::from_key(&what);
                         None
                     }
@@ -3823,7 +3917,7 @@ impl Viewer {
                                     clip(gene, 20),
                                     this.by.as_ref() == Some(gene),
                                 )
-                                .tooltip(tip("Colour by this gene"))
+                                .tooltip(tip(this.gene_tip()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.choose_gene(&show, cx)
                                 })),
@@ -3879,7 +3973,7 @@ impl Viewer {
         let chips = genes.into_iter().enumerate().map(|(i, gene)| {
             chip(("offer", i), clip(&gene, 20), false)
                 .debug_selector(move || format!("offer-{i}"))
-                .tooltip(tip("Add this gene"))
+                .tooltip(tip(self.gene_tip()))
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_gene(&gene, cx)))
         });
         Some(
@@ -3923,7 +4017,7 @@ impl Viewer {
                             .when(usable, |d| {
                                 d.cursor_pointer()
                                     .hover(|s| s.bg(theme::sunken()))
-                                    .tooltip(tip("Colour by this column"))
+                                    .tooltip(tip(this.column_tip("Colour by this column")))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.show_column(name.clone(), cx)
                                     }))
@@ -5454,7 +5548,11 @@ impl Viewer {
                 div()
                     .max_w(px(440.))
                     .text_size(px(if i == 0 { 12. } else { 10.5 }))
-                    .text_color(theme::faint())
+                    .text_color(if i == 0 {
+                        theme::text()
+                    } else {
+                        theme::muted()
+                    })
                     .child(line)
             }))
     }
@@ -5770,7 +5868,7 @@ impl Render for Viewer {
                         match self.page() {
                             Some(page) => view
                                 .flex_col()
-                                .child(self.behind(page, cx))
+                                .child(self.behind(page, window, cx))
                                 .children(self.bar_under(page, cx)),
                             None => view.child(self.stage(window, cx)),
                         }
@@ -5884,6 +5982,7 @@ impl Viewer {
             step: self.step_open().map(|s| format!("{s:?}")),
             page: self.page().map(behind::Page::key),
             unanswered: self.questions_open(),
+            further: self.parts.contains(&Part::Trajectory) || self.parts.contains(&Part::Active),
             methods: self.methods_seen(),
             runs: self.compared_seen(),
             zoom: self.zoom,
@@ -5987,6 +6086,8 @@ pub struct Seen {
     pub runs: Option<(usize, Vec<String>)>,
     /// The questions these data cannot answer, and why.
     pub unanswered: Vec<(String, &'static str)>,
+    /// Whether the settings of one of those are in the panel.
+    pub further: bool,
     /// The step that is open, and the page read in the place of the plot.
     pub step: Option<String>,
     pub page: Option<&'static str>,
