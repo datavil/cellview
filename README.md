@@ -111,6 +111,10 @@ Run it again to update. Then drop a file on the window: `h5ad` `10x` `zarr` `cpx
 
 <sub><b>24 kinds of plots</b>, every one adjustable, in the palettes of the journals.</sub>
 
+<img src="docs/pictures/adjust.webp" alt="The panel beside a map, with its point size, names, halo and arrows to change" width="100%">
+
+<sub><b>Adjust every detail</b> beside the plot, from point size to labels.</sub>
+
 </div>
 
 ## Publish
