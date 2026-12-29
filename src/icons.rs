@@ -49,6 +49,7 @@ icons!(
     "pca",
     "points",
     "quality",
+    "rename",
     "ridge",
     "scatter",
     "select",

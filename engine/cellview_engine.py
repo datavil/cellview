@@ -289,7 +289,7 @@ def tidy() -> None:
     limit = time.time() - KEEP_DAYS * 86400
     for folder in CACHE.iterdir():
         used = folder / "used"
-        if (folder / "analysis.json").is_file():
+        if (folder / "analysis.json").is_file() or any(folder.glob("subsets/*/subset.json")):
             continue
         if used.is_file() and used.stat().st_mtime < limit:
             shutil.rmtree(folder, ignore_errors=True)
@@ -474,15 +474,19 @@ class Dataset:
     # in it runs to its end.
     using: dict[Path, object] = {}
 
-    def __init__(self, path: str, report, closed=lambda: False) -> None:
+    def __init__(self, path: str, report, closed=lambda: False, subset: str | None = None) -> None:
         self.path = Path(path).expanduser()
         if not self.path.exists():
             raise Problem(f"There is no file at {self.path}")
-        self.home = cache_of(self.path)
+        # What is made of the file is in `root`, and what of the cells shown in `home`.
+        self.root = self.home = cache_of(self.path)
         self.home.mkdir(parents=True, exist_ok=True)
         (self.home / "used").touch()
         self._hold(report)
-        Dataset.using[self.home] = closed
+        Dataset.using[self.root] = closed
+        self.subset = subset
+        if subset is not None and self._subset_state(subset) is not None:
+            self.home = self.root / "subsets" / subset
         try:
             self._open(report)
         except BaseException:
@@ -492,10 +496,10 @@ class Dataset:
     def _hold(self, report) -> None:
         """Keep the cache of this file to oneself. Two that write there would undo each other's
         work, be they windows of one cellview or of two."""
-        self.held = open(self.home / "lock", "a")  # noqa: SIM115 (`close` does)
+        self.held = open(self.root / "lock", "a")  # noqa: SIM115 (`close` does)
         start = time.monotonic()
         while not lock(self.held):
-            if (closed := Dataset.using.get(self.home)) and closed():
+            if (closed := Dataset.using.get(self.root)) and closed():
                 report("Finishing what was begun in the window that was closed")
             elif time.monotonic() - start > WAIT:
                 self.held.close()
@@ -505,7 +509,7 @@ class Dataset:
 
     def close(self) -> None:
         """Let others have the cache."""
-        Dataset.using.pop(self.home, None)
+        Dataset.using.pop(self.root, None)
         self.held.close()
 
     def _open(self, report) -> None:
@@ -575,6 +579,11 @@ class Dataset:
         self.cost: dict | None = None
         self._note_kinds()
         self.raw, self.numbered = self._number_groups(self.raw)
+        self.cells_in_file = self.raw.count_cells()
+        if self.subset is not None and self.home == self.root:
+            self.subset = None
+            self.notes.append("That subset was deleted, or the file has changed since. All cells are shown.")
+        self.raw = self._only_subset(self.raw)
         self.atlas = self.raw
         self.drawn = self._drawn_before()
         self._restore()
@@ -612,7 +621,7 @@ class Dataset:
                 atlas = self._rewrite(error)
         elif suffix == ".h5" or suffix == ".mtx" or path.is_dir():
             self.format = "10x"
-            store = self.home / "source.cpx"
+            store = self.root / "source.cpx"
             if not is_store(store):
                 report("Converting the matrix")
                 cp.convert(path, store, on_duplicate_ids="suffix")
@@ -640,7 +649,7 @@ class Dataset:
         import scipy.sparse as sparse
         from cytoplex.errors import StoreInputError
 
-        copy = self.home / "source.h5ad"
+        copy = self.root / "source.h5ad"
         if not copy.is_file():
             try:
                 with warnings.catch_warnings():
@@ -757,7 +766,7 @@ class Dataset:
         """Show all genes of .raw in place of an X that is scaled or the like, from a copy."""
         import cytoplex as cp
 
-        copy = self.home / "raw.h5ad"
+        copy = self.root / "raw.h5ad"
         if not copy.is_file():
             report("Converting the file")
             part = copy.with_suffix(".part.h5ad")
@@ -765,7 +774,7 @@ class Dataset:
                 warnings.simplefilter("ignore")
                 exec(raw_step(self.path, str(part)), {})  # noqa: S102 (written here, from quoted names)
             # Another was made of X.
-            (self.home / "start.h5ad").unlink(missing_ok=True)
+            (self.root / "start.h5ad").unlink(missing_ok=True)
             os.replace(part, copy)
         atlas = cp.scan(copy, on_duplicate_ids="suffix")
         before, own = self.raw.schema(), self.scan_arguments.get("layer", "counts")
@@ -846,7 +855,7 @@ class Dataset:
         if found and self.start is None:
             import h5py
 
-            copy = self.home / "start.h5ad"
+            copy = self.root / "start.h5ad"
             if not copy.is_file():
                 part = copy.with_suffix(".part.h5ad")
                 shutil.copyfile(self.source, part)
@@ -854,8 +863,99 @@ class Dataset:
                     for name in found:
                         del file["obsm"][name]
                 os.replace(part, copy)
-            self.start, _ = self._number_groups(cp.scan(copy, **self.scan_arguments))
+            self.start = self._only_subset(self._number_groups(cp.scan(copy, **self.scan_arguments))[0])
         return self.start or self.raw
+
+    # -- subsets -----------------------------------------------------------------------
+    # Some of the cells, analysed on their own from the counts of the file. Each has a folder with
+    # the names of its cells and all that a file has too, so nothing else has to know of them.
+
+    def _subset_state(self, which: str) -> dict | None:
+        try:
+            return json.loads((self.root / "subsets" / which / "subset.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def _write_subset(self, which: str, state: dict) -> None:
+        place = self.root / "subsets" / which / "subset.json"
+        place.with_suffix(".part").write_text(json.dumps(state, indent=2), "utf-8")
+        os.replace(place.with_suffix(".part"), place)
+
+    def _only_subset(self, atlas):
+        if self.subset is None:
+            return atlas
+        import polars as pl
+
+        cells = pl.read_csv(self.home / "cells.csv", schema_overrides={"cell_id": pl.String})
+        return atlas.take_cells(cells["cell_id"].to_list())
+
+    def subsets(self) -> list[dict]:
+        """The subsets of this file, each after the one it was made of."""
+        states = {folder.name: state for folder in sorted((self.root / "subsets").glob("*"))
+                  if (state := self._subset_state(folder.name)) is not None}
+        out = []
+
+        def add(of: str | None, depth: int) -> None:
+            for which, state in states.items():
+                if state["of"] == of:
+                    out.append({"id": which, "name": state["name"], "of": of, "depth": depth,
+                                "cells": state["cells"]})
+                    add(which, depth + 1)
+
+        add(None, 1)
+        return out
+
+    def make_subset(self, name: str, column: str, groups: list[str], batch: str | None) -> dict:
+        """Puts the cells of some groups down as a subset, and says which it is. It is analysed once it
+        is opened, with the settings of now but for the cutoffs, which its cells have passed."""
+        import polars as pl
+
+        found = pl.DataFrame({"cell_id": self.shown.cell_ids(), "of": self.column(column).cast(pl.String)})
+        cells = found.filter(pl.col("of").is_in(groups)).select("cell_id")
+        if len(cells) < 10:
+            raise Problem(f"A subset needs at least 10 cells, and these are {len(cells)}.")
+        if len(cells) == len(found):
+            raise Problem("These are all the cells there are. Leave a group out.")
+        if batch and self.column(batch).filter(found["of"].is_in(groups)).n_unique() < 2:
+            raise Problem(f"These cells are all of one {batch}. Choose None for the batch correction.")
+        params = {**DEFAULTS, **(self.params or {}), **dict.fromkeys(CUTOFFS), "batch": batch,
+                  **{key: DEFAULTS[key] for key in ("doublets", "remove_doublets", "doublet_batch")}}
+        which = str(time.time_ns())
+        (self.root / "subsets" / which).mkdir(parents=True)
+        cells.write_csv(self.root / "subsets" / which / "cells.csv")
+        self._write_subset(which, {"name": self._own_name(name.strip() or ", ".join(groups)), "of": self.subset,
+                                   "column": column, "groups": groups, "cells": len(cells), "params": params})
+        return {**self.info(), "made": which}
+
+    def _own_name(self, name: str, own: str | None = None) -> str:
+        taken = {one["name"] for one in self.subsets() if one["id"] != own}
+        free, number = name, 2
+        while free in taken:
+            free, number = f"{name} {number}", number + 1
+        return free
+
+    def _the_subset(self, which: str) -> dict:
+        state = self._subset_state(which)
+        if state is None:
+            raise Problem("That subset is not there any more.")
+        return state
+
+    def name_subset(self, which: str, name: str) -> dict:
+        state = self._the_subset(which)
+        if name.strip():
+            self._write_subset(which, {**state, "name": self._own_name(name.strip(), which)})
+        return self.info()
+
+    def drop_subset(self, which: str) -> dict:
+        """Deletes a subset and what was made of it. Those made of it have their own cells and stay."""
+        state = self._the_subset(which)
+        if which == self.subset:
+            raise Problem("This subset is shown. Go to another first.")
+        for one in self.subsets():
+            if one["of"] == which:
+                self._write_subset(one["id"], {**self._the_subset(one["id"]), "of": state["of"]})
+        shutil.rmtree(self.root / "subsets" / which, ignore_errors=True)
+        return self.info()
 
     def _first(self, kind: str, prefer=()) -> str | None:
         names = [name for name, k in self.kinds.items() if k == kind and name.lower() not in PARTS]
@@ -1770,7 +1870,8 @@ class Dataset:
                 continue
             if dtype in ("Enum", "Categorical", "String", "Boolean"):
                 groups = column.get("n_categories")
-                if groups is None:
+                # A subset can lack some of the groups its column knows.
+                if groups is None or self.subset is not None:
                     groups = self.column(name).n_unique()
                 kind = "groups" if groups <= MAX_GROUPS else "text"
                 out.append({"name": name, "kind": kind, "groups": groups})
@@ -1801,6 +1902,9 @@ class Dataset:
             "format": self.format,
             "cells": self.shown.count_cells(),
             "cells_read": self.raw.count_cells(),
+            "cells_in_file": self.cells_in_file,
+            "subset": self.subset,
+            "subsets": self.subsets(),
             "genes_read": self.raw.count_features(),
             # The most variable first, as they are suggested.
             "genes": self.by_variance or self.genes,
@@ -1818,7 +1922,8 @@ class Dataset:
             "batches": self.batches(),
             "doublets": self.doublets_found(),
             "has_graph": self.has_graph(),
-            "params": self.params or {**DEFAULTS, "min_genes": self.least_genes()},
+            "params": self.params or (self._the_subset(self.subset)["params"] if self.subset else
+                                      {**DEFAULTS, "min_genes": self.least_genes()}),
             "names": self.names,
             "named": {base: one["column"] for base, one in self.named.items()},
             "picked": self.picked_in,
@@ -3901,7 +4006,11 @@ class Dataset:
         if self.picked_in is not None:
             # Which cells were drawn around cannot be worked out again, so they go with it.
             listed = Path(path).with_name(Path(path).stem + "-selection.csv")
-        text = self.script(spec, listed, tables)
+        cells = None
+        if self.subset is not None:
+            cells = Path(path).with_name(Path(path).stem + "-cells.csv")
+            shutil.copyfile(self.home / "cells.csv", cells)
+        text = self.script(spec, listed, tables, cells)
         if listed is not None:
             pl.DataFrame({
                 "cell_id": self.shown.cell_ids(),
@@ -3910,10 +4019,11 @@ class Dataset:
         Path(path).write_text(text, "utf-8")
         return {"path": path}
 
-    def script(self, spec: dict, listed: Path | None = None, tables: dict[str, Path] | None = None) -> str:
+    def script(self, spec: dict, listed: Path | None = None, tables: dict[str, Path] | None = None,
+               cells: Path | None = None) -> str:
         """What the window did, as Python to run without it. The cells that were drawn around
-        are read from the file they are `listed` in, and what tells the activity of pathways and
-        regulators from the `tables`."""
+        are read from the file they are `listed` in, what tells the activity of pathways and
+        regulators from the `tables`, and which cells a subset has from `cells`."""
         self.refuse_faults(spec)
         plots = [p for p, _ in self.panels_of(spec)] if spec["view"] == "grid" else [spec]
         typed = any((p.get("tune") or {}).get(k) for p in plots for k in ("kwargs", "layers"))
@@ -3975,6 +4085,11 @@ class Dataset:
             options = "".join(f", {k}={quoted(v)}" for k, v in self.scan_arguments.items())
             out.append(f"atlas = cp.scan({source}{options})")
         out += self.numbered
+        if self.subset is not None:
+            out += [f"# Only the cells of the subset {quoted(self._the_subset(self.subset)['name'])}.",
+                    f"subset = pl.read_csv({quoted(str(cells or self.home / 'cells.csv'))}, "
+                    'schema_overrides={"cell_id": pl.String})',
+                    'atlas = atlas.take_cells(subset["cell_id"].to_list())']
         if self.params is not None:
             store = quoted(self.path.stem + "-analysis.cpx")
             out += ["", *self.steps({**DEFAULTS, **self.params})]
@@ -4668,7 +4783,7 @@ def perform(request: dict, worker: Worker, report) -> dict:
                 samples.fetch(wanted["name"], wanted["sha"], Path(request["path"]), report)
             except samples.Failed as error:
                 raise Problem(str(error)) from error
-        worker.dataset = Dataset(request["path"], report, lambda: worker.closed)
+        worker.dataset = Dataset(request["path"], report, lambda: worker.closed, request.get("subset"))
         return worker.dataset.info()
     data = worker.dataset
     if data is None:
@@ -4724,6 +4839,12 @@ def perform(request: dict, worker: Worker, report) -> dict:
         return data.pick(request["cells"], request.get("column"))
     if op == "keep_cells":
         return data.keep_cells(request["name"], request["cells"])
+    if op == "make_subset":
+        return data.make_subset(request["name"], request["column"], request["groups"], request.get("batch"))
+    if op == "name_subset":
+        return data.name_subset(request["subset"], request["name"])
+    if op == "drop_subset":
+        return data.drop_subset(request["subset"])
     if op == "split":
         return data.split_group(request["column"], request["group"], request["resolution"])
     if op == "join_again":

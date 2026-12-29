@@ -3434,6 +3434,80 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_subset_has_an_analysis_of_its_own(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("subset");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        let whole = until(&view, cx, "the analysis", |s| !s.groups.is_empty());
+        click(cx, "tab-0");
+        assert!(cx.debug_bounds("subsets").is_none());
+
+        // The group that was chosen is in the card already, and can be left out for another.
+        click(cx, "group-1");
+        click(cx, "subset");
+        click(cx, "subset-group-0");
+        click(cx, "subset-add");
+        click(cx, "subset-add-0");
+        cx.simulate_keystrokes("escape");
+        click(cx, "subset");
+        click(cx, "subset-add");
+        click(cx, "subset-add-0");
+        cx.simulate_input("Two");
+        click(cx, "subset-go");
+        let named = |s: &Seen, name: &str| s.subsets.1.as_deref() == Some(name);
+        let two = until(&view, cx, "its analysis", |s| {
+            named(s, "Two") && s.code.is_some() && s.by.as_deref() == Some("leiden")
+        });
+        assert!(two.cells < whole.cells, "{:?}", two.cells);
+        assert_eq!(two.error, None);
+        assert_eq!(two.params.min_genes, None);
+        assert_ne!(two.groups, whole.groups);
+
+        // All cells are as they were left, and so is the subset, without another run.
+        click(cx, "subsets");
+        click(cx, "all-cells");
+        let back = until(&view, cx, "all cells", |s| {
+            s.subsets.1.is_none() && !s.groups.is_empty() && s.picture.is_some()
+        });
+        assert_eq!((back.cells, &back.groups), (whole.cells, &whole.groups));
+        assert_eq!(back.params, whole.params);
+        click(cx, "subsets");
+        click(cx, "subset-0");
+        let again = until(&view, cx, "the subset", |s| {
+            named(s, "Two") && !s.groups.is_empty() && s.picture.is_some()
+        });
+        assert_eq!((again.cells, &again.groups), (two.cells, &two.groups));
+
+        // Another name, and gone once that was confirmed.
+        click(cx, "subsets");
+        click(cx, "rename-subset-0");
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("Both");
+        cx.simulate_keystrokes("enter");
+        until(&view, cx, "the name", |s| named(s, "Both"));
+        click(cx, "all-cells");
+        until(&view, cx, "all cells", |s| {
+            s.subsets.1.is_none() && !s.groups.is_empty()
+        });
+        click(cx, "subsets");
+        click(cx, "ask-drop-subset-0");
+        assert_eq!(seen(&view, cx).subsets.0, ["Both"]);
+        click(cx, "drop-subset");
+        let gone = until(&view, cx, "none", |s| s.subsets.0.is_empty());
+        assert_eq!((gone.cells, gone.error), (whole.cells, None));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn doublets_are_marked_and_then_removed(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

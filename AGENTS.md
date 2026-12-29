@@ -103,6 +103,10 @@ Every file says at its head what it is for. Beyond that:
 - The methods text is written in `engine/cellview_methods.py` from what was run and what came of it, never from the
   settings in the panel. A new step or setting needs its words there and in its test, and what cannot be known is
   said in `left`. A work it cites is in `WORKS`: check its DOI.
+- A subset is opened as a file is, by the file and its id (`at_subset` in `dataset.rs`), so it has a look of its own.
+  In the engine it is a folder in `subsets` beside the analysis, with `cells.csv` and all else a file has: `home` is that
+  folder, and `root` that of the file, with its lock and copies. `_only_subset` takes the other cells out of `raw`, so
+  nothing after it has to know. It starts from the counts, with the settings of what it was made of but for the cutoffs.
 - What a run of all the steps took is `cost`, kept with it in `analysis.json`. The memory is that of the whole engine, as the
   system counts it from the start of the run (`peak_memory`); Windows has none.
 - Two runs are told apart by `_differences`, which has a line for each setting. A new setting needs one, or a run
@@ -199,7 +203,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `methods`, `compare`, `flavor`, `by`, `grid`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `subset`, `subsets`, `methods`, `compare`, `flavor`, `by`, `grid`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

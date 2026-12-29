@@ -77,6 +77,7 @@ class Text:
 def written(data, p: dict) -> dict:
     """The text about the analysis some `Dataset` shows, run with the settings `p`."""
     text = Text()
+    _subset(text, data)
     if data.counts is not None:
         _quality(text, data, p)
     _clusters(text, data, p)
@@ -86,6 +87,19 @@ def written(data, p: dict) -> dict:
              "started from the seed 0.")
     return {"paragraphs": text.paragraphs, "references": [WORKS[key][1] for key in text.cited],
             "left": _left(data)}
+
+
+def _subset(text: Text, data) -> None:
+    """Which cells these are, where they are not all of the file."""
+    if data.subset is None:
+        return
+    states = {one["id"]: one for one in data.subsets()}
+    state = data._the_subset(data.subset)
+    groups = f"the {'group' if len(state['groups']) == 1 else 'groups'} {listed(state['groups'])} of {state['column']}"
+    of = states.get(state["of"])
+    whole = f"the subset {of['name']}" if of else "all cells"
+    text.add(f"A subset of {state['cells']:,} of the {data.cells_in_file:,} cells in the file ({groups}, as found in "
+             f"{whole}) was analysed on its own, starting from the values in the file.")
 
 
 def _quality(text: Text, data, p: dict) -> None:
@@ -206,6 +220,8 @@ def _left(data) -> list[str]:
         left.append("How the values were normalised before: the file has no raw counts to tell it by.")
     if data.named or any(data.splits[one["base"]]["names"] for one in data.split.values()):
         left.append("How you decided what each group is called, such as by marker genes or CellTypist.")
+    if data.subset is not None:
+        left.append("How the groups were found that the subset was made of.")
     if data.picked:
         left.append("How you chose the groups you drew on a map.")
     left.append("The test behind any marker genes or comparison you show, as it is chosen with the plot.")

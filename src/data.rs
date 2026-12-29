@@ -14,6 +14,14 @@ pub struct Info {
     /// Cells shown, and cells in the file.
     pub cells: usize,
     pub cells_read: usize,
+    /// All cells of the file, of which a subset has some.
+    #[serde(default)]
+    pub cells_in_file: usize,
+    /// The subset shown, by its id, and all there are of the file, each after what it is of.
+    #[serde(default)]
+    pub subset: Option<String>,
+    #[serde(default)]
+    pub subsets: Vec<Subset>,
     /// Genes in the file.
     pub genes_read: usize,
     /// The most variable first, once the engine ranked them.
@@ -69,6 +77,24 @@ pub struct Info {
     /// The fewest genes of a cell to start from, less where only some were measured.
     pub least_genes: f64,
     pub notes: Vec<String>,
+}
+
+/// Some of the cells of a file, which have an analysis of their own.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Subset {
+    pub id: String,
+    pub name: String,
+    /// The subset it was made of, if it was not of all cells, and how many it is under.
+    pub of: Option<String>,
+    pub depth: usize,
+    pub cells: usize,
+}
+
+impl Info {
+    pub fn shown_subset(&self) -> Option<&Subset> {
+        let shown = self.subset.as_ref()?;
+        self.subsets.iter().find(|s| s.id == *shown)
+    }
 }
 
 /// A column in which groups of another were split further.

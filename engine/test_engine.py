@@ -3046,6 +3046,96 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertFalse(ask("drop_before")["can_compare"])
         self.assertEqual(len(list(home.glob("analysis-*.cpx"))), 1)
 
+    def test_a_subset_is_analysed_as_a_file_of_its_cells_would_be(self):
+        import anndata
+        import cytoplex as cp
+
+        folder = Path(self.folder.name) / "subset"
+        folder.mkdir()
+        path = folder / "cells.h5ad"
+        path.write_bytes(SAMPLE.read_bytes())
+        ask = functools.partial(self.engine.ask, data="subset")
+        ask("open", path=str(path))
+        whole = ask("analyse", params={**TUTORIAL, "n_top_genes": 1500})
+        self.assertEqual((whole["subset"], whole["subsets"]), (None, []))
+        sizes = {g["name"]: g["cells"] for g in ask("groups", column="leiden")["groups"]}
+        two = [g for g, _ in sorted(sizes.items(), key=lambda one: -one[1])[:2]]
+
+        def refused(**rest):
+            return self.engine.wait(self.engine.post("make_subset", data="subset", name="", **rest))["error"]
+
+        self.assertIn("at least 10 cells", refused(column="leiden", groups=["none"]))
+        self.assertIn("all the cells", refused(column="leiden", groups=list(sizes)))
+        self.assertIn("all of one leiden", refused(column="leiden", groups=two[:1], batch="leiden"))
+        made = ask("make_subset", name=" ", column="leiden", groups=two)
+        self.assertEqual([(s["name"], s["depth"], s["cells"]) for s in made["subsets"]],
+                         [(", ".join(two), 1, sizes[two[0]] + sizes[two[1]])])
+        first = made["made"]
+        opened = ask("open", path=str(path), subset=first)
+        cells = sizes[two[0]] + sizes[two[1]]
+        self.assertEqual((opened["cells"], opened["cells_read"], opened["cells_in_file"], opened["analysed"]),
+                         (cells, cells, 2700, False))
+        # As before, but for the cutoffs, which these cells have passed.
+        params = opened["params"]
+        self.assertEqual((params["min_genes"], params["max_mito"], params["n_top_genes"]), (None, None, 1500))
+        done = ask("analyse", params=params)
+
+        # A file with only these cells has the same come of it.
+        names = next(self.cache.glob(f"*/subsets/{first}/cells.csv")).read_text().split()[1:]
+        alone = folder / "alone.h5ad"
+        anndata.read_h5ad(path)[names].copy().write_h5ad(alone)
+        self.engine.ask("open", data="alone", path=str(alone))
+        other = self.engine.ask("analyse", data="alone", params=params)
+        self.assertEqual(done["genes"], other["genes"])
+
+        def clusters(name, given):
+            to = folder / f"{name}.cpx"
+            self.engine.ask("save_data", data=given, path=str(to))
+            atlas = cp.scan(to)
+            return dict(zip(atlas.cell_ids().to_list(), atlas.pull("leiden").cast(str).to_list(), strict=True))
+
+        found = clusters("one", "subset")
+        self.assertEqual(found, clusters("two", "alone"))
+        self.assertEqual(set(found), set(names))
+
+        # So has the script, which gets the cells beside it.
+        script = folder / "s.py"
+        ask("save_script", path=str(script), spec=spec("embedding", by="leiden"))
+        run = subprocess.run([sys.executable, "s.py"], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        atlas = cp.scan(folder / "cells-analysis.cpx")
+        self.assertEqual(found, dict(zip(atlas.cell_ids().to_list(), atlas.pull("leiden").cast(str).to_list(),
+                                         strict=True)))
+        text = " ".join(ask("methods")["paragraphs"])
+        self.assertIn(f"A subset of {cells:,} of the 2,700 cells in the file (the groups {two[0]} and {two[1]} of "
+                      "leiden, as found in all cells) was analysed on its own", text)
+
+        # One of the subset, of which that is said too. A name is given once.
+        ask("name_subset", subset=first, name="T cells")
+        sizes = {g["name"]: g["cells"] for g in ask("groups", column="leiden")["groups"]}
+        nested = ask("make_subset", name="T cells", column="leiden", groups=[next(iter(sizes))])
+        self.assertEqual([(s["name"], s["of"], s["depth"]) for s in nested["subsets"]],
+                         [("T cells", None, 1), ("T cells 2", first, 2)])
+        inner = ask("open", path=str(path), subset=nested["made"])
+        self.assertEqual(inner["cells"], sizes[next(iter(sizes))])
+
+        # All cells are as they were, and what is in a subset comes back with it.
+        again = ask("open", path=str(path))
+        self.assertEqual({**again, "subsets": []}, {**whole, "genes": again["genes"],
+                                                    "variable": again["variable"], "drawn": again["drawn"]})
+        back = ask("open", path=str(path), subset=first)
+        self.assertEqual((back["analysed"], back["params"]), (True, params))
+        self.assertIn("is shown", self.engine.wait(
+            self.engine.post("drop_subset", data="subset", subset=first))["error"])
+
+        # What was made of a deleted one stays, and that one is not found again.
+        ask("open", path=str(path))
+        left = ask("drop_subset", subset=first)["subsets"]
+        self.assertEqual([(s["name"], s["of"], s["depth"]) for s in left], [("T cells 2", None, 1)])
+        gone = ask("open", path=str(path), subset=first)
+        self.assertEqual((gone["subset"], gone["cells"]), (None, whole["cells"]))
+        self.assertIn("deleted", " ".join(gone["notes"]))
+
     def test_the_methods_say_what_was_done(self):
         import anndata
         import cytoplex as cp

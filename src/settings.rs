@@ -115,6 +115,11 @@ pub fn write_look(origin: &str, look: &Value) {
     let _ = write_whole(&look_path(origin), look.to_string().as_bytes());
 }
 
+/// Drops the look of data that are gone.
+pub fn forget_look(origin: &str) {
+    let _ = std::fs::remove_file(look_path(origin));
+}
+
 /// How many files are remembered.
 const RECENT: usize = 10;
 

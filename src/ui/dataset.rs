@@ -86,7 +86,19 @@ impl Sample {
 }
 
 pub fn sample(origin: &str) -> Option<&'static Sample> {
-    SAMPLES.iter().find(|s| s.origin == origin)
+    SAMPLES.iter().find(|s| s.origin == file_of(origin))
+}
+
+/// What stands between a file and the subset of its cells in what a window is about, so that each
+/// subset is remembered with its own tabs.
+const SUBSET: &str = "#subset=";
+
+pub fn file_of(origin: &str) -> &str {
+    origin.rsplit_once(SUBSET).map_or(origin, |(file, _)| file)
+}
+
+pub fn at_subset(file: &str, which: Option<&str>) -> String {
+    which.map_or(file.into(), |which| format!("{file}{SUBSET}{which}"))
 }
 
 /// Why a request came to nothing.
@@ -180,6 +192,7 @@ pub fn bring_forward(origin: &str, here: Option<&Entity<Dataset>>, cx: &mut App)
 
 /// Where what is remembered by some name is.
 fn path_of(origin: &str) -> PathBuf {
+    let origin = file_of(origin);
     if origin == SAMPLE {
         return settings::home().join("samples").join("pbmc3k.h5ad");
     }
@@ -214,6 +227,7 @@ pub async fn answer(mut answers: UnboundedReceiver<Answer>) -> Option<Result<Val
 }
 
 pub fn origin_name(origin: &str) -> String {
+    let origin = file_of(origin);
     if origin == SAMPLE {
         return "PBMC 3k".into();
     }
@@ -391,7 +405,7 @@ impl Dataset {
         after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
     ) -> Result<(), String> {
         let (sample, path) = (sample(origin), path_of(origin));
-        if origin == SAMPLE
+        if file_of(origin) == SAMPLE
             && std::fs::metadata(&path).ok().map(|m| m.len()) != Some(PBMC3K.len() as u64)
         {
             settings::write_whole(&path, PBMC3K)
@@ -409,14 +423,21 @@ impl Dataset {
         };
         let title = format!("Opening {}", origin_name(origin));
         let mut with = json!({ "path": path.to_string_lossy() });
+        if let Some((_, which)) = origin.rsplit_once(SUBSET) {
+            with["subset"] = json!(which);
+        }
         if let Some(sample) = sample {
             let (name, sha) = sample.remote;
             with["sample"] = json!({ "name": name, "sha": sha });
         }
-        let origin = origin.to_string();
+        let file = file_of(origin).to_string();
         let then = move |this: &mut Self, value, cx: &mut Context<Self>| {
-            settings::remember(&origin);
+            settings::remember(&file);
             this.take(value)?;
+            // One that is gone is not what is shown.
+            if this.known.info.as_ref().is_some_and(|i| i.subset.is_none()) {
+                this.known.origin = Some(file);
+            }
             if this.known.info.as_ref().is_some_and(|i| i.has_counts) {
                 this.ask("suggest", json!({}), cx, |this, value| {
                     this.known.suggested = value.ok().and_then(|v| serde_json::from_value(v).ok());

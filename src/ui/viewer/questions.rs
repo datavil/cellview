@@ -15,16 +15,18 @@ enum Question {
     Active,
     Conditions,
     Shares,
+    Subset,
 }
 
 impl Question {
-    const ALL: [Question; 6] = [
+    const ALL: [Question; 7] = [
         Question::Markers,
         Question::Types,
         Question::Order,
         Question::Active,
         Question::Conditions,
         Question::Shares,
+        Question::Subset,
     ];
 
     /// The name of its button, its icon, what the analysis is called and what it answers.
@@ -66,6 +68,12 @@ impl Question {
                 "Cell composition",
                 "How large each group is in every sample. A plot, not a test",
             ),
+            Question::Subset => (
+                "ask-subset",
+                "select",
+                "Subset analysis",
+                "What differs within some groups, with all steps run on them",
+            ),
         }
     }
 }
@@ -91,7 +99,7 @@ impl Viewer {
             Question::Types if self.clusters().is_some() && self.clusters() == info.picked => {
                 Some("The groups shown were drawn on a map. Colour by others first")
             }
-            Question::Types => ungrouped,
+            Question::Types | Question::Subset => ungrouped,
             Question::Order => ungrouped.or((!info.has_graph).then_some(FIRST)),
             Question::Active if info.networks.iter().all(|n| n.megabytes.is_none()) => {
                 Some("There is no table of pathways for the genes of these data")
@@ -127,6 +135,7 @@ impl Viewer {
                 }
             }
             Question::Active => self.open_further(Part::Active, cx),
+            Question::Subset => self.start_subset(px(300.), window, cx),
         }
     }
 
@@ -181,7 +190,11 @@ impl Viewer {
         let mut cards = cards.into_iter().peekable();
         while cards.peek().is_some() {
             let row = div().flex().gap(px(14.));
-            rows.push(row.children(cards.by_ref().take(3)));
+            let some: Vec<_> = cards.by_ref().take(3).collect();
+            // The last row can have fewer, which are no wider for it.
+            let empty = 3 - some.len();
+            let empty = (0..empty).map(|_| div().flex_1().px(px(15.)));
+            rows.push(row.children(some).children(empty));
         }
         div()
             .id("questions")
@@ -232,6 +245,7 @@ impl Viewer {
             Question::Active => ("Compute activity", "In the panel at the left"),
             Question::Conditions => ("Compare conditions", "In a tab of its own"),
             Question::Shares => ("Show shares", "In a tab of its own"),
+            Question::Subset => ("Choose groups", "All steps on some groups only"),
         };
         let (ink, fill) = match missing {
             Some(_) => (theme::faint(), theme::paper()),

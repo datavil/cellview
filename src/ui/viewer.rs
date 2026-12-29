@@ -25,7 +25,7 @@ use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
 use crate::theme;
 use crate::ui::dataset::{
-    self, bring_forward, origin_name, Busy, Dataset, Failure, Known, Lost, SAMPLE, SAMPLES,
+    self, bring_forward, file_of, origin_name, Busy, Dataset, Failure, Known, Lost, SAMPLE, SAMPLES,
 };
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
@@ -49,6 +49,7 @@ mod questions;
 mod scores;
 mod splits;
 mod steps;
+mod subsets;
 mod trajectory;
 
 /// The room left round a plot: above it for the hint, and below it for the pills.
@@ -121,6 +122,10 @@ enum Dropdown {
     Open,
     Save,
     By,
+    /// The subsets of the file, and in the card for a new one its groups and what it is corrected for.
+    Subsets,
+    SubsetGroup,
+    SubsetBatch,
     GroupBy,
     Chosen,
     Against,
@@ -193,6 +198,7 @@ enum Typing {
 enum Editing {
     Knob(Knob),
     Group(String),
+    Subset(String),
     Option(Box<Opt>),
     Export(export::Figure),
 }
@@ -294,6 +300,11 @@ pub struct Viewer {
     clustering: clusters::Clustering,
     writing: methods::Writing,
     comparing: compare::Comparing,
+    /// The card a subset is made in, and the subset that is about to be deleted.
+    making: Option<subsets::Making>,
+    dropping: Option<String>,
+    /// What was shown before turning to a subset, whose name stays until that is there.
+    turning: Option<Arc<Info>>,
     /// The card a plot is exported from, and what was chosen in it last.
     exporting: Option<export::Exporting>,
     exported: Option<export::Choice>,
@@ -476,6 +487,9 @@ impl Viewer {
             clustering: Default::default(),
             writing: Default::default(),
             comparing: Default::default(),
+            making: None,
+            dropping: None,
+            turning: None,
             exporting: None,
             exported: None,
             picture: None,
@@ -587,6 +601,9 @@ impl Viewer {
             plan: self.plan,
             sketch: self.sketch,
         } = known;
+        if self.info.is_some() || self.busy.is_none() {
+            self.turning = None;
+        }
         if other {
             self.drawing = None;
             self.closing_in = None;
@@ -604,7 +621,7 @@ impl Viewer {
             self.comparing = Default::default();
             self.markers_error = None;
             self.groups = Arc::default();
-            self.editing = None;
+            (self.editing, self.making, self.dropping) = (None, None, None);
             self.options = None;
             (self.panel, self.taken) = (None, None);
             self.reset_zoom();
@@ -1399,6 +1416,11 @@ impl Viewer {
                 None => String::new(),
             },
             Editing::Group(name) => name.clone(),
+            Editing::Subset(id) => {
+                let subsets = self.info.iter().flat_map(|i| &i.subsets);
+                let of = subsets.into_iter().find(|s| s.id == *id);
+                of.map(|s| s.name.clone()).unwrap_or_default()
+            }
             Editing::Option(o) => match self.tuned(o) {
                 Value::Null => String::new(),
                 value => o.show(value),
@@ -1460,6 +1482,7 @@ impl Viewer {
                 }
             }
             Editing::Group(name) => self.rename(&[(name, text)], cx),
+            Editing::Subset(id) => self.rename_subset(&id, text, cx),
             Editing::Export(figure) => self.read_export(figure, &text),
             Editing::Option(o) => {
                 if let Some(value) = o.read(&text) {
@@ -2007,15 +2030,19 @@ impl Viewer {
     ) {
         self.open = None;
         let Some(info) = &self.info else { return };
+        let subset = info
+            .shown_subset()
+            .map(|s| s.name.replace(['/', ':', '\\'], "-"));
         let folder = match self.origin.as_deref() {
             Some(origin) if !origin.starts_with("sample:") => {
-                Path::new(origin).parent().map(Path::to_path_buf)
+                Path::new(file_of(origin)).parent().map(Path::to_path_buf)
             }
             _ => dirs::document_dir(),
         }
         .or_else(dirs::home_dir)
         .unwrap_or_default();
-        let name = format!("{}-{}", info.title, ending);
+        let title = subset.map_or(info.title.clone(), |s| format!("{}-{s}", info.title));
+        let name = format!("{title}-{ending}");
         let mut chosen = cx.prompt_for_new_path(&folder, Some(&name));
         self.dialog = Some(cx.spawn(async move |this, cx| {
             while let Ok(Ok(Some(typed))) = chosen.await {
@@ -2210,6 +2237,12 @@ impl Viewer {
                 if what == "split" {
                     this.parts = HashSet::from([Part::Groups]);
                     this.splitting.open = true;
+                }
+                if what == "subset" {
+                    this.start_subset(px(400.), window, cx);
+                }
+                if what == "subsets" {
+                    this.open = Some(Dropdown::Subsets);
                 }
                 if what == "tissues" {
                     this.open = Some(Dropdown::Tissue);
@@ -2739,8 +2772,8 @@ impl Viewer {
 impl Viewer {
     /// What is open, beside the logo. How many groups there are changes with the clusters, and
     /// is said where they are.
-    fn summary(&self, info: &Info) -> impl IntoElement {
-        let source = if self.origin.as_deref() == Some(SAMPLE) {
+    fn summary(&self, info: &Info, cx: &mut Context<Self>) -> impl IntoElement {
+        let source = if self.origin.as_deref().map(file_of) == Some(SAMPLE) {
             "PBMC 3k, from 10x Genomics".to_string()
         } else if let Some(sample) = self.origin.as_deref().and_then(dataset::sample) {
             sample.source.to_string()
@@ -2758,6 +2791,7 @@ impl Viewer {
             _ => "values of an unknown kind",
         };
         // Each says while the pointer is on it how many there were.
+        let within = info.subset.as_ref().map_or("file", |_| "subset");
         let count = |id: &'static str, now: usize, read: usize| {
             let out = match read.saturating_sub(now) {
                 0 => "None filtered out".to_string(),
@@ -2768,10 +2802,19 @@ impl Viewer {
                 .debug_selector(move || id.into())
                 .hover(|s| s.text_color(theme::ink()))
                 .tooltip(named_tip(
-                    format!("{} {id} in the file", thousands(read)),
+                    format!("{} {id} in the {within}", thousands(read)),
                     out,
                 ))
-                .child(format!("{} {id}", thousands(now)))
+                .child(match info.subset {
+                    Some(_) if id == "cells" => {
+                        format!(
+                            "{} of {} {id}",
+                            thousands(now),
+                            thousands(info.cells_in_file)
+                        )
+                    }
+                    _ => format!("{} {id}", thousands(now)),
+                })
         };
         div()
             .debug_selector(|| "summary".into())
@@ -2794,6 +2837,7 @@ impl Viewer {
                     ))
                     .child(info.title.clone()),
             )
+            .children(self.subset_line(info, cx))
             .child(
                 div()
                     .flex()
@@ -2808,16 +2852,16 @@ impl Viewer {
     }
 
     /// The logo, with the name of the app until there is a file to name.
-    fn masthead(&self) -> impl IntoElement {
+    fn masthead(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mark = |side: f32| {
             gpui::img(self.mark[usize::from(theme::dark())].clone())
                 .size(px(side))
                 .flex_none()
         };
         let line = div().flex().items_center().px(px(20.));
-        if let Some(info) = &self.info {
+        if let Some(info) = self.info.as_ref().or(self.turning.as_ref()) {
             let line = line.gap(px(10.)).child(mark(32.));
-            return line.child(self.summary(info));
+            return line.child(self.summary(info, cx));
         }
         line.gap(px(7.)).child(mark(26.)).child(
             div()
@@ -3332,7 +3376,15 @@ impl Viewer {
                 .child(text)
         };
         let row = || div().flex().flex_wrap().items_center().gap(px(6.));
-        let mut asks = row().children(self.split_buttons(cx));
+        let subset = secondary(
+            "subset",
+            "Analyse subset…",
+            "Run all steps on some groups only",
+        )
+        .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
+            this.start_subset(e.position().y, window, cx)
+        }));
+        let mut asks = row().child(subset).children(self.split_buttons(cx));
         if unranked && self.finding {
             asks = asks.child(label("Comparing the groups…"));
         } else if unranked {
@@ -4082,8 +4134,8 @@ impl Viewer {
             .w(px(theme::side_width()))
             .h_full()
             .bg(theme::surface())
-            .child(self.masthead())
-            .when(self.info.is_none(), |d| {
+            .child(self.masthead(cx))
+            .when(self.info.is_none() && self.turning.is_none(), |d| {
                 d.child(self.path_field(focused, cx))
             })
             .child(
@@ -5723,7 +5775,8 @@ impl Render for Viewer {
                 let list = self.closing(self.plot_menu(cx), cx);
                 d.child(deferred(place.child(list)).with_priority(2))
             })
-            // Not deferred, as its own menus are.
+            // Not deferred, as their own menus are.
+            .children(self.subset_card(cx))
             .children(self.export_card(cx))
     }
 }
@@ -5811,6 +5864,7 @@ impl Viewer {
                 let made = i.trajectory.as_ref()?;
                 Some(made.groups.iter().map(|g| g.name.clone()).collect())
             }),
+            subsets: self.subsets_seen(),
             unsplit: self.splitting.error.as_ref().map(|e| e.to_string()),
         }
     }
@@ -5906,6 +5960,8 @@ pub struct Seen {
     pub active: (&'static str, Vec<String>),
     /// The groups in the order of the cells along a trajectory.
     pub order: Option<Vec<String>>,
+    /// The subsets of the file, and the one shown.
+    pub subsets: (Vec<String>, Option<String>),
     /// Why a group was not split.
     pub unsplit: Option<String>,
 }
