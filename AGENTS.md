@@ -24,8 +24,8 @@ Its users are biologists, so what it shows has to be right before it is fast or 
    The message says why. Stage your own files by name: other sessions may be at work here.
 
 Update `CHANGELOG.md` and `docs/guide.md` when what a user sees changes. The guide has the words. `README.md` is for
-the eye: pictures of the real app in light and dark (`docs/pictures`), with a phrase under each, on public data of
-many cells, drawn with larger points and an outline.
+the eye: pictures of the real app (`docs/pictures`), with a phrase under each, on public data of many cells. Some are
+light and some dark, whatever the reader's theme, each map has another palette, and only some have the cells outlined.
 
 The window is made for the human gaze. Say the least that is enough, in a phrase and not in a
 sentence: a person glances at it, and does not read it as a model would.

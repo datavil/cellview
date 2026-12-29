@@ -13,7 +13,7 @@ From raw counts to figures, in one window. No code needed.
 
 [Install](#install) · [Analyse](#analyse) · [Explore](#explore) · [Plot](#plot) · [Publish](#publish) · [Guide](docs/guide.md)
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/window-dark.webp"><img src="docs/pictures/window-light.webp" alt="cellview with a map of 57,530 cells of pancreatic cancer, coloured by cell type" width="100%"></picture>
+<img src="docs/pictures/window.webp" alt="cellview with a map of 57,530 cells of pancreatic cancer, coloured by cell type" width="100%">
 
 <sub>57,530 cells from 35 people, analysed in 13 seconds on an M4 Pro.</sub>
 
@@ -29,27 +29,26 @@ Run it again to update. Then drop a file on the window: `h5ad` `10x` `zarr` `cpx
 
 ## Analyse
 
-<table>
-<tr>
-<td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/filtering-dark.webp"><img src="docs/pictures/filtering-light.webp" alt="Histograms with cutoffs to drag, and the cells they remove in red" width="100%"></picture>
-<br><b>Drag a cutoff</b><br><sub>See which cells go before they go</sub>
-</td>
-<td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/clusters-dark.webp"><img src="docs/pictures/clusters-light.webp" alt="The same map at five resolutions, with the stability of each cluster" width="100%"></picture>
-<br><b>Pick a resolution</b><br><sub>Five side by side, with how stable each cluster is</sub>
-</td>
-</tr>
-</table>
+<div align="center">
+
+<img src="docs/pictures/filtering.webp" alt="Histograms with cutoffs to drag, and the cells they remove in red" width="100%">
+
+<b>Drag a cutoff</b><br><sub>See which cells go before they go</sub>
+
+<img src="docs/pictures/clusters.webp" alt="The same map at five resolutions, with the stability of each cluster" width="100%">
+
+<b>Pick a resolution</b><br><sub>Five side by side, with how stable each cluster is</sub>
+
+</div>
 
 <table>
 <tr>
 <td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/compare-dark.webp"><img src="docs/pictures/compare-light.webp" alt="Two runs side by side, with the cells that changed cluster" width="100%"></picture>
+<img src="docs/pictures/compare.webp" alt="Two runs side by side, with the cells that changed cluster" width="100%">
 <br><b>Compare two runs</b><br><sub>Here with and without batch correction</sub>
 </td>
 <td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/downstream-dark.webp"><img src="docs/pictures/downstream-light.webp" alt="Cards for marker genes, cell types, differential expression and more" width="100%"></picture>
+<img src="docs/pictures/downstream.webp" alt="Cards for marker genes, cell types, differential expression and more" width="100%">
 <br><b>Go further</b><br><sub>What can follow the clusters</sub>
 </td>
 </tr>
@@ -59,7 +58,7 @@ Run it again to update. Then drop a file on the window: `h5ad` `10x` `zarr` `cpx
 
 <div align="center">
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/big-dark.webp"><img src="docs/pictures/big-light.webp" alt="A map of 200,000 blood cells" width="100%"></picture>
+<img src="docs/pictures/big.webp" alt="A map of 200,000 blood cells" width="100%">
 
 <sub><b>200,000 cells</b> in one window.</sub>
 
@@ -68,11 +67,11 @@ Run it again to update. Then drop a file on the window: `h5ad` `10x` `zarr` `cpx
 <table>
 <tr>
 <td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/embryo-dark.webp"><img src="docs/pictures/embryo-light.webp" alt="A section of a mouse embryo, coloured by cell type" width="100%"></picture>
+<img src="docs/pictures/embryo.webp" alt="A section of a mouse embryo, coloured by cell type" width="100%">
 <br><b>Tissue</b><br><sub>Cells where they were</sub>
 </td>
 <td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/turning-dark.webp"><img src="docs/pictures/turning-light.webp" alt="A map in 3D that turns" width="100%"></picture>
+<img src="docs/pictures/turning.webp" alt="A map in 3D that turns" width="100%">
 <br><b>3D</b><br><sub>Drag to turn</sub>
 </td>
 </tr>
@@ -81,11 +80,11 @@ Run it again to update. Then drop a file on the window: `h5ad` `10x` `zarr` `cpx
 <table>
 <tr>
 <td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/velocity-dark.webp"><img src="docs/pictures/velocity-light.webp" alt="RNA velocity as streamlines over a map of the developing pancreas" width="100%"></picture>
+<img src="docs/pictures/velocity.webp" alt="RNA velocity as streamlines over a map of the developing pancreas" width="100%">
 <br><b>RNA velocity</b><br><sub>Where cells are heading</sub>
 </td>
 <td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/order-dark.webp"><img src="docs/pictures/order-light.webp" alt="The same cells coloured by pseudotime" width="100%"></picture>
+<img src="docs/pictures/order.webp" alt="The same cells coloured by pseudotime" width="100%">
 <br><b>Trajectory</b><br><sub>Cells in order, from the root you choose</sub>
 </td>
 </tr>
@@ -94,11 +93,11 @@ Run it again to update. Then drop a file on the window: `h5ad` `10x` `zarr` `cpx
 <table>
 <tr>
 <td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/conditions-dark.webp"><img src="docs/pictures/conditions-light.webp" alt="A volcano plot of tumour against normal fibroblasts" width="100%"></picture>
+<img src="docs/pictures/conditions.webp" alt="A volcano plot of tumour against normal fibroblasts" width="100%">
 <br><b>Tumour against normal</b><br><sub>DESeq2, by patient and not by cell</sub>
 </td>
 <td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/subsets-dark.webp"><img src="docs/pictures/subsets-light.webp" alt="The menu of subsets under the name of the file" width="100%"></picture>
+<img src="docs/pictures/subsets.webp" alt="The menu of subsets under the name of the file" width="100%">
 <br><b>Subsets</b><br><sub>All steps again, on some cells only</sub>
 </td>
 </tr>
@@ -108,7 +107,7 @@ Run it again to update. Then drop a file on the window: `h5ad` `10x` `zarr` `cpx
 
 <div align="center">
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/plots-dark.webp"><img src="docs/pictures/plots-light.webp" alt="Sixteen kinds of plots, from UMAP to volcano" width="100%"></picture>
+<img src="docs/pictures/plots.webp" alt="Sixteen kinds of plots, from UMAP to volcano" width="100%">
 
 <sub><b>24 kinds of plots</b>, every one adjustable, in the palettes of the journals.</sub>
 
@@ -118,7 +117,7 @@ Run it again to update. Then drop a file on the window: `h5ad` `10x` `zarr` `cpx
 
 <div align="center">
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/grid-dark.webp"><img src="docs/pictures/grid-light.webp" alt="A figure of six plots with letters" width="100%"></picture>
+<img src="docs/pictures/grid.webp" alt="A figure of six plots with letters" width="100%">
 
 <sub><b>Whole figures</b>, lettered and laid out. Export as PNG, JPEG, TIFF, SVG, PDF or HTML.</sub>
 
@@ -127,11 +126,11 @@ Run it again to update. Then drop a file on the window: `h5ad` `10x` `zarr` `cpx
 <table>
 <tr>
 <td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/methods-dark.webp"><img src="docs/pictures/methods-light.webp" alt="The methods section cellview wrote" width="100%"></picture>
+<img src="docs/pictures/methods.webp" alt="The methods section cellview wrote" width="100%">
 <br><b>Your methods section</b><br><sub>Written from what was run, with references</sub>
 </td>
 <td width="50%" align="center">
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/code-dark.webp"><img src="docs/pictures/code-light.webp" alt="The Python code of the analysis" width="100%"></picture>
+<img src="docs/pictures/code.webp" alt="The Python code of the analysis" width="100%">
 <br><b>Your code</b><br><sub>A Python script that runs without cellview</sub>
 </td>
 </tr>
