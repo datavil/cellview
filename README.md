@@ -29,6 +29,12 @@ use `uv` yourself, `~/.local/share/uv` and `~/.cache/uv` can go as well.
   section (`spatial`) is drawn as in its picture, the right way up and to scale. A sample,
   PBMC 3k, is built in. Four more are downloaded when first opened (7 to 37 MB): the pancreas
   with RNA velocities, a brain section, blood with and without interferon, and PBMC 10k.
+- **Combines samples.** Choose or drop several files, or press Open and Combine samples, and a table comes up with a
+  line for each: the name of its sample, any columns you add, such as week, donor or treatment, and its cells. What
+  the names of the files tell is filled in, for you to check. Combine makes one dataset of their raw counts, with
+  the genes they all have, and opens it; the files are not changed, and it is kept in `~/.cellview/combined`. In
+  unfiltered 10x files, barcodes with fewer than 200 genes are left out as empty droplets, and the table says how
+  many. Batch correction is off until you choose a column for it, such as `sample`.
 - **Names the file beside the logo**, with its cells and genes. The pointer on a number says how many
   there were before filtering, and on the name where the file is.
 - **Says what it took for what.** Raw counts and logarithms are told from the numbers, not from

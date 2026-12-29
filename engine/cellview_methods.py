@@ -7,6 +7,8 @@ cannot be known here is said in `left`, for the user to add.
 
 from __future__ import annotations
 
+from cellview_combine import FEWEST
+
 # What is cited in the text, by the key it has there.
 WORKS = {
     "satija": ("Satija et al., 2015", "Satija R, et al. (2015). Spatial reconstruction of single-cell gene "
@@ -77,6 +79,7 @@ class Text:
 def written(data, p: dict) -> dict:
     """The text about the analysis some `Dataset` shows, run with the settings `p`."""
     text = Text()
+    _combined(text, data)
     _subset(text, data)
     if data.counts is not None:
         _quality(text, data, p)
@@ -87,6 +90,22 @@ def written(data, p: dict) -> dict:
              "started from the seed 0.")
     return {"paragraphs": text.paragraphs, "references": [WORKS[key][1] for key in text.cited],
             "left": _left(data)}
+
+
+def _combined(text: Text, data) -> None:
+    """Which samples were made into one dataset, and what was left out of them."""
+    if not data.combined:
+        return
+    samples = data.combined["samples"]
+    empty = sum(one["empty"] for one in samples)
+    raw = sum(one["empty"] > 0 for one in samples)
+    which = "" if raw == len(samples) else f" of the {many(raw, 'unfiltered sample')}"
+    text.add(
+        f"The raw counts of {len(samples)} samples ({listed([one['name'] for one in samples])}) were combined.",
+        f"Barcodes{which} with fewer than {FEWEST} genes detected were left out as empty droplets "
+        f"({empty:,} barcodes)." if empty else None,
+        f"Only the {data.combined['genes']:,} genes found in every sample were kept."
+        if data.combined["genes"] < data.combined["most"] else None)
 
 
 def _subset(text: Text, data) -> None:

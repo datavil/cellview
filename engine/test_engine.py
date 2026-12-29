@@ -3337,6 +3337,161 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
             said = self.engine.wait(self.engine.post("analyse", data="none", params=params))["error"]
             self.assertIn("Some cells have no donor", said)
 
+    def tenx(self, path, data, empty=0, proteins=0):
+        """Writes counts as 10x does, with some empty droplets, and surface proteins, in every cell."""
+        import h5py
+        import numpy as np
+        import scipy.sparse as sparse
+
+        counts = sparse.csr_matrix(data.X).astype("int32")
+        genes, cells = list(data.var_names), list(data.obs_names)
+        if empty:
+            # Each has one gene.
+            few = (np.ones(empty, "int32"), (np.arange(empty), np.arange(empty) % len(genes)))
+            counts = sparse.vstack([counts, sparse.csr_matrix(few, shape=(empty, len(genes)))]).tocsr()
+            cells += [f"EMPTY{i}-1" for i in range(empty)]
+        if proteins:
+            more = sparse.csr_matrix(np.ones((counts.shape[0], proteins), "int32"))
+            counts = sparse.hstack([counts, more]).tocsr()
+        counts.sort_indices()
+        names = [*genes, *(f"P{i}" for i in range(proteins))]
+        kinds = ["Gene Expression"] * len(genes) + ["Antibody Capture"] * proteins
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with h5py.File(path, "w") as file:
+            matrix = file.create_group("matrix")
+            for name in ("data", "indices", "indptr"):
+                matrix[name] = getattr(counts, name)
+            matrix["shape"] = np.array(counts.shape[::-1], "int32")
+            matrix["barcodes"] = np.array(cells, "S")
+            for name, values in (("id", [f"ENSG-{g}" for g in names]), ("name", names), ("feature_type", kinds),
+                                 ("genome", ["GRCh38"] * len(names))):
+                matrix[f"features/{name}"] = np.array(values, "S")
+
+    def test_samples_are_combined_as_anndata_does(self):
+        import anndata
+        import cytoplex as cp
+        import numpy as np
+
+        whole = anndata.read_h5ad(SAMPLE)
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder).resolve() / "GSE1"
+            parts = [whole[:900].copy(), whole[900:1500].copy(), whole[1500:2100].copy()]
+            # The same barcode in two samples is two cells.
+            parts[1].obs_names = [parts[0].obs_names[0], *parts[1].obs_names[1:]]
+            # A gene one of them does not have.
+            parts[2] = parts[2][:, parts[2].var_names != "CD3E"].copy()
+            files = [folder / f"{name}_raw_feature_bc_matrix.h5" for name in ("week8_a", "week14_b", "week9_c")]
+            self.tenx(files[0], parts[0], empty=5000)
+            self.tenx(files[1], parts[1], proteins=3)
+            self.tenx(files[2], parts[2])
+            guessed = self.engine.ask("suggest_samples", "c", paths=[str(f) for f in files])
+            self.assertEqual(guessed, {"names": ["week8_a", "week14_b", "week9_c"],
+                                       "columns": [{"name": "week", "values": ["8", "14", "9"]}]})
+            seen = [self.engine.ask("look_at", "c", path=str(f)) for f in files]
+            few = int((np.diff(parts[0].X.tocsr().indptr) < 200).sum())
+            self.assertEqual(seen, [{"cells": 900 - few, "empty": 5000 + few}, {"cells": 600, "empty": 0},
+                                    {"cells": 600, "empty": 0}])
+
+            asked = {"files": [{"path": str(f), "name": n} for f, n in zip(files, guessed["names"], strict=True)],
+                     "columns": [*guessed["columns"], {"name": "", "values": ["", "", ""]}]}
+            made = self.engine.ask("combine", "c", **asked)["path"]
+            self.assertEqual(Path(made).name, "GSE1, 3 samples.cpx")
+            info = self.engine.ask("open", "c", path=made)
+            self.assertEqual((info["cells"], info["has_counts"]), (2100 - few, True))
+            self.assertIn("sample", info["batches"])
+            self.assertTrue(any("genes that every sample has" in note for note in info["notes"]), info["notes"])
+            weeks = self.engine.ask("groups", "c", column="week")["groups"]
+            self.assertEqual([(g["name"], g["cells"]) for g in weeks], [("8", 900 - few), ("9", 600), ("14", 600)])
+
+            kept = parts[0][np.diff(parts[0].X.tocsr().indptr) >= 200]
+            right = anndata.concat([kept, *parts[1:]], keys=guessed["names"], label="sample")
+            store = cp.scan(made)
+            data = store.to_anndata()
+            data.var_names = data.var["symbol"].astype(str)
+            self.assertEqual(data.obs["sample"].astype(str).to_list(), right.obs["sample"].astype(str).to_list())
+            self.assertEqual(set(data.var_names), set(right.var_names))
+            self.assertEqual(abs(data[:, right.var_names].X - right.X).sum(), 0)
+            # The same again is there already.
+            changed = Path(made).stat().st_mtime_ns
+            self.assertEqual(self.engine.ask("combine", "c", **asked)["path"], made)
+            self.assertEqual(Path(made).stat().st_mtime_ns, changed)
+
+            self.engine.ask("analyse", "c", params={"min_genes": 200, "batch": "sample"})
+            said = " ".join(self.engine.ask("methods", "c")["paragraphs"])
+            self.assertIn("The raw counts of 3 samples (week8_a, week14_b and week9_c) were combined.", said)
+            self.assertIn(f"({5000 + few:,} barcodes)", said)
+            self.assertIn("found in every sample were kept", said)
+            # The script makes it again from the files, without what cellview keeps.
+            script = folder / "script.py"
+            self.engine.ask("save_script", "c", spec=spec("embedding"), path=str(script))
+            self.assertNotIn("combined/", script.read_text())
+            done = subprocess.run([sys.executable, str(script)], cwd=folder, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+            again = cp.scan(folder / "GSE1, 3 samples.cpx")
+            self.assertEqual(again.cell_ids().to_list(), store.cell_ids().to_list())
+            self.assertEqual(again.pull("week").to_list(), store.pull("week").to_list())
+            groups = {g["name"]: g["cells"] for g in self.engine.ask("groups", "c", column="leiden")["groups"]}
+            found = cp.scan(folder / "GSE1, 3 samples-analysis.cpx").pull("leiden").cast(str).value_counts()
+            self.assertEqual(dict(found.iter_rows()), groups)
+        self.engine.post("close", "c")
+
+    def test_only_counts_are_combined(self):
+        import anndata
+        import numpy as np
+
+        whole = anndata.read_h5ad(SAMPLE)
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            # One is processed, with its counts in a layer, and the other has only logarithms.
+            first, second, third = whole[:500].copy(), whole[500:900].copy(), whole[900:1200].copy()
+            for one in (first, third):
+                one.layers["counts"] = one.X.copy()
+                total = np.asarray(one.X.sum(axis=1)).ravel()
+                one.X = one.X.multiply(1e4 / total[:, None]).tocsr().log1p()
+            del third.layers["counts"]
+            first.obs["sample"] = "own"
+            # Clusters of one file are not those of another.
+            first.obs["leiden"] = second.obs["leiden"] = "0"
+            files = [folder / f"{name}.h5ad" for name in ("first", "second", "third")]
+            for one, file in zip((first, second, third), files, strict=True):
+                one.write_h5ad(file)
+            with self.assertRaisesRegex(AssertionError, "third.h5ad has no raw counts"):
+                self.engine.ask("look_at", "k", path=str(files[2]))
+
+            def combine(names, columns=(), which=files[:2]):
+                asked = [{"path": str(f), "name": n} for f, n in zip(which, names, strict=True)]
+                return self.engine.ask("combine", "k", files=asked, columns=list(columns))["path"]
+
+            with self.assertRaisesRegex(AssertionError, "Two samples are called a"):
+                combine(["a", "a "])
+            with self.assertRaisesRegex(AssertionError, "Name the sample of second.h5ad"):
+                combine(["a", ""])
+            with self.assertRaisesRegex(AssertionError, "already"):
+                combine(["a", "b"], [{"name": "leiden", "values": ["1", "2"]}])
+            info = self.engine.ask("open", "k", path=combine(["a", "b"], [{"name": "dose", "values": ["1", ""]}]))
+            self.assertEqual((info["cells"], [one["name"] for one in info["layers"]]), (900, ["counts"]))
+            # What the file calls sample is kept.
+            self.assertIn("sample_file", [c["name"] for c in info["columns"]])
+            self.assertNotIn("leiden", [c["name"] for c in info["columns"]])
+            self.assertTrue(any("leiden of each file was left out" in note for note in info["notes"]), info["notes"])
+            other = second.copy()
+            other.var_names = [f"ENSG{i}" for i in range(other.n_vars)]
+            other.write_h5ad(folder / "other.h5ad")
+            with self.assertRaisesRegex(AssertionError, "no gene in common"):
+                combine(["a", "b"], which=[files[1], folder / "other.h5ad"])
+        self.assertEqual([p.name for p in (self.cache.parent / "combined").iterdir() if p.name.startswith("tmp")], [])
+        self.engine.post("close", "k")
+
+    def test_samples_are_named_by_what_differs(self):
+        def names(*paths):
+            return self.engine.ask("suggest_samples", "n", paths=list(paths))["names"]
+
+        self.assertEqual(names("/d/A1/outs/filtered_feature_bc_matrix.h5", "/d/B2/outs/filtered_feature_bc_matrix.h5"),
+                         ["A1", "B2"])
+        self.assertEqual(names("/d/GSM1_10X_19_001.raw_feature_bc_matrix.h5", "/d/two.h5ad"),
+                         ["GSM1_10X_19_001", "two"])
+        self.assertEqual(names("/d/x/one.h5ad", "/d/x/one.h5"), ["one", "one-2"])
+
     def test_the_saved_script_gives_the_same_clusters(self):
         folder = Path(self.folder.name) / "script"
         folder.mkdir()

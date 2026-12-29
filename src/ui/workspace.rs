@@ -837,12 +837,8 @@ impl Workspace {
     /// Open files: the first in this window, in place of what it has, and each other in a
     /// window of its own.
     pub fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let mut paths = paths.into_iter();
-        if let Some(path) = paths.next() {
+        if let Some(path) = paths.into_iter().next() {
             self.active().update(cx, |tab, cx| tab.open_path(path, cx));
-        }
-        for path in paths {
-            cx.defer(|cx| crate::open_window(Some(path), false, cx));
         }
     }
 
@@ -1474,9 +1470,10 @@ impl Render for Workspace {
                     }
                 })
             })
-            // Files dropped anywhere on the window are opened.
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                this.open_paths(paths.paths().to_vec(), cx);
+            // Files dropped anywhere on the window are opened, several as samples to combine.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let paths = paths.paths().to_vec();
+                (this.active()).update(cx, |tab, cx| tab.take_paths(paths, window, cx));
             }))
             .child(self.title_bar(window, cx))
             .child(
@@ -3433,6 +3430,96 @@ mod tests {
         });
         assert_eq!(joined.compared.0.as_deref(), Some("1"));
         assert_eq!((joined.error, joined.unsplit), (None, None));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn samples_are_combined_from_a_table(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("combining");
+        std::fs::create_dir_all(&folder).unwrap();
+        let files = ["week8_a", "week9_b", "week9_c"].map(|n| folder.join(format!("{n}.h5ad")));
+        for file in &files {
+            std::fs::copy("samples/pbmc3k.h5ad", file).unwrap();
+        }
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        let table = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |w, cx| w.active().read(cx).combining_seen(cx))
+        };
+        let take = |cx: &mut VisualTestContext, paths: Vec<PathBuf>| {
+            view.update_in(cx, |w, window, cx| {
+                let tab = w.active().clone();
+                tab.update(cx, |tab, cx| tab.take_paths(paths, window, cx));
+            });
+        };
+        let wait = |cx: &mut VisualTestContext, cells: usize| {
+            let start = std::time::Instant::now();
+            loop {
+                cx.run_until_parked();
+                let now = table(cx).unwrap();
+                let named = now.names.iter().all(|n| !n.is_empty());
+                if named && now.cells == vec![Some(2700); cells] {
+                    return now;
+                }
+                assert!(start.elapsed() < Duration::from_secs(25), "{now:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        // Several files bring up the table, filled in by their names. One more joins them, once.
+        take(cx, files[..2].to_vec());
+        let two = wait(cx, 2);
+        assert_eq!(two.names, ["week8_a", "week9_b"]);
+        let weeks = vec!["8".to_string(), "9".to_string()];
+        assert_eq!(two.columns, [("week".to_string(), weeks)]);
+        take(cx, files[2..].to_vec());
+        take(cx, files[2..].to_vec());
+        assert_eq!(wait(cx, 3).columns[0].1, ["8", "9", "9"]);
+        click(cx, "combine-drop-1");
+        assert_eq!(table(cx).unwrap().names, ["week8_a", "week9_c"]);
+
+        // What is typed goes down the column, and two samples cannot have one name.
+        click(cx, "combine-name-0");
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("one");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("one");
+        click(cx, "combine-column");
+        cx.simulate_input("dose");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("low");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("high");
+        let doses = vec!["low".to_string(), "high".to_string()];
+        assert_eq!(table(cx).unwrap().columns[1], ("dose".to_string(), doses));
+        click(cx, "combine-go");
+        let start = std::time::Instant::now();
+        while table(cx).unwrap().error.is_none() {
+            assert!(start.elapsed() < Duration::from_secs(25));
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(table(cx).unwrap().error.unwrap().contains("called one"));
+        click(cx, "combine-name-1");
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("two");
+        // Tab goes along the line.
+        cx.simulate_keystrokes("tab tab");
+        cx.simulate_input("much");
+        assert_eq!(table(cx).unwrap().columns[1].1, ["low", "much"]);
+        click(cx, "combine-go");
+        let done = until(&view, cx, "the samples", |s| s.cells == Some(5400));
+        assert_eq!((done.error, table(cx)), (None, None));
+
+        // It is closed with nothing changed.
+        take(cx, files[..2].to_vec());
+        wait(cx, 2);
+        click(cx, "combine-cancel");
+        assert_eq!(table(cx), None);
+        assert_eq!(seen(&view, cx).cells, Some(5400));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

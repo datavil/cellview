@@ -39,6 +39,7 @@ pub mod behind;
 mod cells;
 mod closer;
 mod clusters;
+mod combining;
 mod compare;
 mod export;
 pub mod grid;
@@ -302,6 +303,8 @@ pub struct Viewer {
     comparing: compare::Comparing,
     /// The card a subset is made in, and the subset that is about to be deleted.
     making: Option<subsets::Making>,
+    /// The table of the samples that are to be one dataset.
+    combining: Option<combining::Combining>,
     dropping: Option<String>,
     /// What was shown before turning to a subset, whose name stays until that is there.
     turning: Option<Arc<Info>>,
@@ -488,6 +491,7 @@ impl Viewer {
             writing: Default::default(),
             comparing: Default::default(),
             making: None,
+            combining: None,
             dropping: None,
             turning: None,
             exporting: None,
@@ -983,16 +987,44 @@ impl Viewer {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: !folders || both,
             directories: folders || both,
-            multiple: false,
+            multiple: true,
             prompt: Some("Open".into()),
         });
         self.dialog = Some(cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = chosen.await {
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(path) = paths.into_iter().next() {
-                        this.open_path(path, cx);
-                    }
-                });
+                let _ = this.update_in(cx, |this, window, cx| this.take_paths(paths, window, cx));
+            }
+        }));
+        cx.notify();
+    }
+
+    /// Opens a file. Several are samples to be combined, as is one more while their table is there.
+    pub fn take_paths(
+        &mut self,
+        mut paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match paths.len() {
+            0 => {}
+            1 if self.combining.is_none() => self.open_path(paths.remove(0), cx),
+            _ => self.combine_files(paths, window, cx),
+        }
+    }
+
+    /// Asks for the files of samples to combine.
+    fn prompt_combine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: cfg!(target_os = "macos"),
+            multiple: true,
+            prompt: Some("Add".into()),
+        });
+        self.dialog = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await {
+                let _ =
+                    this.update_in(cx, |this, window, cx| this.combine_files(paths, window, cx));
             }
         }));
         cx.notify();
@@ -2238,6 +2270,12 @@ impl Viewer {
                     this.parts = HashSet::from([Part::Groups]);
                     this.splitting.open = true;
                 }
+                if let Some(folder) = what.strip_prefix("combine:") {
+                    let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+                    let mut paths: Vec<_> = files.map(|f| f.path()).collect();
+                    paths.sort();
+                    this.combine_files(paths, window, cx);
+                }
                 if what == "subset" {
                     this.start_subset(px(400.), window, cx);
                 }
@@ -2492,6 +2530,10 @@ impl Viewer {
                     ),
                 )
             })
+            .child(
+                item("combine-samples", "Combine samples…", false)
+                    .on_click(cx.listener(|this, _, window, cx| this.prompt_combine(window, cx))),
+            )
             .child(divide())
             .child(heading("SAMPLES"))
             .child(
@@ -5778,6 +5820,7 @@ impl Render for Viewer {
             // Not deferred, as their own menus are.
             .children(self.subset_card(cx))
             .children(self.export_card(cx))
+            .children(self.combining_card(cx))
     }
 }
 

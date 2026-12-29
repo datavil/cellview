@@ -42,6 +42,7 @@ from pathlib import Path
 
 # Started with `-I`, it is not told to look beside itself.
 sys.path.append(str(Path(__file__).resolve().parent))
+import cellview_combine as combining  # noqa: E402
 import cellview_methods as methods  # noqa: E402
 import cellview_options as tuning  # noqa: E402
 import cellview_samples as samples  # noqa: E402
@@ -53,6 +54,9 @@ sys.stdout = sys.stderr
 _LOCK = threading.Lock()
 
 CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / ".cellview" / "cache"
+
+# Where samples that were combined are kept, each store in a folder of its own.
+COMBINED = CACHE.parent / "combined"
 
 # The models of CellTypist cell types are suggested with and the genes that tell what is active in
 # a cell, once they are downloaded.
@@ -281,6 +285,12 @@ def cache_of(path: Path) -> Path:
     return home
 
 
+def read_apart(path: Path, place: Path) -> Dataset:
+    """A file opened to be combined with others. What is made of it goes to some `place`, so one that is
+    open in a window can be read too."""
+    return Dataset(str(path), lambda *_: None, place=place)
+
+
 def tidy() -> None:
     """Drops what was made of files nobody opens any more, but never an analysis: that is
     somebody's work, and the names they gave its clusters are nowhere else."""
@@ -293,6 +303,7 @@ def tidy() -> None:
             continue
         if used.is_file() and used.stat().st_mtime < limit:
             shutil.rmtree(folder, ignore_errors=True)
+    combining.tidy(COMBINED, KEEP_DAYS, lambda store: cache_of(store).is_dir())
 
 
 def is_zarr(path: Path) -> bool:
@@ -474,12 +485,13 @@ class Dataset:
     # in it runs to its end.
     using: dict[Path, object] = {}
 
-    def __init__(self, path: str, report, closed=lambda: False, subset: str | None = None) -> None:
+    def __init__(self, path: str, report, closed=lambda: False, subset: str | None = None,
+                 place: Path | None = None) -> None:
         self.path = Path(path).expanduser()
         if not self.path.exists():
             raise Problem(f"There is no file at {self.path}")
         # What is made of the file is in `root`, and what of the cells shown in `home`.
-        self.root = self.home = cache_of(self.path)
+        self.root = self.home = place or cache_of(self.path)
         self.home.mkdir(parents=True, exist_ok=True)
         (self.home / "used").touch()
         self._hold(report)
@@ -564,6 +576,15 @@ class Dataset:
         self.only_genes = False
         # Whether all genes of .raw are read in place of X.
         self.from_raw = False
+
+        # The samples it was made of, where it was here.
+        self.combined = combining.told_of(self.path, COMBINED)
+        if self.combined and self.combined["genes"] < self.combined["most"]:
+            self.notes.append(f"Only the {self.combined['genes']:,} genes that every sample has are kept, of up to "
+                              f"{self.combined['most']:,}.")
+        if self.combined and self.combined["dropped"]:
+            self.notes.append(f"{', '.join(self.combined['dropped'])} of each file was left out, as it was made of "
+                              "that file alone.")
 
         report("Reading the file")
         self.raw = self._scan(report)
@@ -4019,6 +4040,50 @@ class Dataset:
         Path(path).write_text(text, "utf-8")
         return {"path": path}
 
+    def reading(self, stem: str) -> list[str]:
+        """Opening the file as Python, which makes the `atlas`. Copies it needs are called by the `stem`."""
+        # One that was combined is made again by the script, beside it.
+        source, out = quoted(self.path.name if self.combined else str(self.path)), []
+        if self.format == "10x":
+            store = quoted(stem + ".cpx")
+            out.append(f'cp.convert({source}, {store}, on_duplicate_ids="suffix")')
+            out.append(f"atlas = cp.scan({store})")
+            if self.only_genes:
+                out.append('atlas = atlas.filter(feature_col("feature_type") == "Gene Expression")')
+        else:
+            if self.from_raw:
+                copy = stem + "-all-genes.h5ad"
+                out += ["# X has only some genes, or values nothing can be made of. All are in .raw.",
+                        raw_step(self.path, copy)]
+                source = quoted(copy)
+            elif self.source != self.path:
+                copy = quoted(stem + "-rewritten.h5ad")
+                folder = self.format == "Zarr"
+                out += [
+                    "# Saved as a file first, as cellview read it."
+                    if folder else "# Written by an older anndata, so it is saved again first.",
+                    "import anndata",
+                    "from scipy.sparse import csr_matrix",
+                    f"data = anndata.read_{'zarr' if folder else 'h5ad'}({source})",
+                    "data.X = csr_matrix(data.X)",
+                    "for name in list(data.layers):",
+                    "    data.layers[name] = csr_matrix(data.layers[name])",
+                    f"data.write_h5ad({copy})",
+                ]
+                source = copy
+            left = self.velocities() if self.params is not None else []
+            if left:
+                copy = quoted(stem + "-start.h5ad")
+                out += ["# The velocities belong to the map in the file, not to the new one.",
+                        "import shutil", "import h5py", f"shutil.copyfile({source}, {copy})",
+                        f'with h5py.File({copy}, "a") as file:', f"    for name in {quoted(left)}:",
+                        '        del file["obsm"][name]']
+                source = copy
+            options = "".join(f", {k}={quoted(v)}" for k, v in self.scan_arguments.items())
+            out.append(f"atlas = cp.scan({source}{options})")
+        out += self.numbered
+        return out
+
     def script(self, spec: dict, listed: Path | None = None, tables: dict[str, Path] | None = None,
                cells: Path | None = None) -> str:
         """What the window did, as Python to run without it. The cells that were drawn around
@@ -4046,45 +4111,9 @@ class Dataset:
                     named, between, draw_between):
                 out += ["", *inspect.getsource(one).splitlines(), ""]
             out.append("")
-        source = quoted(str(self.path))
-        if self.format == "10x":
-            store = quoted(self.path.stem + ".cpx")
-            out.append(f'cp.convert({source}, {store}, on_duplicate_ids="suffix")')
-            out.append(f"atlas = cp.scan({store})")
-            if self.only_genes:
-                out.append('atlas = atlas.filter(feature_col("feature_type") == "Gene Expression")')
-        else:
-            if self.from_raw:
-                copy = self.path.stem + "-all-genes.h5ad"
-                out += ["# X has only some genes, or values nothing can be made of. All are in .raw.",
-                        raw_step(self.path, copy)]
-                source = quoted(copy)
-            elif self.source != self.path:
-                copy = quoted(self.path.stem + "-rewritten.h5ad")
-                folder = self.format == "Zarr"
-                out += [
-                    "# Saved as a file first, as cellview read it."
-                    if folder else "# Written by an older anndata, so it is saved again first.",
-                    "import anndata",
-                    "from scipy.sparse import csr_matrix",
-                    f"data = anndata.read_{'zarr' if folder else 'h5ad'}({source})",
-                    "data.X = csr_matrix(data.X)",
-                    "for name in list(data.layers):",
-                    "    data.layers[name] = csr_matrix(data.layers[name])",
-                    f"data.write_h5ad({copy})",
-                ]
-                source = copy
-            left = self.velocities() if self.params is not None else []
-            if left:
-                copy = quoted(self.path.stem + "-start.h5ad")
-                out += ["# The velocities belong to the map in the file, not to the new one.",
-                        "import shutil", "import h5py", f"shutil.copyfile({source}, {copy})",
-                        f'with h5py.File({copy}, "a") as file:', f"    for name in {quoted(left)}:",
-                        '        del file["obsm"][name]']
-                source = copy
-            options = "".join(f", {k}={quoted(v)}" for k, v in self.scan_arguments.items())
-            out.append(f"atlas = cp.scan({source}{options})")
-        out += self.numbered
+        if self.combined:
+            out += [*self.combined["code"], ""]
+        out += self.reading(self.path.stem)
         if self.subset is not None:
             out += [f"# Only the cells of the subset {quoted(self._the_subset(self.subset)['name'])}.",
                     f"subset = pl.read_csv({quoted(str(cells or self.home / 'cells.csv'))}, "
@@ -4785,6 +4814,17 @@ def perform(request: dict, worker: Worker, report) -> dict:
                 raise Problem(str(error)) from error
         worker.dataset = Dataset(request["path"], report, lambda: worker.closed, request.get("subset"))
         return worker.dataset.info()
+    if op == "suggest_samples":
+        return combining.suggested(request["paths"])
+    if op in ("look_at", "combine"):
+        try:
+            if op == "look_at":
+                return combining.look(Path(request["path"]), read_apart, COMBINED, PANEL)
+            made = combining.combine(request["files"], request["columns"], read_apart, COMBINED, PANEL,
+                                     lambda path: fingerprint(as_stored(path)), report)
+        except combining.Refused as error:
+            raise Problem(str(error)) from error
+        return {"path": str(made)}
     data = worker.dataset
     if data is None:
         raise Problem("Nothing is open.")

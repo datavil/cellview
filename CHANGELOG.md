@@ -6,6 +6,8 @@ The first version, for Macs with Apple silicon.
 
 - **Files**: opens h5ad, 10x, zarr and cpx, and never changes them. It says which values it took for the
   counts. Every file opens again as it was left.
+- **Several samples**: choose or drop more than one file, and a table names each sample and describes it, such as
+  by week or donor. They become one dataset, without the empty droplets of unfiltered 10x files.
 - **Analysis, step by step**: filtering with cutoffs to drag, doublets (Scrublet), variable genes, PCA, batch
   correction (Harmony), neighbours, UMAP, t-SNE and Leiden clusters, with resolutions side by side and a check
   of how stable the clusters are. Two runs can be compared, and the one before restored.
