@@ -2491,17 +2491,18 @@ mod tests {
         click(cx, "stage");
         assert!(!seen(&view, cx).menu);
 
-        // Every switch over the plot and of the Image menu.
-        for (menu, id) in [
-            (None, "labels"),
-            (None, "arrows"),
-            (None, "over-outline"),
-            (None, "over-contours"),
-            (Some("menu-image"), "menu-labels"),
-            (Some("menu-image"), "menu-arrows"),
+        // Every switch over the plot, and of the menu a right-click on it opens.
+        for id in [
+            "labels",
+            "arrows",
+            "over-outline",
+            "over-contours",
+            "menu-labels",
+            "menu-arrows",
         ] {
-            if let Some(menu) = menu {
-                click(cx, menu);
+            if id.starts_with("menu-") {
+                let middle = cx.debug_bounds("stage").unwrap().center();
+                cx.simulate_mouse_down(middle, MouseButton::Right, Modifiers::none());
             }
             click(cx, id);
             last = until(&view, cx, id, |s| s.picture != last.picture);
@@ -3725,7 +3726,13 @@ mod tests {
         // In a tab of its own, every page of a map at once.
         cx.simulate_keystrokes("secondary-t");
         click(cx, "view-X_umap");
-        click(cx, "offer-0");
+        // It has the gene of the tab before, which can be the first that is offered.
+        let one = until(&view, cx, "its first page", |s| s.pages.len() == 1);
+        assert_ne!(one.by.as_deref(), Some("leiden"));
+        view.update(cx, |w, cx| {
+            let tab = w.active().clone();
+            tab.update(cx, |tab, cx| tab.color_by("leiden".into(), cx))
+        });
         let map = until(&view, cx, "its pages", |s| {
             s.view == View::Embedding && s.pages.len() == 2 && s.picture.is_some()
         });

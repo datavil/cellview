@@ -116,7 +116,6 @@ struct Picture {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Dropdown {
     Open,
-    Image,
     Save,
     By,
     GroupBy,
@@ -2087,7 +2086,6 @@ impl Viewer {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.open = match what.as_str() {
                     "open" => Some(Dropdown::Open),
-                    "image" => Some(Dropdown::Image),
                     "save" => Some(Dropdown::Save),
                     "by" => Some(Dropdown::By),
                     "palette" => Some(Dropdown::Palette),
@@ -2392,14 +2390,6 @@ impl Viewer {
             ))
             .when(info.is_some() && idle, |d| {
                 d.child(self.tab_with_menu(
-                    Dropdown::Image,
-                    "image",
-                    "Image",
-                    "Look of the plot",
-                    cx,
-                    Self::image_menu,
-                ))
-                .child(self.tab_with_menu(
                     Dropdown::Save,
                     "save",
                     "Save",
@@ -2447,22 +2437,6 @@ impl Viewer {
                     }),
                 )
             })
-    }
-
-    /// What can be changed of the plot shown, and nothing that would leave it as it is.
-    fn image_menu(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut parts = vec![self.look_items(cx), self.palette_items(cx)];
-        parts.push(self.reset_item(cx));
-        menu(260.).child(
-            div()
-                .id("image-items")
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .max_h(px(380.))
-                .overflow_y_scroll()
-                .children(divided(parts)),
-        )
     }
 
     /// Asks which plot to have in the place of the one shown.
