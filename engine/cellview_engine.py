@@ -1685,9 +1685,8 @@ class Dataset:
         self.activity = {k: some for k, some in left.items() if some}
         self._settle()
 
-    def _networks(self) -> list[dict]:
+    def _networks(self, species: str | None) -> list[dict]:
         """For the window: what the activity of can be told, and of which size the download is."""
-        species = self.species()
         out = []
         for key, (name, about, of) in samples.NETWORKS.items():
             megabytes = of[species][2] if species in of else None
@@ -1794,6 +1793,8 @@ class Dataset:
         title = self.path.name
         for ending in (".h5ad", ".cpx", ".zarr", ".h5", ".mtx"):
             title = title.removesuffix(ending)
+        # Asked for once, as it reads the names of all genes.
+        found = self.species()
         return {
             "title": title,
             "path": str(self.path),
@@ -1825,7 +1826,7 @@ class Dataset:
             "scores": [{k: s.get(k) for k in ("name", "columns", "found", "missing", "why")}
                        for s in self.scored],
             "can_score": self.layer_says == "log",
-            "networks": self._networks(),
+            "networks": self._networks(found),
             "active": self.active,
             "trajectory": self.ordered and {k: v for k, v in self.ordered.items() if k != "code"},
             "drawn": self.drawn,
@@ -1834,7 +1835,7 @@ class Dataset:
                 {"key": key, "name": name if species == "human" else f"{name}, {species}",
                  "types": types, "megabytes": size, "of": of}
                 for key, name, species, types, size, _, _, of in samples.TISSUES
-                if self.species() in (None, species)
+                if found in (None, species)
             ],
             "least_genes": self.least_genes(),
             "notes": self.notes + self._left_with_file(),

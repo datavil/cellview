@@ -567,6 +567,34 @@ print(top["feature_id"][:20].to_list())
             tissues = self.engine.ask("open", data="tissue", path=str(path))["tissues"]
             self.assertTrue(tissues and all(t["name"].endswith(", mouse") for t in tissues), tissues)
 
+    def test_the_species_is_worked_out_once_for_the_window(self):
+        from unittest import mock
+
+        import anndata
+        import cellview_engine
+        import cellview_samples as samples
+
+        data = anndata.read_h5ad(SAMPLE)[:100].copy()
+        human = list(data.var_names)
+        path = Path(self.folder.name) / "species.h5ad"
+        for species, names in (("human", human), ("mouse", [g.capitalize() for g in human]),
+                               (None, [f"gene{i}" for i in range(len(human))])):
+            data.var_names = names
+            data.var_names_make_unique()
+            data.write_h5ad(path)
+            with mock.patch.object(cellview_engine, "CACHE", self.cache.with_name("species")):
+                dataset = cellview_engine.Dataset(str(path), lambda *_: None)
+                self.addCleanup(dataset.close)
+                with mock.patch.object(dataset, "species", wraps=dataset.species) as asked:
+                    info = dataset.info()
+                self.assertEqual((asked.call_count, dataset.species()), (1, species))
+                dataset.close()
+            # Where the genes do not tell, the tissues of both are offered and no table is.
+            self.assertEqual([t["key"] for t in info["tissues"]],
+                             [t[0] for t in samples.TISSUES if species in (None, t[2])])
+            self.assertEqual([n["megabytes"] for n in info["networks"]],
+                             [of[species][2] if species in of else None for _, _, of in samples.NETWORKS.values()])
+
     def test_a_panel_of_genes_keeps_its_cells(self):
         import anndata
 
