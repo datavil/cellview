@@ -117,7 +117,7 @@ Run it again to update. Then drop a file on the window: `h5ad` `10x` `zarr` `cpx
 
 <div align="center">
 
-<img src="docs/pictures/grid.webp" alt="A figure of six plots with letters" width="100%">
+<img src="docs/pictures/grid.webp" alt="The window with a figure of six plots, lettered A to F" width="100%">
 
 <sub><b>Whole figures</b>, lettered and laid out. Export as PNG, JPEG, TIFF, SVG, PDF or HTML.</sub>
 
