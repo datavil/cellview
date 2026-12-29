@@ -1,7 +1,7 @@
 //! What is behind the plots of the analysis: the code its settings write, how Cytoplex would
 //! run it, what the data are made of, what was done in words for a paper, and the run before. Each is read in a window of its own over the stage.
 //! The steps that choose the cells and the clusters are pages too, drawn by `cells` and `clusters`.
-//! They are opened from the panel, as the questions of `questions` are, and not from the menu of the others.
+//! They are opened from the panel, and not from the menu of the others.
 
 use super::*;
 use crate::data::Part;
@@ -10,7 +10,6 @@ use crate::data::Part;
 pub(super) enum Page {
     Cells,
     Clusters,
-    Questions,
     Code,
     Plan,
     Data,
@@ -19,10 +18,9 @@ pub(super) enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 7] = [
         Page::Cells,
         Page::Clusters,
-        Page::Questions,
         Page::Code,
         Page::Plan,
         Page::Data,
@@ -32,14 +30,13 @@ impl Page {
 
     /// Whether the way to it is in the panel, and is not what is behind the analysis.
     pub(super) fn is_in_panel(self) -> bool {
-        matches!(self, Page::Cells | Page::Clusters | Page::Questions)
+        matches!(self, Page::Cells | Page::Clusters)
     }
 
     pub(super) fn key(self) -> &'static str {
         match self {
             Page::Cells => "cells",
             Page::Clusters => "clusters",
-            Page::Questions => "questions",
             Page::Code => "code",
             Page::Plan => "plan",
             Page::Data => "data",
@@ -56,7 +53,6 @@ impl Page {
         match self {
             Page::Cells => "Filtering",
             Page::Clusters => "Clustering",
-            Page::Questions => "Downstream analysis",
             Page::Code => "Code",
             Page::Plan => "Plan",
             Page::Data => "Data",
@@ -69,7 +65,6 @@ impl Page {
         match self {
             Page::Cells => "Which cells to keep",
             Page::Clusters => "How finely to split the cells",
-            Page::Questions => "What can follow the clusters",
             Page::Code => "What the settings run, in Python",
             Page::Plan => "How Cytoplex would run it, first to last",
             Page::Data => "What the data are made of now",
@@ -98,7 +93,6 @@ impl Viewer {
                 .info
                 .as_ref()
                 .is_some_and(|i| i.analysed && i.has_graph && !i.embeddings.is_empty()),
-            Page::Questions => self.info.is_some(),
             Page::Code => self.code.is_some(),
             Page::Plan => self.plan.is_some(),
             Page::Data => self.sketch.is_some(),
@@ -158,12 +152,7 @@ impl Viewer {
         Some(bar.px(px(16.)).pb(px(10.)).pt(px(4.)).child(group(pills)))
     }
 
-    pub(super) fn behind(
-        &self,
-        page: Page,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    pub(super) fn behind(&self, page: Page, cx: &mut Context<Self>) -> gpui::AnyElement {
         let copy = |id, name, text: &str| {
             let text = text.to_string();
             secondary(id, name, "Copy to the clipboard").on_click(move |_, _, cx| {
@@ -173,7 +162,6 @@ impl Viewer {
         let (inside, action) = match page {
             Page::Cells => return self.choose_cells(cx),
             Page::Clusters => return self.choose_clusters(cx),
-            Page::Questions => return self.questions(window, cx),
             Page::Code => {
                 let code = self.code.as_deref().unwrap_or_default();
                 (

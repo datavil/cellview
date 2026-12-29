@@ -137,66 +137,41 @@ impl Viewer {
     }
 
     pub(super) fn active_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (mark, said) = match info.active.len() {
-            0 => (
-                steps::Mark::New(None),
-                "what is active in each group".into(),
-            ),
-            n => (steps::Mark::Done, format!("{n} shown")),
-        };
-        let info = info.clone();
-        self.step_row(
-            Part::Active,
-            ("part-active", "Pathways and regulators", said.into()),
-            mark,
-            false,
-            cx,
-            |this, cx| this.press_further(Part::Active, cx),
-            move |this, cx| {
-                let small = || div().text_size(px(10.5)).text_color(theme::muted());
-                let body = div().flex().flex_col().gap(px(8.));
-                if !info.can_score {
-                    return body
-                        .child(small().child(
-                            "Run the analysis first. Activity is told from its log-normalised values.",
-                        ))
-                        .into_any_element();
-                }
-                let names: Vec<_> = info.networks.iter().map(|n| n.name.clone()).collect();
-                let which = this.activity.which;
-                let kind = setting_row(
-                    "Gene sets",
-                    "network-name",
-                    "Pathways or transcription factors",
-                )
-                .child(this.small_menu(
-                    Dropdown::Network,
-                    "network",
-                    names.get(which).cloned().unwrap_or_default(),
-                    names,
-                    Some(which),
-                    cx,
-                    |this, i, cx| {
-                        if this.activity.which != i {
-                            this.activity.which = i;
-                            this.activity.forget();
-                        }
-                        cx.notify();
-                    },
-                ));
-                let network = info.networks.get(which);
-                body.child(kind)
-                    .children(network.map(|n| this.active_found(n, &info, cx)))
-                    .children(this.active_columns(&info, cx))
-                    .children(
-                        this.activity
-                            .error
-                            .clone()
-                            .map(|why| small().text_color(theme::danger()).child(why)),
-                    )
-                    .into_any_element()
-            },
+        let small = || div().text_size(px(10.5)).text_color(theme::muted());
+        let body = div().flex().flex_col().gap(px(8.));
+        let names: Vec<_> = info.networks.iter().map(|n| n.name.clone()).collect();
+        let which = self.activity.which;
+        let kind = setting_row(
+            "Gene sets",
+            "network-name",
+            "Pathways or transcription factors",
         )
+        .child(self.small_menu(
+            Dropdown::Network,
+            "network",
+            names.get(which).cloned().unwrap_or_default(),
+            names,
+            Some(which),
+            cx,
+            |this, i, cx| {
+                if this.activity.which != i {
+                    this.activity.which = i;
+                    this.activity.forget();
+                }
+                cx.notify();
+            },
+        ));
+        let network = info.networks.get(which);
+        body.child(kind)
+            .children(network.map(|n| self.active_found(n, info, cx)))
+            .children(self.active_columns(info, cx))
+            .children(
+                self.activity
+                    .error
+                    .clone()
+                    .map(|why| small().text_color(theme::danger()).child(why)),
+            )
+            .into_any_element()
     }
 
     /// The button to look, what has to be asked first, or what was found in a group.

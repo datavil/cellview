@@ -2242,8 +2242,7 @@ impl Viewer {
                         this.start_layout(cx);
                         None
                     }
-                    "cells" | "clusters" | "questions" | "methods" | "compare" | "code"
-                    | "plan" | "data" => {
+                    "cells" | "clusters" | "methods" | "compare" | "code" | "plan" | "data" => {
                         this.reading = behind::Page::from_key(&what);
                         None
                     }
@@ -3290,10 +3289,7 @@ impl Viewer {
         if self.analysing {
             out.extend(self.steps(info, cx));
             out.push(div().h(px(12.)).into_any_element());
-            out.push(steps::label_row("DOWNSTREAM ANALYSIS"));
-            out.push(self.trajectory_part(info, cx));
-            out.push(self.active_part(info, cx));
-            out.push(self.all_downstream(cx));
+            out.extend(self.downstream(info, cx));
             return out;
         }
         if self.grouping.is_some() {
@@ -5774,7 +5770,7 @@ impl Render for Viewer {
                         match self.page() {
                             Some(page) => view
                                 .flex_col()
-                                .child(self.behind(page, window, cx))
+                                .child(self.behind(page, cx))
                                 .children(self.bar_under(page, cx)),
                             None => view.child(self.stage(window, cx)),
                         }

@@ -1,79 +1,87 @@
-//! The analyses that follow the steps, by name, with the question each answers. Those these data
-//! cannot answer say what is missing. Nothing is worked out here: a question leads to the part of the
-//! panel or to the plot that answers it.
+//! The analyses that follow the steps, listed under them in the panel by name. Those these data cannot
+//! answer are grey, and say what is missing. Nothing is worked out here: each leads to its settings
+//! below it, or to the plot that answers it.
 
 use super::*;
 use crate::ui::workspace::{ShowPlot, SuggestTypes};
-
-const NO_SAMPLES: &str = "Needs a column that says which sample each cell is from";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Question {
     Markers,
     Types,
-    Order,
-    Active,
     Conditions,
     Shares,
     Subset,
+    Order,
+    Active,
 }
 
 impl Question {
+    /// In the order they are most often asked.
     const ALL: [Question; 7] = [
         Question::Markers,
         Question::Types,
-        Question::Order,
-        Question::Active,
         Question::Conditions,
         Question::Shares,
         Question::Subset,
+        Question::Order,
+        Question::Active,
     ];
 
-    /// The name of its button, its icon, what the analysis is called and what it answers.
+    /// The name of its row, its icon, what the analysis is called and what it answers.
     fn words(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
             Question::Markers => (
                 "ask-markers",
                 "markers",
                 "Marker genes",
-                "What sets each group apart from all other cells",
+                "What sets each group apart",
             ),
             Question::Types => (
                 "ask-types",
                 "embedding",
                 "Cell type annotation",
-                "Which cell type each group looks like, by CellTypist",
-            ),
-            Question::Order => (
-                "ask-order",
-                "order",
-                "Trajectory",
-                "Which cells come first, by diffusion pseudotime",
-            ),
-            Question::Active => (
-                "ask-active",
-                "active",
-                "Pathways and regulators",
-                "What is active in each group, by the genes they change",
+                "Which cell type each group looks like",
             ),
             Question::Conditions => (
                 "ask-conditions",
                 "conditions",
                 "Differential expression",
-                "Which genes change between conditions, by DESeq2",
+                "Genes that change between conditions",
             ),
             Question::Shares => (
                 "ask-shares",
                 "shares",
                 "Cell composition",
-                "How large each group is in every sample. A plot, not a test",
+                "Size of each group in every sample",
             ),
             Question::Subset => (
                 "ask-subset",
                 "select",
                 "Subset analysis",
-                "What differs within some groups, with all steps run on them",
+                "All steps again on some groups",
             ),
+            Question::Order => (
+                "ask-order",
+                "order",
+                "Trajectory",
+                "Order the cells by pseudotime",
+            ),
+            Question::Active => (
+                "ask-active",
+                "active",
+                "Pathways and regulators",
+                "What is active in each group",
+            ),
+        }
+    }
+
+    /// The part of the panel with its settings, if it has any.
+    fn part(self) -> Option<Part> {
+        match self {
+            Question::Order => Some(Part::Trajectory),
+            Question::Active => Some(Part::Active),
+            _ => None,
         }
     }
 }
@@ -94,30 +102,48 @@ impl Viewer {
         match question {
             Question::Markers => self.why_not(View::Markers),
             Question::Types if !info.has_counts && info.layer_kind != "log" => {
-                Some("Needs raw counts or their logarithms, and this file has neither")
+                Some("Needs raw counts or their logarithms")
             }
             Question::Types if self.clusters().is_some() && self.clusters() == info.picked => {
-                Some("The groups shown were drawn on a map. Colour by others first")
+                Some("Colour by other groups first")
             }
             Question::Types | Question::Subset => ungrouped,
             Question::Order => ungrouped.or((!info.has_graph).then_some(FIRST)),
             Question::Active if info.networks.iter().all(|n| n.megabytes.is_none()) => {
-                Some("There is no table of pathways for the genes of these data")
+                Some("No table of pathways for these genes")
             }
             Question::Active => ungrouped.or((!info.can_score).then_some(FIRST)),
-            Question::Conditions if !info.has_counts => {
-                Some("Needs raw counts, and this file has none")
+            Question::Conditions if !info.has_counts => Some("Needs raw counts"),
+            Question::Conditions if samples == 1 => Some("Needs a column of conditions"),
+            Question::Conditions | Question::Shares if samples == 0 => {
+                Some("Needs a column of samples")
             }
-            Question::Conditions if samples == 1 => {
-                Some("Needs a second column, with the condition of each sample")
-            }
-            Question::Conditions | Question::Shares if samples == 0 => Some(NO_SAMPLES),
             Question::Conditions | Question::Shares => ungrouped,
         }
     }
 
-    /// Goes to where it is answered.
-    fn ask_question(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether something was made and kept. The plots are only looked at.
+    fn answered(&self, question: Question) -> bool {
+        let Some(info) = &self.info else {
+            return false;
+        };
+        match question {
+            Question::Types => info.names.values().any(|names| !names.is_empty()),
+            Question::Subset => info.subsets.iter().any(|s| s.of == info.subset),
+            Question::Order => info.trajectory.is_some(),
+            Question::Active => !info.active.is_empty(),
+            Question::Markers | Question::Conditions | Question::Shares => false,
+        }
+    }
+
+    /// Goes to where it is answered. `at` is where the row was pressed.
+    fn ask_question(
+        &mut self,
+        question: Question,
+        at: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.finish_editing(cx);
         let plot = |view| Box::new(ShowPlot(view));
         match question {
@@ -125,178 +151,110 @@ impl Viewer {
             Question::Conditions => window.dispatch_action(plot(View::Conditions), cx),
             Question::Shares => window.dispatch_action(plot(View::Shares), cx),
             Question::Types => window.dispatch_action(Box::new(SuggestTypes), cx),
-            Question::Order => {
-                let info = self.info.as_ref();
-                let made = info.and_then(|i| i.trajectory.as_ref());
-                let column = made.map(|t| t.column.clone());
-                self.open_further(Part::Trajectory, cx);
-                if let Some(column) = column.filter(|_| self.can_show(View::Embedding)) {
-                    self.show_column(column, cx);
+            Question::Subset => self.start_subset(at, window, cx),
+            Question::Order | Question::Active => {
+                let Some(part) = question.part() else {
+                    return;
+                };
+                if !self.parts.remove(&part) {
+                    self.parts.insert(part);
+                    // The settings can be below the end of the panel. What was found is longer than
+                    // they are, and would take the row out of sight.
+                    if !self.answered(question) {
+                        self.side.scroll_to_bottom();
+                    }
                 }
+                cx.notify();
             }
-            Question::Active => self.open_further(Part::Active, cx),
-            Question::Subset => self.start_subset(px(300.), window, cx),
         }
     }
 
-    /// Opens an analysis alone in the panel, in sight, with the map beside it.
-    fn open_further(&mut self, part: Part, cx: &mut Context<Self>) {
-        self.open_step(None);
-        self.parts
-            .retain(|p| !matches!(p, Part::Trajectory | Part::Active));
-        self.parts.insert(part);
+    /// Brings the list in sight.
+    pub fn show_downstream(&mut self, cx: &mut Context<Self>) {
         if !theme::panel() {
             theme::set_panel(true);
             settings::change(cx, |_| {});
         }
-        // They are the last of the panel.
         self.side.scroll_to_bottom();
-        if self.can_show(View::Embedding) {
-            self.show_embedding(self.map_to_judge(), cx);
-        } else {
-            self.reading = None;
-        }
         cx.notify();
     }
 
-    /// The way to the page, under the analyses the panel lists.
-    pub(super) fn all_downstream(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        div()
-            .pt(px(8.))
-            .flex()
-            .child(
-                secondary(
-                    "downstream",
-                    "All analyses",
-                    "What else these data can answer",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.show_downstream(cx))),
-            )
-            .into_any_element()
+    /// The list, under the steps.
+    pub(super) fn downstream(
+        &self,
+        info: &Arc<Info>,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        let rows = Question::ALL.map(|q| self.question_row(q, info, cx));
+        let title = steps::label_row("DOWNSTREAM ANALYSIS");
+        std::iter::once(title).chain(rows).collect()
     }
 
-    /// Opens the page.
-    pub fn show_downstream(&mut self, cx: &mut Context<Self>) {
-        self.finish_editing(cx);
-        self.open = None;
-        self.reading = Some(behind::Page::Questions);
-        cx.notify();
-    }
-
-    /// The page, in the place of the plot.
-    pub(super) fn questions(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let cards = Question::ALL.map(|q| self.question_card(q, cx));
-        // Four in a row show all without scrolling, where their buttons have room.
-        let wide = self.stage_size(window).width >= px(770.);
-        let across = if wide { 4 } else { 3 };
-        let mut rows = Vec::new();
-        let mut cards = cards.into_iter().peekable();
-        while cards.peek().is_some() {
-            let row = div().flex().gap(px(14.));
-            let some: Vec<_> = cards.by_ref().take(across).collect();
-            // The last row can have fewer, which are no wider for it.
-            let empty = across - some.len();
-            let empty = (0..empty).map(|_| div().flex_1().px(px(15.)));
-            rows.push(row.children(some).children(empty));
-        }
-        div()
-            .id("questions")
-            .debug_selector(|| "page-questions".into())
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .overflow_y_scroll()
-            .bg(theme::page())
-            .px(px(24.))
-            .py(px(18.))
-            .child(
-                div()
-                    .text_size(px(17.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme::ink())
-                    .child("Downstream analysis"),
-            )
-            .child(
-                div()
-                    .mt(px(3.))
-                    .text_size(px(12.))
-                    .text_color(theme::muted())
-                    .child("What can follow the clusters, and what these data lack for the rest"),
-            )
-            .child(
-                div()
-                    .mt(px(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .children(rows),
-            )
-            .into_any_element()
-    }
-
-    fn question_card(&self, question: Question, cx: &mut Context<Self>) -> gpui::Div {
-        let (id, icon, name, says) = question.words();
+    fn question_row(
+        &self,
+        question: Question,
+        info: &Arc<Info>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let (id, icon, name, about) = question.words();
         let missing = self.unanswered(question);
-        let info = self.info.as_ref();
-        let (button, about) = match question {
-            Question::Markers => ("Show markers", "In a tab of its own"),
-            Question::Types => ("Choose tissue", "In a tab of its own"),
-            Question::Order if info.is_some_and(|i| i.trajectory.is_some()) => {
-                ("Show pseudotime", "On the map")
-            }
-            Question::Order => ("Choose root group", "In the panel at the left"),
-            Question::Active => ("Compute activity", "In the panel at the left"),
-            Question::Conditions => ("Compare conditions", "In a tab of its own"),
-            Question::Shares => ("Show shares", "In a tab of its own"),
-            Question::Subset => ("Choose groups", "All steps on some groups only"),
+        let part = question.part().filter(|_| missing.is_none());
+        let open = part.filter(|p| self.parts.contains(p));
+        let ink = match missing {
+            Some(_) => theme::faint(),
+            None => theme::ink(),
         };
-        let (ink, fill) = match missing {
-            Some(_) => (theme::faint(), theme::paper()),
-            None => (theme::ink(), theme::surface()),
-        };
-        div()
-            .debug_selector(move || format!("{id}-card"))
-            .flex_1()
-            .min_w_0()
-            .min_h(px(190.))
+        let row = div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .mx(px(-8.))
+            .px(px(8.))
+            .h(px(26.))
+            .rounded(px(7.))
             .flex()
-            .flex_col()
-            .p(px(14.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme::border())
-            .bg(fill)
-            .child(crate::icons::icon(icon, 34., ink))
+            .items_center()
+            .gap(px(11.))
+            .when(open.is_some(), |d| d.bg(theme::sunken()))
+            .child(
+                // As wide as the marks of the steps, so that the names are under theirs.
+                div()
+                    .flex_none()
+                    .w(px(18.))
+                    .flex()
+                    .justify_center()
+                    .child(crate::icons::icon(icon, 15., ink)),
+            )
             .child(
                 div()
-                    .mt(px(12.))
-                    .text_size(px(13.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme::ink())
+                    .flex_1()
+                    .text_size(px(12.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(ink)
                     .child(name),
             )
-            .child(
-                div()
-                    .mt(px(3.))
-                    .mb(px(12.))
-                    .text_size(px(11.5))
-                    .text_color(theme::muted())
-                    .child(says),
-            )
-            .child(div().flex_1())
-            .child(match missing {
-                Some(why) => div()
-                    .text_size(px(11.5))
-                    .text_color(theme::code_number())
-                    .child(why),
-                None => {
-                    div()
-                        .flex()
-                        .child(secondary(id, button, about).on_click(cx.listener(
-                            move |this, _, window, cx| this.ask_question(question, window, cx),
-                        )))
-                }
+            .when(self.answered(question), |d| {
+                let done = div().debug_selector(move || format!("{id}-done"));
+                let done = done.text_size(px(10.)).text_color(theme::muted());
+                d.child(done.child("✓"))
             })
+            .tooltip(tip(missing.unwrap_or(about)))
+            .when(missing.is_none(), |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(theme::sunken()))
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                        this.ask_question(question, e.position().y, window, cx)
+                    }))
+            });
+        let inside = open.map(|part| match part {
+            Part::Trajectory => self.trajectory_part(info, cx),
+            _ => self.active_part(info, cx),
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(row)
+            .children(inside.map(|d| div().pl(px(29.)).pt(px(4.)).pb(px(8.)).child(d)))
+            .into_any_element()
     }
 
     /// The questions that cannot be answered, and why.

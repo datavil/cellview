@@ -1906,31 +1906,31 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1180.), px(760.)));
         view.update(cx, |w, cx| w.open_paths(vec![data], cx));
         until(&view, cx, "the cells", |s| s.leaving.is_some());
-        click(cx, "downstream");
         let before = seen(&view, cx);
-        assert_eq!(before.page, Some("questions"));
-        // All of them are in sight, over the bar.
-        let last = cx.debug_bounds("ask-subset-card").unwrap();
-        assert!(last.bottom() < px(700.), "{last:?}");
         // What no analysis would bring is said even before one is run.
         let why = |s: &Seen, name: &str| {
             let mut all = s.unanswered.iter();
             all.find(|(q, _)| q == name).map(|(_, why)| *why)
         };
         assert_eq!(why(&before, "Markers"), Some("Run the analysis first"));
-        assert!(why(&before, "Shares").unwrap().contains("which sample"));
+        assert!(why(&before, "Shares").unwrap().contains("samples"));
 
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
-        click(cx, "downstream");
+        // With the steps closed all of them are in sight. What cannot be answered leads nowhere.
+        click(cx, "step-filtering");
+        click(cx, "step-filtering");
+        let last = cx.debug_bounds("ask-active").unwrap();
+        assert!(last.bottom() < px(760.), "{last:?}");
+        click(cx, "ask-shares");
         let now = seen(&view, cx);
+        assert!(view.read_with(cx, |w, _| w.analysing));
         let left: Vec<_> = now.unanswered.iter().map(|(q, _)| q.as_str()).collect();
         assert_eq!(left, ["Conditions", "Shares"]);
 
-        // One is answered in the panel, beside the map.
+        // One has its settings under it.
         click(cx, "ask-order");
-        let now = until(&view, cx, "the map", |s| s.picture.is_some());
-        assert_eq!((now.page, now.view), (None, View::Embedding));
+        cx.run_until_parked();
         // In sight, though it is at the end of a panel longer than the window.
         let start = cx.debug_bounds("start").unwrap();
         assert!(
@@ -1939,14 +1939,16 @@ mod tests {
         );
         assert!(view.read_with(cx, |w, _| w.analysing));
 
-        // Others in a tab for plots.
-        click(cx, "downstream");
+        assert!(cx.debug_bounds("ask-active").unwrap().top() > last.top());
+        click(cx, "ask-order");
+        assert_eq!(cx.debug_bounds("ask-active").unwrap(), last);
+
+        // Others are answered in a tab for plots.
         click(cx, "ask-markers");
         let now = until(&view, cx, "the markers", |s| s.picture.is_some());
         assert_eq!((now.view, now.error), (View::Markers, None));
         assert!(!view.read_with(cx, |w, _| w.analysing));
         click(cx, "analysis");
-        assert_eq!(seen(&view, cx).page, Some("questions"));
         click(cx, "ask-types");
         let now = until(&view, cx, "the tissues", |s| s.picture.is_some());
         assert_eq!((now.view, now.menu), (View::Embedding, true));
@@ -3313,11 +3315,12 @@ mod tests {
         view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
         until(&view, cx, "the file", |s| s.passing.is_some());
         click(cx, "analysis");
-        click(cx, "part-trajectory");
         // Without neighbours there is nothing to choose.
+        click(cx, "ask-order");
         assert!(cx.debug_bounds("start").is_none());
         cx.simulate_keystrokes("secondary-r");
         until(&view, cx, "the analysis", |s| s.groups.len() > 2);
+        click(cx, "ask-order");
         // No start is guessed.
         assert!(cx.debug_bounds("order-cells").is_none());
         click(cx, "start");
@@ -3331,6 +3334,7 @@ mod tests {
         );
         assert_eq!(made.by.as_deref(), Some("dpt_pseudotime"));
         assert_eq!((made.view, made.error), (View::Embedding, None));
+        assert!(cx.debug_bounds("ask-order-done").is_some());
         click(cx, "drop-order");
         let left = until(&view, cx, "no order", |s| s.order.is_none());
         assert_eq!(left.by.as_deref(), Some("leiden"));
@@ -3353,7 +3357,7 @@ mod tests {
         click(cx, "analysis");
         cx.simulate_keystrokes("secondary-r");
         until(&view, cx, "the analysis", |s| s.groups.len() > 2);
-        click(cx, "part-active");
+        click(cx, "ask-active");
         // Nothing is downloaded without asking.
         click(cx, "find-active");
         until(&view, cx, "the question", |s| s.active.0 == "asking");
@@ -4022,7 +4026,6 @@ mod tests {
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 4);
         assert_eq!(seen(&view, cx).unanswered, []);
-        click(cx, "downstream");
         click(cx, "ask-conditions");
         let first = until(&view, cx, "the comparison", |s| s.view == View::Conditions);
         assert_eq!(first.error, None);

@@ -380,7 +380,7 @@ impl Viewer {
             .into_any_element()
     }
 
-    /// A step, or an analysis that can follow them: how it stands, its name, what is said of it,
+    /// A step: how it stands, its name, what is said of it,
     /// and while it is open what is `inside`. A line leads on to the one after it, if there is.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn step_row(
@@ -461,14 +461,6 @@ impl Viewer {
                 )
             })
             .into_any_element()
-    }
-
-    /// Opens or closes an analysis that follows the steps.
-    pub(super) fn press_further(&mut self, part: Part, cx: &mut Context<Self>) {
-        if !self.parts.remove(&part) {
-            self.parts.insert(part);
-        }
-        cx.notify();
     }
 }
 

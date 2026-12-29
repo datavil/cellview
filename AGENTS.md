@@ -97,8 +97,8 @@ Every file says at its head what it is for. Beyond that:
 - The step for the clusters (`clusters.rs`) does run plans, so it asks only while it is open, one at a time:
   `preview` for each resolution, by the code of `cluster`, and `find_again` for each of `_variations`, which are
   the lines of `steps` with one setting changed, only when the user presses for it. Neither keeps anything.
-- The page of downstream analyses (`questions.rs`) works out nothing: each question leads to a part of
-  the panel or to a plot, or says in `unanswered` what the data lack. List there only what the app can do. A
+- The list of downstream analyses under the steps (`questions.rs`) works out nothing: each question opens its
+  settings below it or leads to a plot, or says in `unanswered` what the data lack. List there only what the app can do. A
   new analysis gets a question.
 - The methods text is written in `engine/cellview_methods.py` from what was run and what came of it, never from the
   settings in the panel. A new step or setting needs its words there and in its test, and what cannot be known is
@@ -212,7 +212,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `subset`, `subsets`, `combine:<folder>`, `combine:<folder>!`, `methods`, `compare`, `flavor`, `by`, `grid`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `subset`, `subsets`, `combine:<folder>`, `combine:<folder>!`, `methods`, `compare`, `flavor`, `by`, `grid`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

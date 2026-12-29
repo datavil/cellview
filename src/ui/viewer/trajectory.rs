@@ -63,93 +63,69 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Its settings, and the order found.
     pub(super) fn trajectory_part(
         &self,
         info: &Arc<Info>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let made = info.trajectory.clone();
-        let has_graph = info.has_graph;
-        let (mark, said) = match &made {
-            Some(_) => (steps::Mark::Done, "pseudotime computed"),
-            None => (steps::Mark::New(None), "order cells by pseudotime"),
-        };
-        self.step_row(
-            Part::Trajectory,
-            ("part-trajectory", "Trajectory", said.into()),
-            mark,
-            false,
-            cx,
-            |this, cx| this.press_further(Part::Trajectory, cx),
-            move |this, cx| {
-                let small = || div().text_size(px(10.5)).text_color(theme::muted());
-                let body = div().flex().flex_col().gap(px(8.));
-                if !has_graph {
-                    return body
-                        .child(small().child(
-                            "Run the analysis first. Cells are put in order by which are neighbours.",
-                        ))
-                        .into_any_element();
-                }
-                let start = this.start();
-                let names: Vec<_> = this.groups.iter().map(|g| g.name.clone()).collect();
-                let now = names.iter().position(|n| Some(n) == start.as_ref());
-                let shown = start.as_ref().map_or("choose".into(), |s| clip(s, 18));
-                let choice = setting_row(
-                    "Root group",
-                    "start-name",
-                    "Group the others come from",
-                )
-                .child(this.small_menu(
-                    Dropdown::Start,
-                    "start",
-                    shown,
-                    names.clone(),
-                    now,
-                    cx,
-                    move |this, i, cx| {
-                        let group = names.get(i).cloned();
-                        this.ordering.start = this.grouping.clone().zip(group);
-                        cx.notify();
-                    },
-                ));
-                let actions = div().flex().flex_wrap().items_center().gap(px(8.));
-                let actions = if this.ordering.working {
-                    actions.child(label("Computing pseudotime…"))
-                } else {
-                    actions
-                        .when(start.is_some(), |d| {
-                            d.child(
-                                secondary(
-                                    "order-cells",
-                                    "Compute pseudotime",
-                                    "Order the cells from the root group",
-                                )
-                                    .on_click(cx.listener(|this, _, _, cx| this.order_cells(cx))),
-                            )
-                        })
-                        .when(made.is_some(), |d| {
-                            d.child(secondary(
-                                "drop-order",
-                                "Remove",
-                                "Remove the pseudotime",
-                            ).on_click(cx.listener(
-                                |this, _, _, cx| this.ask_for_order("drop_order", json!({}), cx),
-                            )))
-                        })
-                };
-                body.child(choice)
-                    .child(actions)
-                    .children(made.map(|made| this.order_found(&made, cx)))
-                    .children(
-                        this.ordering
-                            .error
-                            .clone()
-                            .map(|why| small().text_color(theme::danger()).child(why)),
+        let small = || div().text_size(px(10.5)).text_color(theme::muted());
+        let body = div().flex().flex_col().gap(px(8.));
+        let start = self.start();
+        let names: Vec<_> = self.groups.iter().map(|g| g.name.clone()).collect();
+        let now = names.iter().position(|n| Some(n) == start.as_ref());
+        let shown = start.as_ref().map_or("choose".into(), |s| clip(s, 18));
+        let choice = setting_row("Root group", "start-name", "Group the others come from").child(
+            self.small_menu(
+                Dropdown::Start,
+                "start",
+                shown,
+                names.clone(),
+                now,
+                cx,
+                move |this, i, cx| {
+                    let group = names.get(i).cloned();
+                    this.ordering.start = this.grouping.clone().zip(group);
+                    cx.notify();
+                },
+            ),
+        );
+        let actions = div().flex().flex_wrap().items_center().gap(px(8.));
+        let actions = if self.ordering.working {
+            actions.child(label("Computing pseudotime…"))
+        } else {
+            actions
+                .when(start.is_some(), |d| {
+                    d.child(
+                        secondary(
+                            "order-cells",
+                            "Compute pseudotime",
+                            "Order the cells from the root group",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.order_cells(cx))),
                     )
-                    .into_any_element()
-            },
-        )
+                })
+                .when(made.is_some(), |d| {
+                    d.child(
+                        secondary("drop-order", "Remove", "Remove the pseudotime").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.ask_for_order("drop_order", json!({}), cx)
+                            }),
+                        ),
+                    )
+                })
+        };
+        body.child(choice)
+            .child(actions)
+            .children(made.map(|made| self.order_found(&made, cx)))
+            .children(
+                self.ordering
+                    .error
+                    .clone()
+                    .map(|why| small().text_color(theme::danger()).child(why)),
+            )
+            .into_any_element()
     }
 
     /// Where along the way each group is, and which it is most connected to of those before it.
