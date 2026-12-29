@@ -71,8 +71,8 @@ impl Viewer {
         let made = info.trajectory.clone();
         let has_graph = info.has_graph;
         let (mark, said) = match &made {
-            Some(_) => (steps::Mark::Done, "the cells are in order"),
-            None => (steps::Mark::New(None), "put the cells in order"),
+            Some(_) => (steps::Mark::Done, "pseudotime computed"),
+            None => (steps::Mark::New(None), "order cells by pseudotime"),
         };
         self.step_row(
             Part::Trajectory,
@@ -96,7 +96,7 @@ impl Viewer {
                 let now = names.iter().position(|n| Some(n) == start.as_ref());
                 let shown = start.as_ref().map_or("choose".into(), |s| clip(s, 18));
                 let choice = setting_row(
-                    "Starts with",
+                    "Root group",
                     "start-name",
                     "Group the others come from",
                 )
@@ -115,15 +115,15 @@ impl Viewer {
                 ));
                 let actions = div().flex().flex_wrap().items_center().gap(px(8.));
                 let actions = if this.ordering.working {
-                    actions.child(label("Putting the cells in order…"))
+                    actions.child(label("Computing pseudotime…"))
                 } else {
                     actions
                         .when(start.is_some(), |d| {
                             d.child(
                                 secondary(
                                     "order-cells",
-                                    "Put the cells in order",
-                                    "Order the cells by pseudotime",
+                                    "Compute pseudotime",
+                                    "Order the cells from the root group",
                                 )
                                     .on_click(cx.listener(|this, _, _, cx| this.order_cells(cx))),
                             )
@@ -132,7 +132,7 @@ impl Viewer {
                             d.child(secondary(
                                 "drop-order",
                                 "Remove",
-                                "Remove the order",
+                                "Remove the pseudotime",
                             ).on_click(cx.listener(
                                 |this, _, _, cx| this.ask_for_order("drop_order", json!({}), cx),
                             )))

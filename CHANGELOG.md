@@ -29,7 +29,7 @@ gives in the order and colours of the window, also with an emoji in them, and
 going back to the file and bringing the analysis back, and
 panels at the left and the right that can be put away to leave the plot more room, and
 a file open in one window at a time, which comes to the front when the file is opened again, and
-the cells put in order along a trajectory from the group it starts with, under “Further analysis”, and
+the cells put in order along a trajectory from the group it starts with, under “Downstream analysis”, and
 the pathways and regulators that are active in each group, told by the genes of PROGENy and CollecTRI, and
 one bar at the top for the menus and the tabs, with the button of each panel on its side, and
 copying a plot to paste it elsewhere, and
@@ -39,7 +39,7 @@ the steps of the analysis as a list, each with its settings, what came of it and
 shown on the map as the lines move, and
 “Clustering”, where five resolutions are shown side by side on the map before one is used, and the clusters are looked
 for again with other settings on request, to tell which are firm and which are loose, and
-further analyses listed by the question each answers, with what the data lack for those they cannot answer, and
+downstream analyses listed by name with the question each answers, with what the data lack for those they cannot answer, and
 the methods of the analysis in words for a paper, with the works to cite. Two runs are compared side by side, and the one before can be taken up
 again. The plots of the Analysis tab are icons in the bar under the view, with the pages about the analysis in the menu Report, and every button and setting says what it does while the pointer rests on it. The plots are adjusted at the right as the others are. The halo
 around the names on a map can be made wider or left out.

@@ -180,7 +180,7 @@ impl Viewer {
                 thousands(found.both)
             )
         };
-        for (count, run) in only.into_iter().zip(["this run", "the run before"]) {
+        for (count, run) in only.into_iter().zip(["this run", "the previous run"]) {
             match count {
                 0 => {}
                 1 => said += &format!(" 1 cell is only in {run}."),
@@ -215,7 +215,7 @@ impl Viewer {
                     .items_start()
                     .gap(px(14.))
                     .child(card("This run", &found.now))
-                    .child(card("The run before", &found.before)),
+                    .child(card("Previous run", &found.before)),
             )
             .child(
                 div()
@@ -225,36 +225,32 @@ impl Viewer {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        secondary(
-                            "use-before",
-                            "Go back to the run before",
-                            "Swap this run with the one before",
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.use_before(cx))),
+                        secondary("use-before", "Restore previous run", "Swap the two runs")
+                            .on_click(cx.listener(|this, _, _, cx| this.use_before(cx))),
                     )
                     .child(
-                        secondary(
-                            "drop-before",
-                            "Forget the run before",
-                            "Delete it and free disk space",
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.drop_before(cx))),
+                        secondary("drop-before", "Delete previous run", "Frees disk space")
+                            .on_click(cx.listener(|this, _, _, cx| this.drop_before(cx))),
                     ),
             )
             .child(
                 div()
                     .mt(px(20.))
                     .max_w(px(854.))
-                    .child(title("What was set otherwise").mb(px(8.)))
-                    .child(head("Setting", "This run", "The run before"))
+                    .child(title("Changed settings").mb(px(8.)))
+                    .child(head("Setting", "This run", "Previous run"))
                     .children(settings),
             )
             .child(
                 div()
                     .mt(px(20.))
                     .max_w(px(854.))
-                    .child(title("Where the cells of each cluster were").mb(px(8.)))
-                    .child(head("This run", "Matched with", "Its cells were in"))
+                    .child(title("Cluster overlap").mb(px(8.)))
+                    .child(head(
+                        "This run",
+                        "Matched with",
+                        "Previous clusters of its cells",
+                    ))
                     .children(table),
             )
             .into_any_element()

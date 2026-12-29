@@ -495,7 +495,7 @@ impl Dataset {
         cx: &mut Context<Self>,
         after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
     ) {
-        self.change_places("Going back to the file", "forget", cx, after);
+        self.change_places("Reverting to the file", "forget", cx, after);
     }
 
     /// Shows the analysis again that was there before that.
@@ -504,7 +504,7 @@ impl Dataset {
         cx: &mut Context<Self>,
         after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
     ) {
-        self.change_places("Bringing the analysis back", "bring_back", cx, after);
+        self.change_places("Restoring the analysis", "bring_back", cx, after);
     }
 
     /// Shows the run before this one, which takes its place as the one before.
@@ -513,7 +513,7 @@ impl Dataset {
         cx: &mut Context<Self>,
         after: impl FnOnce(Result<(), Failure>, &mut App) + 'static,
     ) {
-        self.change_places("Going back to the run before", "use_before", cx, after);
+        self.change_places("Restoring the previous run", "use_before", cx, after);
     }
 
     /// Forgets the run before, for the room it takes.
@@ -534,7 +534,7 @@ impl Dataset {
             Ok(())
         };
         self.work(
-            "Forgetting the run before",
+            "Deleting the previous run",
             "drop_before",
             json!({}),
             cx,

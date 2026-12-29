@@ -403,9 +403,9 @@ impl Viewer {
         let count = leaving.as_ref().map(|l| l.cells);
         let title = match count {
             None => "Counting".to_string(),
-            Some(0) => "No cell would go".into(),
-            Some(1) => "1 cell would go".into(),
-            Some(n) => format!("{} cells would go", thousands(n)),
+            Some(0) => "Removes no cells".into(),
+            Some(1) => "Removes 1 cell".into(),
+            Some(n) => format!("Removes {} cells", thousands(n)),
         };
         let mut about = match &measures.map {
             Some(map) => format!(
@@ -453,7 +453,7 @@ impl Viewer {
                     .filter_map(|(k, text)| Some((text?, counted(k)))),
             );
             if leaving.several > 0 {
-                rows.push(("More than one of these".into(), leaving.several));
+                rows.push(("Several reasons".into(), leaving.several));
             }
         }
         let rows = rows.into_iter().map(|(text, cells)| {

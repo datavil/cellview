@@ -3118,9 +3118,10 @@ impl Viewer {
         if self.analysing {
             out.extend(self.steps(info, cx));
             out.push(div().h(px(12.)).into_any_element());
-            out.push(self.further_heading(cx));
+            out.push(steps::label_row("DOWNSTREAM ANALYSIS"));
             out.push(self.trajectory_part(info, cx));
             out.push(self.active_part(info, cx));
+            out.push(self.all_downstream(cx));
             return out;
         }
         if self.grouping.is_some() {
@@ -3230,7 +3231,7 @@ impl Viewer {
                     .when(can_rank, |d| {
                         d.child(div().pb(px(4.)).child(
                             setting_row(
-                                "Markers by",
+                                "Marker test",
                                 "test-name",
                                 "Statistical test between groups",
                             )
@@ -3338,7 +3339,7 @@ impl Viewer {
                                 .child(
                                     secondary(
                                         "get-model",
-                                        "Download it",
+                                        "Download",
                                         "Download the cell type model",
                                     )
                                     .on_click(cx.listener(
@@ -3417,7 +3418,7 @@ impl Viewer {
         let tissues = self.info.as_ref().map_or(&[][..], |i| &i.tissues);
         let names: Vec<_> = tissues.iter().map(|t| t.name.clone()).collect();
         let now = names.iter().position(|n| Some(n) == chosen);
-        let shown = chosen.map_or("Suggest cell types of".into(), String::clone);
+        let shown = chosen.map_or("Suggest cell types".into(), String::clone);
         self.small_menu(
             Dropdown::Tissue,
             "tissue",
@@ -3678,7 +3679,7 @@ impl Viewer {
                         div().flex().child(
                             secondary(
                                 "clear-genes",
-                                "Draw the markers instead",
+                                "Use marker genes",
                                 "Back to the marker genes",
                             ).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -3721,7 +3722,7 @@ impl Viewer {
         self.fold(
             Part::Columns,
             "part-columns",
-            "About the cells",
+            "Cell metadata",
             Some(thousands(info.columns.len())),
             cx,
             move |this, cx| {
@@ -3844,9 +3845,9 @@ impl Viewer {
             .flex_col()
             .child(
                 setting_row(
-                    "Remove them",
+                    "Remove doublets",
                     "remove-doublets-name",
-                    "Remove doublets, or only mark them",
+                    "Off only marks them",
                 )
                 .child(
                     div()
@@ -3866,9 +3867,9 @@ impl Viewer {
             .when(!info.batches.is_empty(), |d| {
                 d.child(
                     setting_row(
-                        "Look within",
+                        "Sample column",
                         "doublet-batch-name",
-                        "Column with the samples",
+                        "Doublets are found within each sample",
                     )
                     .child(self.batch_choices(
                         Dropdown::DoubletBatch,
@@ -5020,7 +5021,7 @@ impl Viewer {
         }
         if self.taken.is_some() {
             pills.push(
-                pill("to-grid", "Put back in the grid", true, "Back to the grid")
+                pill("to-grid", "Return to grid", true, "Put it back in the grid")
                     .debug_selector(|| "to-grid".into())
                     .on_click(cx.listener(|this, _, _, cx| this.put_in_grid(cx)))
                     .into_any_element(),

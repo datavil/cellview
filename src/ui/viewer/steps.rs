@@ -185,7 +185,7 @@ impl Viewer {
                 }
             }
             Part::Doublets => match (p.doublets, info.doublets.filter(|_| done)) {
-                (None, _) => "not looked for".into(),
+                (None, _) => "skipped".into(),
                 (Some(_), Some(n)) => {
                     let what = if p.remove_doublets {
                         "removed"
@@ -237,7 +237,7 @@ impl Viewer {
             Part::Features => {
                 let flavors = &FLAVORS[..if info.has_counts { 3 } else { 2 }];
                 body.child(self.knob_row(Knob::TopGenes, cx)).child(
-                    setting_row("Found by", "flavor-name", "How variable genes are picked").child(
+                    setting_row("Method", "flavor-name", "How variable genes are picked").child(
                         self.named_choices(
                             Dropdown::Flavor,
                             "flavor",
@@ -329,15 +329,11 @@ impl Viewer {
             .items_center()
             .gap(px(8.))
             .child(if only_clusters && changed {
-                primary(
-                    "cluster",
-                    "Find the clusters again",
-                    "Update the clusters only",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.cluster(cx)))
+                primary("cluster", "Update clusters", "Run the clustering only")
+                    .on_click(cx.listener(|this, _, _, cx| this.cluster(cx)))
             } else {
                 let text = if analysed {
-                    "Run it again"
+                    "Run again"
                 } else {
                     "Run the analysis"
                 };
@@ -346,20 +342,16 @@ impl Viewer {
             })
             .when(analysed, |d| {
                 d.child(
-                    secondary(
-                        "forget",
-                        "Back to the file",
-                        "Undo the analysis, but keep it",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
+                    secondary("forget", "Revert to file", "Undo the analysis, but keep it")
+                        .on_click(cx.listener(|this, _, _, cx| this.forget(cx))),
                 )
             })
             .when(info.can_bring_back, |d| {
                 d.child(
                     secondary(
                         "bring-back",
-                        "Bring the analysis back",
-                        "Restore the last analysis",
+                        "Restore analysis",
+                        "Bring back the last analysis",
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.bring_back(cx))),
                 )

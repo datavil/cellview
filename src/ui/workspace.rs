@@ -1771,7 +1771,7 @@ mod tests {
         cx.simulate_resize(gpui::size(px(1180.), px(760.)));
         view.update(cx, |w, cx| w.open_paths(vec![data], cx));
         until(&view, cx, "the cells", |s| s.leaving.is_some());
-        click(cx, "by-question");
+        click(cx, "downstream");
         let before = seen(&view, cx);
         assert_eq!(before.page, Some("questions"));
         // What no analysis would bring is said even before one is run.
@@ -1784,7 +1784,7 @@ mod tests {
 
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
-        click(cx, "by-question");
+        click(cx, "downstream");
         let now = seen(&view, cx);
         let left: Vec<_> = now.unanswered.iter().map(|(q, _)| q.as_str()).collect();
         assert_eq!(left, ["Conditions", "Shares"]);
@@ -1802,7 +1802,7 @@ mod tests {
         assert!(view.read_with(cx, |w, _| w.analysing));
 
         // Others in a tab for plots.
-        click(cx, "by-question");
+        click(cx, "downstream");
         click(cx, "ask-markers");
         let now = until(&view, cx, "the markers", |s| s.picture.is_some());
         assert_eq!((now.view, now.error), (View::Markers, None));
@@ -3670,7 +3670,7 @@ mod tests {
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 4);
         assert_eq!(seen(&view, cx).unanswered, []);
-        click(cx, "by-question");
+        click(cx, "downstream");
         click(cx, "ask-conditions");
         let first = until(&view, cx, "the comparison", |s| s.view == View::Conditions);
         assert_eq!(first.error, None);

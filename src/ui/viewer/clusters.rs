@@ -476,15 +476,15 @@ impl Viewer {
              neighbours, and at resolutions nearby. Your analysis stays as it is."
                 .into()
         };
-        part.child(title("Would you find them again?".into()))
+        part.child(title("Cluster stability".into()))
             .child(quiet(about).mt(px(3.)))
             .when(!asked, |d| {
                 d.child(
                     div().mt(px(10.)).flex().child(
                         secondary(
                             "find-again",
-                            "Look for them again",
-                            "Check how stable the clusters are",
+                            "Check stability",
+                            "Cluster again with other settings",
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.find_again(cx))),
                     ),

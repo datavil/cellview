@@ -1566,7 +1566,7 @@ class Dataset:
                         raise Problem("It is made of log-normalised values, and these data have none. "
                                       "Run the analysis.")
                     if not self._network(key).is_file():
-                        raise Problem("Its table of genes is gone. Look for what is active to get it again.")
+                        raise Problem("Its table of genes is gone. Compute the activity to get it again.")
                     if column in {c["name"] for c in self.shown.schema()["cells"]["columns"]}:
                         raise Problem(f"There is a column called {column} already.")
                     cells = self._made(self._activity_step(key, [name], self._network(key)), column)
@@ -2039,7 +2039,7 @@ class Dataset:
             name, count = few.row(0)
             raise Problem(f"Only {count} cells of {name} pass the cutoffs, and doublets are looked "
                           f"for among more than {DOUBLET_COMPONENTS}. "
-                          + ("Look within all cells together, or turn doublets off." if column
+                          + ("Set the sample column to all cells, or turn doublets off." if column
                              else "Loosen the cutoffs, or turn doublets off."))
 
     # -- the analysis --------------------------------------------------------------------
@@ -3432,7 +3432,7 @@ class Dataset:
                 and any(VELOCITIES.get(e["name"].lower()) == spec.get("embedding")
                         for e in self.raw.schema()["embeddings"])):
             raise Problem("The velocities in the file go with its own map of the cells, not with "
-                          "the one made here. Press Back to the file to draw them.")
+                          "the one made here. Press Revert to file to draw them.")
 
     def refuse_faults(self, spec: dict) -> None:
         """What is saved has all that was typed, or is not saved."""

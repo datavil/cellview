@@ -165,7 +165,7 @@ impl Viewer {
                 let names: Vec<_> = info.networks.iter().map(|n| n.name.clone()).collect();
                 let which = this.activity.which;
                 let kind = setting_row(
-                    "Look for",
+                    "Gene sets",
                     "network-name",
                     "Pathways or transcription factors",
                 )
@@ -210,12 +210,8 @@ impl Viewer {
         let row = || div().flex().flex_wrap().items_center().gap(px(6.));
         let find = |cx: &mut Context<Self>| {
             row().child(
-                secondary(
-                    "find-active",
-                    "Find what is active",
-                    "Activity of each group",
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.find_active(false, cx))),
+                secondary("find-active", "Compute activity", "Activity of each group")
+                    .on_click(cx.listener(|this, _, _, cx| this.find_active(false, cx))),
             )
         };
         let body = div().flex().flex_col().gap(px(8.));
@@ -238,7 +234,7 @@ impl Viewer {
                 .child(
                     row()
                         .child(
-                            secondary("get-genes", "Download it", "Download the gene table")
+                            secondary("get-genes", "Download", "Download the gene table")
                                 .on_click(cx.listener(|this, _, _, cx| this.find_active(true, cx))),
                         )
                         .child(

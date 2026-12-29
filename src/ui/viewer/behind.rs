@@ -56,7 +56,7 @@ impl Page {
         match self {
             Page::Cells => "Filtering",
             Page::Clusters => "Clustering",
-            Page::Questions => "By question",
+            Page::Questions => "Downstream analysis",
             Page::Code => "Code",
             Page::Plan => "Plan",
             Page::Data => "Data",
@@ -69,12 +69,12 @@ impl Page {
         match self {
             Page::Cells => "Which cells to keep",
             Page::Clusters => "How finely to split the cells",
-            Page::Questions => "What can be asked of the data",
+            Page::Questions => "What can follow the clusters",
             Page::Code => "What the settings run, in Python",
             Page::Plan => "How Cytoplex would run it, first to last",
             Page::Data => "What the data are made of now",
-            Page::Methods => "What the analysis did, in words for a paper",
-            Page::Compare => "This run beside the one before it",
+            Page::Methods => "Methods section for a paper",
+            Page::Compare => "This run beside the previous one",
         }
     }
 }

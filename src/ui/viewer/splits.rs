@@ -115,8 +115,8 @@ impl Viewer {
         };
         let mut buttons = vec![secondary(
             "split",
-            format!("Split {}…", clip(group, 16)),
-            "Split the chosen group further",
+            format!("Subcluster {}…", clip(group, 16)),
+            "Find smaller groups in this one",
         )
         .on_click(cx.listener(|this, _, _, cx| {
             this.splitting.open = !this.splitting.open;
@@ -199,8 +199,8 @@ impl Viewer {
         } else {
             secondary(
                 "split-now",
-                format!("Split {}", clip(group, 24)),
-                "Split this group",
+                format!("Subcluster {}", clip(group, 24)),
+                "Split this group only",
             )
             .on_click(cx.listener(|this, _, _, cx| this.split(cx)))
             .into_any_element()

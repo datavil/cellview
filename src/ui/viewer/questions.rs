@@ -1,5 +1,5 @@
-//! The analyses that follow the steps, by the question each answers. Those these data cannot
-//! answer say what is missing. Nothing is worked out here: a question leads to the part of the
+//! The analyses that follow the steps, by name, with the question each answers. Those these data
+//! cannot answer say what is missing. Nothing is worked out here: a question leads to the part of the
 //! panel or to the plot that answers it.
 
 use super::*;
@@ -27,44 +27,44 @@ impl Question {
         Question::Shares,
     ];
 
-    /// The name of its button, its icon, the question and how it is answered.
+    /// The name of its button, its icon, what the analysis is called and what it answers.
     fn words(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
             Question::Markers => (
                 "ask-markers",
                 "markers",
-                "What sets each group apart?",
-                "Marker genes: those higher in a group than in all other cells",
+                "Marker genes",
+                "What sets each group apart from all other cells",
             ),
             Question::Types => (
                 "ask-types",
                 "embedding",
-                "Which cell types are they?",
-                "Cell types suggested for each group by CellTypist, for the tissue you choose",
+                "Cell type annotation",
+                "Which cell type each group looks like, by CellTypist",
             ),
             Question::Order => (
                 "ask-order",
                 "order",
-                "Which cells come first?",
-                "Trajectory: the cells in order from the group you say it starts with",
+                "Trajectory",
+                "Which cells come first, by diffusion pseudotime",
             ),
             Question::Active => (
                 "ask-active",
                 "active",
-                "What is active in each group?",
-                "Pathways or regulators, told by the genes they change",
+                "Pathways and regulators",
+                "What is active in each group, by the genes they change",
             ),
             Question::Conditions => (
                 "ask-conditions",
                 "conditions",
-                "Which genes change between conditions?",
-                "Such as treated against untreated, by DESeq2, each sample counted once",
+                "Differential expression",
+                "Which genes change between conditions, by DESeq2",
             ),
             Question::Shares => (
                 "ask-shares",
                 "shares",
-                "Do the groups differ in size between samples?",
-                "The share of each sample's cells that each group is. It is a plot, not a test",
+                "Cell composition",
+                "How large each group is in every sample. A plot, not a test",
             ),
         }
     }
@@ -150,22 +150,18 @@ impl Viewer {
         cx.notify();
     }
 
-    /// The heading over the analyses that follow the steps, with the way to the page.
-    pub(super) fn further_heading(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The way to the page, under the analyses the panel lists.
+    pub(super) fn all_downstream(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
+            .pt(px(8.))
             .flex()
-            .items_center()
-            .justify_between()
-            .child(steps::label_row("FURTHER ANALYSIS"))
             .child(
-                secondary("by-question", "By question", "Find an analysis by question").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.finish_editing(cx);
-                        this.open = None;
-                        this.reading = Some(behind::Page::Questions);
-                        cx.notify();
-                    }),
-                ),
+                secondary(
+                    "downstream",
+                    "All analyses",
+                    "What else these data can answer",
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.show_downstream(cx))),
             )
             .into_any_element()
     }
@@ -202,17 +198,14 @@ impl Viewer {
                     .text_size(px(17.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme::ink())
-                    .child("What do you want to know?"),
+                    .child("Downstream analysis"),
             )
             .child(
                 div()
                     .mt(px(3.))
                     .text_size(px(12.))
                     .text_color(theme::muted())
-                    .child(
-                        "Further analyses, by the question each answers. Those these data cannot \
-                         answer say what is missing.",
-                    ),
+                    .child("What can follow the clusters, and what these data lack for the rest"),
             )
             .child(
                 div()
@@ -226,19 +219,19 @@ impl Viewer {
     }
 
     fn question_card(&self, question: Question, cx: &mut Context<Self>) -> gpui::Div {
-        let (id, icon, asks, says) = question.words();
+        let (id, icon, name, says) = question.words();
         let missing = self.unanswered(question);
         let info = self.info.as_ref();
         let (button, about) = match question {
-            Question::Markers => ("Show them", "In a tab of its own"),
-            Question::Types => ("Choose the tissue", "In a tab of its own"),
+            Question::Markers => ("Show markers", "In a tab of its own"),
+            Question::Types => ("Choose tissue", "In a tab of its own"),
             Question::Order if info.is_some_and(|i| i.trajectory.is_some()) => {
-                ("Show the order", "On the map")
+                ("Show pseudotime", "On the map")
             }
-            Question::Order => ("Choose the start", "In the panel at the left"),
-            Question::Active => ("Look for them", "In the panel at the left"),
-            Question::Conditions => ("Compare them", "In a tab of its own"),
-            Question::Shares => ("Show them", "In a tab of its own"),
+            Question::Order => ("Choose root group", "In the panel at the left"),
+            Question::Active => ("Compute activity", "In the panel at the left"),
+            Question::Conditions => ("Compare conditions", "In a tab of its own"),
+            Question::Shares => ("Show shares", "In a tab of its own"),
         };
         let (ink, fill) = match missing {
             Some(_) => (theme::faint(), theme::paper()),
@@ -262,7 +255,7 @@ impl Viewer {
                     .text_size(px(13.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme::ink())
-                    .child(asks),
+                    .child(name),
             )
             .child(
                 div()

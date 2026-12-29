@@ -97,7 +97,7 @@ impl Viewer {
                     .flex()
                     .flex_col()
                     .gap(px(5.))
-                    .child(head("Left for you to add"))
+                    .child(head("To complete"))
                     .children(methods.left.iter().cloned().map(|line| small().child(line))),
             )
             .child(div().mt(px(8.)).child(head("References")))

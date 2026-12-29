@@ -91,7 +91,7 @@ Every file says at its head what it is for. Beyond that:
 - The step for the clusters (`clusters.rs`) does run plans, so it asks only while it is open, one at a time:
   `preview` for each resolution, by the code of `cluster`, and `find_again` for each of `_variations`, which are
   the lines of `steps` with one setting changed, only when the user presses for it. Neither keeps anything.
-- The page of further analyses by question (`questions.rs`) works out nothing: each question leads to a part of
+- The page of downstream analyses (`questions.rs`) works out nothing: each question leads to a part of
   the panel or to a plot, or says in `unanswered` what the data lack. List there only what the app can do. A
   new analysis gets a question.
 - The methods text is written in `engine/cellview_methods.py` from what was run and what came of it, never from the

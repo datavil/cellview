@@ -43,14 +43,14 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   Leiden clusters. The clusters can be found again at another resolution without the rest.
 - **How finely to split the cells** is shown by the step “Clustering”, once the analysis was run.
   It shows the map at five resolutions side by side, each with the clusters you would get. Press one to see it
-  large, and use it if you like it. “Look for them again” finds the clusters in use anew with fewer and more
+  large, and use it if you like it. “Check stability” finds the clusters in use anew with fewer and more
   variable genes, components and neighbours and at resolutions nearby, one change at a time. It then says how much
   of each cluster stayed the same (the cells in both, of all in either): firm from 85%, loose below 60%, in the middle
   of all that was tried. It also says which clusters become one, and with which settings. Your analysis stays as it is.
   Samples can be corrected for with Harmony: choose the column that names them. That moves
   the map and the clusters, and leaves the values of the genes as they are.
   Numbers that name clusters or samples, as in `seurat_clusters`, are read as groups.
-  “Back to the file” shows the data as they were, and “Bring the analysis back” undoes that, with the
+  “Revert to file” shows the data as they were, and “Restore analysis” undoes that, with the
   names, drawn groups, scores and splits. The analysis is kept for it until you run another.
   Variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
   by Euclidean or cosine distance, to match an analysis made elsewhere. “Reset” puts all settings back, once you changed any.
@@ -59,19 +59,19 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   how many cells and genes were left, the settings of each step, what was made since (splits, scores, trajectory, activity)
   and the works to cite. It goes by what was run and not by settings changed since, and lists what only you can add.
 - **Compare**, below “Methods” once you ran the analysis again with another setting: the two runs side by side, what was
-  set otherwise, how many cells changed cluster and where the cells of each cluster were. “Go back to the run before”
+  set otherwise, how many cells changed cluster and where the cells of each cluster were. “Restore previous run”
   swaps them, with the names, groups and scores each had. The last two runs are kept, which takes room on the disk for
-  both; “Forget the run before” frees it.
-- **By question**, beside “Further analysis” in the Analysis tab: what sets each group apart, which cell types they are,
+  both; “Delete previous run” frees it.
+- **Downstream analysis**: “All analyses”, under the steps in the Analysis tab, lists what can follow the clusters: what sets each group apart, which cell types they are,
   which cells come first, what is active in each group, which genes change between conditions, and whether
   groups differ in size between samples. Each leads to what answers it, or says what your data lack for it.
-- **Trajectory**, under “Further analysis” in the Analysis tab: choose the group the others come from,
+- **Trajectory**, under “Downstream analysis” in the Analysis tab: choose the group the others come from,
   such as the stem cells, and the cells are put in order from there by diffusion pseudotime, as scanpy's
   `dpt` does it, starting at the cell in the middle of that group. The groups are listed in that order,
   each with the earlier one it is most connected to by PAGA. The order is a column, `dpt_pseudotime`, for
   every plot, what is saved and the script. The data do not say where it begins, and every connected group
   gets a place, also one that has nothing to do with the others. Another analysis takes the order away.
-- **Pathways and regulators**, also under “Further analysis”: which of 14 pathways, or of some 600
+- **Pathways and regulators**, also under “Downstream analysis”: which of 14 pathways, or of some 600
   transcription factors, are more active in a group than in the other cells, told by the genes they change.
   Press one to colour the cells by it; it is then a column for every plot, what is saved and the script. The
   values are those of decoupler's `ulm`, with the genes of
@@ -105,7 +105,7 @@ ready yet. The analysis is [Cytoplex](https://pypi.org/project/cytoplex/)'s, the
   agree, and your data stay on your computer. A model gives cells of another tissue one of its own
   names all the same, so check them against the markers. Spots of a tissue get no names, as each
   holds several cells.
-- **Split a group further**: click a group in the list, such as the T cells, and press **Split**
+- **Split a group further**: click a group in the list, such as the T cells, and press **Subcluster**
   below it. Smaller groups are looked for in it alone, and every other group stays as it is. It is
   Leiden on the neighbours the analysis found, as scanpy's `restrict_to` does it. Variable genes and
   neighbours are not looked for anew among those cells. The parts are in a column of their own beside
