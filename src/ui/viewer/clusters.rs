@@ -510,12 +510,13 @@ pub(super) fn quiet(text: impl Into<SharedString>) -> gpui::Div {
 /// The cells in the colours of their clusters, as large as there is room.
 pub(super) fn map_of(shown: &Arc<Preview>) -> impl IntoElement {
     let shown = shown.clone();
+    let others = [theme::ink(), theme::border()].map(gpui::Rgba::from);
     let paint = move |place: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
         let unit = place.size.width / shown.wide as f32;
         // Few cells are drawn larger, or they would hardly be seen.
         let dot = if shown.places.len() < 6000 { 2.4 } else { 1.5 };
         let mut hues: Vec<gpui::Rgba> = shown.clusters.iter().map(Cluster::hue).collect();
-        hues.extend([theme::ink(), theme::border()].map(gpui::Rgba::from));
+        hues.extend(others);
         for (x, y, long, of) in runs(&shown.places, &shown.of, shown.wide) {
             let Some(hue) = hues.get(of as usize) else {
                 continue;

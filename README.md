@@ -209,6 +209,8 @@ samples, models and tables of genes to download do.
 | `⇧⌘A` | show or hide the panel that adjusts the plot |
 | `⌘G` | add a plot beside the one shown |
 
+In a dark window the plots can stay white: press the little window at the top right, or “White Plot Area” in the menu View.
+
 MIT licensed. The samples to download are not part of cellview: they come from
 [Cellucid's collection](https://github.com/theislab/cellucid-datasets), and are under the terms
 of the studies named beside them. Nor are the tables of genes: PROGENy is under Apache 2.0, CollecTRI under CC BY 4.0.

@@ -549,8 +549,13 @@ impl Element for TextElement {
         let cursor = input.cursor_offset();
         let style = window.text_style();
 
+        // This is drawn after the view around it was built: dark text says it is on a light page.
+        let hue = |of: fn() -> gpui::Hsla| match style.color.l < 0.5 {
+            true => theme::on_page(of),
+            false => of(),
+        };
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), theme::faint())
+            (input.placeholder.clone(), hue(theme::faint))
         } else {
             (content, style.color)
         };
@@ -618,7 +623,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    theme::caret(),
+                    hue(theme::caret),
                 )),
             )
         } else {
@@ -634,7 +639,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    theme::selection(),
+                    hue(theme::selection),
                 )),
                 None,
             )

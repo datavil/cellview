@@ -59,6 +59,7 @@ actions!(
         ZoomIn,
         ZoomOut,
         ToggleDark,
+        ToggleWhitePlots,
         TogglePanel,
         AdjustPlot,
         AddToGrid,
@@ -224,7 +225,7 @@ pub fn menus() -> Vec<Menu> {
         },
         Menu {
             name: "View".into(),
-            items: vec![
+            items: [
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),
                 MenuItem::action("Reset the View", ResetView),
@@ -237,6 +238,17 @@ pub fn menus() -> Vec<Menu> {
                     },
                     ToggleDark,
                 ),
+            ]
+            .into_iter()
+            // In a light window the plots are white anyway.
+            .chain(theme::dark().then(|| {
+                let says = match theme::white_plots() {
+                    true => "Dark Plot Area",
+                    false => "White Plot Area",
+                };
+                MenuItem::action(says, ToggleWhitePlots)
+            }))
+            .chain([
                 MenuItem::action(
                     if theme::panel() {
                         "Hide the Left Panel"
@@ -255,7 +267,8 @@ pub fn menus() -> Vec<Menu> {
                 ),
                 MenuItem::separator(),
                 MenuItem::action("Enter Full Screen", ToggleFullScreen),
-            ],
+            ])
+            .collect(),
         },
         Menu {
             name: "Window".into(),
@@ -352,6 +365,7 @@ impl Workspace {
         if !cx.has_global::<Settings>() {
             let settings = Settings::load();
             theme::set_dark(settings.dark);
+            theme::set_white_plots(settings.white_plots);
             theme::set_panel(settings.panel);
             theme::set_sidebar(settings.sidebar);
             theme::set_side_width(settings.side_width);
@@ -419,6 +433,11 @@ impl Workspace {
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         theme::set_dark(!theme::dark());
+        self.redrawn(cx);
+    }
+
+    fn toggle_white_plots(&mut self, cx: &mut Context<Self>) {
+        theme::set_white_plots(!theme::white_plots());
         self.redrawn(cx);
     }
 
@@ -528,6 +547,42 @@ impl Workspace {
                             .bg(theme::faint())
                             .group_hover("sidebar-toggle", |s| s.bg(theme::ink())),
                     ),
+            )
+    }
+
+    /// Keeps the plots white in a dark window: a little window with its page filled in.
+    fn white_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let white = theme::white_plots();
+        div()
+            .id("white-plots")
+            .debug_selector(|| "white-plots".into())
+            .group("white-plots")
+            .flex_none()
+            .mb(px(6.))
+            .px(px(7.))
+            .py(px(6.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::border()))
+            .on_mouse_down(MouseButton::Left, swallow)
+            .tooltip(tip(if white {
+                "Dark plot area"
+            } else {
+                "White plot area"
+            }))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_white_plots(cx)))
+            .child(
+                div()
+                    .w(px(14.))
+                    .h(px(11.))
+                    .p(px(2.))
+                    .rounded(px(2.))
+                    .border_1()
+                    .border_color(theme::faint())
+                    .group_hover("white-plots", |s| s.border_color(theme::ink()))
+                    .when(white, |d| {
+                        d.child(div().size_full().rounded(px(1.)).bg(theme::ink()))
+                    }),
             )
     }
 
@@ -966,6 +1021,8 @@ impl Workspace {
                     .text_color(theme::faint())
                     .child(name)
             }))
+            // The first of them, so that the others stay where they are as it comes and goes.
+            .when(theme::dark(), |d| d.child(self.white_button(cx)))
             .child(self.sidebar_button(cx))
             .child(self.theme_button(cx))
             // On a Mac it is in About cellview, in the menu bar.
@@ -1305,6 +1362,7 @@ impl Render for Workspace {
                     .update(cx, |tab, cx| tab.focus_input(window, cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleDark, _, cx| this.toggle_theme(cx)))
+            .on_action(cx.listener(|this, _: &ToggleWhitePlots, _, cx| this.toggle_white_plots(cx)))
             .on_action(cx.listener(|this, _: &TogglePanel, _, cx| this.toggle_panel(cx)))
             .on_action(cx.listener(|this, _: &AdjustPlot, _, cx| this.toggle_sidebar(cx)))
             .on_action(|_: &About, window, cx| {
@@ -4130,6 +4188,38 @@ mod tests {
         ] {
             assert!(last_session(&none).is_none());
         }
+    }
+
+    #[gpui::test]
+    fn plots_can_stay_white_in_a_dark_window(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("white");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "tab-0");
+        click(cx, "view-scatter");
+        let light = until(&view, cx, "a plot", |s| {
+            s.view == View::Scatter && s.picture.is_some()
+        });
+        assert!(cx.debug_bounds("white-plots").is_none());
+        click(cx, "theme");
+        until(&view, cx, "a dark one", |s| s.picture != light.picture);
+        // The plot is as in a light window, and only the view of it is light.
+        click(cx, "white-plots");
+        until(&view, cx, "a white one", |s| s.picture == light.picture);
+        assert!(theme::dark() && !theme::dark_page());
+        assert!(!theme::on_page(theme::dark) && theme::dark());
+        click(cx, "white-plots");
+        until(&view, cx, "a dark one", |s| s.picture != light.picture);
+        assert!(theme::dark_page());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[gpui::test]

@@ -476,6 +476,7 @@ impl Viewer {
         let (wide, high) = (measures.wide, measures.high);
         let all = runs(&measures.places, &[], wide);
         let red = leaving.map(|l| l.places.clone()).unwrap_or_default();
+        let (stays, goes) = (theme::faint(), theme::danger());
         let paint = move |place: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
             let unit = place.size.width / wide as f32;
             let at = |x: u32, y: u32| {
@@ -484,12 +485,12 @@ impl Viewer {
             };
             for &(x, y, long, _) in &all {
                 let dot = size(unit * (long as f32 + 0.6), unit * 1.6);
-                window.paint_quad(gpui::fill(Bounds::new(at(x, y), dot), theme::faint()));
+                window.paint_quad(gpui::fill(Bounds::new(at(x, y), dot), stays));
             }
             for &spot in &red {
                 let middle = at(spot % wide, spot / wide);
                 let dot = Bounds::centered_at(middle, size(px(4.5), px(4.5)));
-                let dot = gpui::fill(dot, theme::danger()).corner_radii(px(2.25));
+                let dot = gpui::fill(dot, goes).corner_radii(px(2.25));
                 window.paint_quad(dot);
             }
         };

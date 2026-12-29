@@ -4,6 +4,7 @@
 //! over. The only saturated colours in the app are the data's, and those that tell the
 //! words of code apart.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use gpui::Hsla;
@@ -22,7 +23,7 @@ thread_local! {
 }
 
 #[cfg(not(test))]
-pub fn dark() -> bool {
+fn dark_window() -> bool {
     DARK.load(Ordering::Relaxed)
 }
 
@@ -32,13 +33,47 @@ pub fn set_dark(dark: bool) {
 }
 
 #[cfg(test)]
-pub fn dark() -> bool {
+fn dark_window() -> bool {
     DARK.with(|d| d.load(Ordering::Relaxed))
 }
 
 #[cfg(test)]
 pub fn set_dark(dark: bool) {
     DARK.with(|d| d.store(dark, Ordering::Relaxed));
+}
+
+// Only what draws the window asks, which is one thread.
+thread_local! {
+    static WHITE_PLOTS: Cell<bool> = const { Cell::new(false) };
+    static ON_PAGE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether what is being coloured is dark: the window, or the view of the plots in `on_page`.
+pub fn dark() -> bool {
+    dark_window() && !(ON_PAGE.get() && white_plots())
+}
+
+/// Whether the view of the plots stays white in a dark window.
+pub fn white_plots() -> bool {
+    WHITE_PLOTS.get()
+}
+
+pub fn set_white_plots(white: bool) {
+    WHITE_PLOTS.set(white);
+}
+
+/// Whether the plots are dark.
+pub fn dark_page() -> bool {
+    on_page(dark)
+}
+
+/// Builds what is in the view of the plots, in the colours that go with its page. What is painted
+/// later has to take its colours along.
+pub fn on_page<T>(build: impl FnOnce() -> T) -> T {
+    let before = ON_PAGE.replace(true);
+    let built = build();
+    ON_PAGE.set(before);
+    built
 }
 
 /// Whether the panel at the left of the view is shown. A layout rather than a colour, but
@@ -193,7 +228,7 @@ palette! {
 
 /// The page behind the plots: the colour the engine draws them on.
 pub fn page() -> Hsla {
-    if dark() {
+    if dark_page() {
         gpui::rgb(0x1c1c1b).into()
     } else {
         gpui::rgb(0xffffff).into()

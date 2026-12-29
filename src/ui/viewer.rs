@@ -1585,7 +1585,7 @@ impl Viewer {
                 self.params.max_genes,
                 self.params.max_mito,
             ),
-            dark: theme::dark(),
+            dark: theme::dark_page(),
             tune: self.tunes.get(&view).cloned().unwrap_or_default(),
         }
     }
@@ -2035,7 +2035,7 @@ impl Viewer {
         }
     }
 
-    /// The plot as it is shown, on light paper unless the window is dark.
+    /// The plot as it is shown, on light paper unless its page is dark.
     fn plot_to(&self, path: &Path, cx: &App) -> Value {
         let (width, height) = self
             .picture
@@ -5636,18 +5636,17 @@ impl Render for Viewer {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(match self.page() {
-                        Some(page) => div()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .child(self.behind(page, cx))
-                            .children(self.bar_under(page, cx))
-                            .into_any_element(),
-                        None => self.stage(window, cx).into_any_element(),
-                    })
+                    .child(theme::on_page(|| {
+                        let view = div().flex().flex_1().min_w_0().min_h_0();
+                        let view = view.text_color(theme::text());
+                        match self.page() {
+                            Some(page) => view
+                                .flex_col()
+                                .child(self.behind(page, cx))
+                                .children(self.bar_under(page, cx)),
+                            None => view.child(self.stage(window, cx)),
+                        }
+                    }))
                     .children(sidebar),
             )
             .children(self.told(cx));

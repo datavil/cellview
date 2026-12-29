@@ -178,11 +178,12 @@ impl Viewer {
             .iter()
             .map(|(x, y)| place.origin + point(px(x * scale), px(y * scale)))
             .collect();
+        let ink = theme::ink();
         let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
             let points: Vec<_> = points.iter().map(|p| *p + bounds.origin).collect();
             for (mut path, color) in [
-                (PathBuilder::fill(), theme::ink().opacity(0.07)),
-                (PathBuilder::stroke(px(1.5)), theme::ink()),
+                (PathBuilder::fill(), ink.opacity(0.07)),
+                (PathBuilder::stroke(px(1.5)), ink),
             ] {
                 path.add_polygon(&points, true);
                 if let Ok(path) = path.build() {

@@ -255,7 +255,7 @@ impl Viewer {
         let mut choice = self
             .exported
             .clone()
-            .unwrap_or_else(|| Choice::new(theme::dark()));
+            .unwrap_or_else(|| Choice::new(theme::dark_page()));
         (choice.width, choice.height) = (f64::from(width) / LAID_OUT, f64::from(height) / LAID_OUT);
         self.exporting = Some(Exporting {
             choice,
@@ -277,7 +277,7 @@ impl Viewer {
         let Some((width, height)) = self.picture.as_ref().map(|p| (p.width, p.height)) else {
             return;
         };
-        let mut choice = Choice::new(theme::dark());
+        let mut choice = Choice::new(theme::dark_page());
         (choice.width, choice.height) = (f64::from(width) / LAID_OUT, f64::from(height) / LAID_OUT);
         let longest = choice.width.max(choice.height) * f64::from(choice.resolution);
         let with = json!({

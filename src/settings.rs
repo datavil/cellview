@@ -12,6 +12,8 @@ use serde_json::Value;
 pub struct Settings {
     /// Drawn dark rather than light.
     pub dark: bool,
+    /// The view of the plots white, also in a dark window.
+    pub white_plots: bool,
     /// The panel at the left of the view.
     pub panel: bool,
     /// The panel that adjusts the plot, at the right of the view.
@@ -32,6 +34,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             dark: false,
+            white_plots: false,
             panel: true,
             sidebar: true,
             side_width: crate::theme::SIDE_WIDTH,
@@ -136,6 +139,7 @@ pub fn change(cx: &mut gpui::App, with: impl FnOnce(&mut Settings)) {
     let mut settings = cx.global::<Settings>().clone();
     with(&mut settings);
     settings.dark = crate::theme::dark();
+    settings.white_plots = crate::theme::white_plots();
     settings.panel = crate::theme::panel();
     settings.sidebar = crate::theme::sidebar();
     settings.side_width = crate::theme::side_width();
