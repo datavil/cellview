@@ -51,10 +51,84 @@ impl Default for Settings {
 /// The app's own folder. Tests run the real app, and must not read or change the
 /// real one.
 pub fn home() -> PathBuf {
-    if cfg!(test) {
-        return std::env::temp_dir().join(format!("cellview-test-{}", std::process::id()));
-    }
+    #[cfg(test)]
+    return test_home::path();
+    #[cfg(not(test))]
     dirs::home_dir().unwrap_or_default().join(".cellview")
+}
+
+/// The folder the tests of one run share, which can take over 500 MB.
+#[cfg(test)]
+mod test_home {
+    use std::path::{Path, PathBuf};
+    use std::sync::Once;
+    use std::time::Duration;
+
+    const NAME: &str = "cellview-test-";
+
+    extern "C" {
+        /// Of the C library: the test runner has nothing that runs after the last test.
+        fn atexit(call: extern "C" fn()) -> std::ffi::c_int;
+    }
+
+    pub fn path() -> PathBuf {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            // A run that was killed could not remove its own.
+            sweep(&std::env::temp_dir(), Duration::from_secs(24 * 60 * 60));
+            // SAFETY: `remove` is a plain function that lives as long as the program.
+            unsafe { atexit(remove) };
+        });
+        own()
+    }
+
+    fn own() -> PathBuf {
+        std::env::temp_dir().join(format!("{NAME}{}", std::process::id()))
+    }
+
+    extern "C" fn remove() {
+        // The engine may still be writing its last file, so try more than once.
+        for _ in 0..20 {
+            let _ = std::fs::remove_dir_all(own());
+            if !own().exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Removes the folders of runs that were last changed longer ago than `age`.
+    fn sweep(dir: &Path, age: Duration) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let ours = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix(NAME))
+                .is_some_and(|id| id.parse::<u32>().is_ok());
+            let old = || {
+                let changed = entry.metadata().and_then(|m| m.modified()).ok();
+                changed.is_some_and(|t| t.elapsed().is_ok_and(|e| e > age))
+            };
+            if ours && old() {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
+    #[test]
+    fn only_old_folders_of_tests_are_swept() {
+        let dir = super::home().join("sweep");
+        for name in ["cellview-test-1", "cellview-test-notes", "other"] {
+            std::fs::create_dir_all(dir.join(name).join("cache")).unwrap();
+        }
+        sweep(&dir, Duration::from_secs(60));
+        assert!(dir.join("cellview-test-1").exists());
+        std::thread::sleep(Duration::from_millis(20));
+        sweep(&dir, Duration::ZERO);
+        assert!(!dir.join("cellview-test-1").exists());
+        assert!(dir.join("cellview-test-notes").exists());
+        assert!(dir.join("other").exists());
+    }
 }
 
 pub fn read<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
