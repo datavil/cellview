@@ -429,14 +429,26 @@ fn python(home: &Path, say: &dyn Fn(&str)) -> Result<PathBuf> {
         let _ = std::fs::remove_dir_all(&part);
         return Err(e.context("Setting up the engine did not work"));
     }
-    if std::fs::rename(&part, &venv).is_err() {
-        // Another window may have been first.
-        let _ = std::fs::remove_dir_all(&part);
-        if !python_in(&venv).is_file() {
-            bail!("The engine could not be put in {}", venv.display());
-        }
-    }
+    put(&part, &venv)?;
     Ok(python_in(&venv))
+}
+
+/// Moves a Python that is whole to its place.
+fn put(part: &Path, venv: &Path) -> Result<()> {
+    if std::fs::rename(part, venv).is_ok() {
+        return Ok(());
+    }
+    // Another window may have been first. Or what is there is no use any more, as the Python it
+    // leads to was removed.
+    if !python_in(venv).is_file() {
+        let _ = std::fs::remove_dir_all(venv);
+        let _ = std::fs::rename(part, venv);
+    }
+    let _ = std::fs::remove_dir_all(part);
+    if !python_in(venv).is_file() {
+        bail!("The engine could not be put in {}", venv.display());
+    }
+    Ok(())
 }
 
 /// Runs a program to its end, passing on what it says.
@@ -498,6 +510,30 @@ pub(crate) mod tests {
                 }
             }
         })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_python_that_is_gone_is_replaced() {
+        let folder = std::env::temp_dir().join(format!("cellview-put-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (part, venv) = (folder.join("part"), folder.join("venv"));
+        for place in [&part, &venv] {
+            std::fs::create_dir_all(place.join("bin")).unwrap();
+        }
+        std::fs::write(python_in(&part), "new").unwrap();
+        // What is left when the Python that uv installed is removed: a link to nothing.
+        std::os::unix::fs::symlink(folder.join("gone"), python_in(&venv)).unwrap();
+        put(&part, &venv).unwrap();
+        assert_eq!(std::fs::read_to_string(python_in(&venv)).unwrap(), "new");
+
+        // One that works is left alone.
+        std::fs::create_dir_all(part.join("bin")).unwrap();
+        std::fs::write(python_in(&part), "newer").unwrap();
+        put(&part, &venv).unwrap();
+        assert_eq!(std::fs::read_to_string(python_in(&venv)).unwrap(), "new");
+        assert!(!part.exists());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
