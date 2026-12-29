@@ -3818,6 +3818,28 @@ mod tests {
         let map = until(&view, cx, "two pages", |s| {
             s.view == View::Embedding && s.pages.len() == 2 && s.picture.is_some()
         });
+        // One plot has nothing to keep the shape of, until it is split into panels itself.
+        assert!(cx.debug_bounds("shape").is_none());
+        let tab = view.read_with(cx, |w, _| w.active().clone());
+        let split = |cx: &mut VisualTestContext, tune: Value| {
+            let tune = tune.as_object().unwrap().clone();
+            tab.update(cx, |tab, cx| tab.set_tune(tune, cx));
+        };
+        split(cx, json!({ "split": "leiden", "split_ncol": 4 }));
+        let wide = until(&view, cx, "its panels", |s| s.picture != map.picture);
+        let tall = |cx: &mut VisualTestContext| {
+            let corner = cx.debug_bounds("plot-corner").unwrap().center();
+            f32::from((corner - cx.debug_bounds("stage").unwrap().center()).y)
+        };
+        let all = tall(cx);
+        click(cx, "shape");
+        let kept = until(&view, cx, "their shape", |s| s.picture != wide.picture);
+        assert_eq!(kept.tune["keep_shape"], json!(true));
+        assert!(tall(cx) < all - 20., "{} {all}", tall(cx));
+        click(cx, "shape");
+        until(&view, cx, "all the room", |s| s.picture == wide.picture);
+        split(cx, json!({}));
+        until(&view, cx, "one map", |s| s.picture == map.picture);
         // The plot shown is the large one, and the rest is left to fill.
         click(cx, "layout");
         click(cx, "grid-large");

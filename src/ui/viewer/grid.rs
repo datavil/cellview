@@ -13,7 +13,7 @@ const PLACE: [&str; 2] = ["grid_cols", "grid_rows"];
 const TSNE: &str = "X_tsne";
 const MAKES: &str = "Computed when first opened";
 
-/// Whether each plot of the grid is to have the shape it has alone.
+/// Whether each plot of a grid, or each panel of one plot, is to have the shape it has alone.
 const SHAPED: &str = "keep_shape";
 
 /// Among what was changed of a plot, the size it was given. In a grid it has none.
@@ -833,6 +833,16 @@ impl Viewer {
         div().flex().flex_wrap().gap(px(1.)).children(layouts)
     }
 
+    /// Whether what is next to each other has another shape than alone, if anything is.
+    pub(super) fn is_squeezed(&self) -> Option<bool> {
+        if !self.has_several() {
+            return self.picture.as_ref()?.squeezed;
+        }
+        // As many across as down leaves plots as they are.
+        let (columns, rows) = self.columns_and_rows();
+        Some(columns != rows)
+    }
+
     /// How many columns and rows the grid has.
     fn columns_and_rows(&self) -> (usize, usize) {
         let count = |tune: &serde_json::Map<String, Value>, key| {
@@ -857,17 +867,15 @@ impl Viewer {
 
     /// Whether the plots of the grid have the shape they have alone. A size that was set for the
     /// whole says otherwise.
-    fn keeps_shape(&self) -> bool {
-        let tune = self.tunes.get(&View::Grid);
-        self.has_several()
-            && self.own_size() == (None, None)
-            && tune.is_some_and(|t| t.get(SHAPED) == Some(&json!(true)))
+    pub(super) fn keeps_shape(&self) -> bool {
+        let tune = self.tunes.get(&self.view);
+        self.own_size() == (None, None) && tune.is_some_and(|t| t.get(SHAPED) == Some(&json!(true)))
     }
 
-    /// The largest size a picture can have in this room. Next to each other in a grid, plots are
+    /// The largest size a picture of a grid can have in this room. Next to each other in a grid, plots are
     /// squeezed one way, so one that keeps their shape leaves some of the room the other way.
     pub(super) fn shaped(&self, room: gpui::Size<f32>) -> gpui::Size<f32> {
-        if !self.keeps_shape() {
+        if !self.has_several() || !self.keeps_shape() {
             return room;
         }
         let (columns, rows) = self.columns_and_rows();
@@ -878,11 +886,10 @@ impl Viewer {
         )
     }
 
-    /// The button that gives the plots of a grid the shape they have alone.
+    /// The button that gives the plots of a grid, or the panels of one, the shape they have alone.
     pub(super) fn shape_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (columns, rows) = self.columns_and_rows();
-        // As many across as down leaves them as they are, unless the whole was given a size.
-        let idle = columns == rows && self.own_size() == (None, None);
+        // Any can be squeezed once the whole was given a size.
+        let idle = self.is_squeezed() == Some(false) && self.own_size() == (None, None);
         let on = self.keeps_shape() && !idle;
         let color = match on {
             true => theme::on_ink(),
@@ -905,7 +912,7 @@ impl Viewer {
                 d.cursor_pointer()
                     .when(!on, |d| d.hover(|s| s.bg(theme::sunken())))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let tune = this.tunes.entry(View::Grid).or_default();
+                        let tune = this.tunes.entry(this.view).or_default();
                         for key in SIZE.into_iter().chain([SHAPED]) {
                             tune.remove(key);
                         }

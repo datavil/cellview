@@ -1290,6 +1290,51 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
     def names_of(self, ask, column):
         return [g["name"] for g in ask("groups", column=column)["groups"]]
 
+    def test_the_panels_of_one_plot_keep_its_shape(self):
+        def size(view="embedding", **more):
+            drawn = self.engine.ask("plot", spec=spec(view, **more))
+            return drawn["squeezed"], drawn["width"], drawn["height"]
+
+        genes = ["CST3", "NKG7", "MS4A1"]
+        keep = {"keep_shape": True}
+        self.assertEqual(size(tune=keep), (None, 700, 500))
+        # Each gene is a plot of its own, so the whole has as much less as there are more of them.
+        self.assertEqual(size("genes", genes=genes, tune={"ncol": 3}), (True, 700, 500))
+        self.assertEqual(size("genes", genes=genes, tune={"ncol": 3, **keep}), (True, 700, 167))
+        self.assertEqual(size("violin", by=None, genes=genes, tune={"ncol": 1, **keep}), (True, 233, 500))
+        # As many across as down leaves each as it is.
+        four = {"genes": [*genes, "CD3D"], "tune": keep}
+        self.assertEqual(size("genes", **four), (False, 700, 500))
+        # Of one that is split, the panels themselves have the shape it has whole.
+        one = self.panel_shapes(700, 500, {})[0]
+        for columns in (2, 3, 4):
+            tune = {"split": "leiden", "split_ncol": columns}
+            there, width, height = size(tune={**tune, **keep})
+            self.assertTrue(there)
+            self.assertTrue(width == 700 or height == 500, (width, height))
+            self.assertLessEqual((width <= 700, height <= 500), (True, True))
+            for shape in self.panel_shapes(width, height, tune):
+                self.assertAlmostEqual(shape / one, 1, delta=0.03)
+            self.assertGreater(abs(self.panel_shapes(700, 500, tune)[0] / one - 1), 0.05)
+        # So many beside each other cannot be smaller, and have to stay within the picture.
+        _, width, height = size(tune={"split": "leiden", "split_ncol": 9, **keep})
+        self.assertEqual(width, 700)
+        self.assertTrue(90 < height < 120, height)
+        # A size that was set is the one it has.
+        self.assertEqual(size(tune={**tune, **keep, "plot_width": 400})[1:], (400, 500))
+
+    def panel_shapes(self, width, height, tune):
+        """How wide the panels of the script's plot are to their height, as ggrust draws them."""
+        import runpy
+
+        path = Path(self.folder.name) / "panels.py"
+        one = spec("embedding", width=width, height=height, tune={**tune, "keep_shape": True})
+        self.engine.ask("save_script", path=str(path), spec=one)
+        text = path.read_text("utf-8").replace("cl.save(plot", "0 and cl.save(plot")
+        path.write_text(text, "utf-8")
+        boxes = [panel["box"] for panel in runpy.run_path(str(path))["plot"].panels()]
+        return [wide / tall for _, _, wide, tall in boxes]
+
     def test_names_go_beside_those_that_came_with_the_file(self):
         import anndata
 

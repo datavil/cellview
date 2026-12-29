@@ -2841,7 +2841,7 @@ class Dataset:
         if spec["view"] == "grid":
             sound, faults = self.drawable(sound)
         try:
-            plot = self.level(self.figure(sound) + ggsize(width, height), spec)
+            plot = self.level(self.figure(sound) + ggsize(width, height), spec, width, height)
         except Exception as error:  # noqa: BLE001 (whatever is wrong is said)
             if spec["view"] not in ("shares", "conditions"):
                 raise
@@ -2852,7 +2852,8 @@ class Dataset:
             said = {**self.grid_options(spec), "cells": cells, "blanks": self.blanks(sound, faults, cells)}
         else:
             theme = self.themes[self.key_of(sound)]
-            said = {"options": self.options(spec, theme=theme, trouble=trouble)}
+            said = {"options": self.options(spec, theme=theme, trouble=trouble),
+                    "squeezed": squeezed(spec["view"], plot)}
         said["options"] = [tuning.size_options(width, height), *said["options"]]
         drawn = to_png_with_tooltips(plot, scale=scale)
         layers = drawn.tooltips.get("layers", [])
@@ -2873,7 +2874,7 @@ class Dataset:
             **said,
         }
 
-    def level(self, plot, spec: dict):
+    def level(self, plot, spec: dict, width: int, height: int):
         """A map with the room its other pages (`beside`) need for their legends, so that the
         cells stay where they are as the pages are turned. Only in the window: a saved picture
         and the script have the plot as it is alone."""
@@ -2882,7 +2883,6 @@ class Dataset:
         pages = [page for page in spec.get("beside") or [] if page != spec.get("by")]
         if not pages:
             return plot
-        width, height, _ = self.size_of(spec)
 
         def around(one) -> list[float]:
             """What is left of, over, right of and under the panels, where they fill their
@@ -3014,7 +3014,7 @@ class Dataset:
         sound = self.sound(spec)[0]
         if spec["view"] == "grid":
             sound = self.drawable(sound)[0]
-        plot = self.level(self.figure(sound) + ggsize(width, height), spec)
+        plot = self.level(self.figure(sound) + ggsize(width, height), spec, width, height)
         text = str(plot.to_svg())
         # As many shapes as that would take the window's memory.
         return {"svg": text if len(text) < MOST_SHAPES else None}
@@ -3027,10 +3027,42 @@ class Dataset:
         width, height = tuning.sized(spec.get("tune"), int(spec["width"]), int(spec["height"]))
         scale = float(spec["scale"])
         if spec["view"] != "grid":
+            tune = spec.get("tune") or {}
+            if tune.get("keep_shape") and not tuning.SIDES.keys() & tune.keys():
+                width, height = self.shaped(spec, width, height)
             return width, height, scale
         size = (spec.get("tune") or {}).get("text_size") or self.text_size(spec)
         size = min(max(float(size), 0.4), 1.6)
         return round(width / size), round(height / size), scale * size
+
+    def shaped(self, spec: dict, width: int, height: int) -> tuple[int, int]:
+        """The largest size in this room at which each panel of a plot has the shape that the plot
+        has when it is not split."""
+        from ggrust import facet_null, ggsize
+
+        try:
+            plot = self.level(self.figure(self.sound(spec)[0]) + ggsize(width, height), spec, width, height)
+            columns, rows = across(spec["view"], plot)
+            if columns == rows == 1:
+                return width, height
+            if hasattr(plot, "figures"):
+                # Each is a plot of its own, with all that is around it.
+                most = max(columns, rows)
+                return round(width * columns / most), round(height * rows / most)
+            _, _, wide, tall = (plot + facet_null()).panels()[0]["box"]
+            shape, size = wide / tall, (width, height)
+            # What is around the panels and between them takes about the same room at any size, but
+            # not quite, as axes have fewer labels where they are short. So it is measured again.
+            for _ in range(3):
+                _, _, wide, tall = (plot + ggsize(*size)).panels()[0]["box"]
+                beside, over = size[0] - columns * wide, size[1] - rows * tall
+                wide = min((width - beside) / columns, (height - over) / rows * shape)
+                # Smaller ones than this would be drawn over the edge.
+                size = (min(round(columns * max(wide, LEAST) + beside), width),
+                        min(round(rows * max(wide / shape, LEAST) + over), height))
+            return size
+        except Exception:  # noqa: BLE001 (one that cannot be drawn is refused where it is drawn)
+            return width, height
 
     def text_size(self, spec: dict) -> float:
         rows = self.grid_layout(spec)["design"].split("\n")
@@ -3383,9 +3415,9 @@ class Dataset:
     @staticmethod
     def key_of(spec: dict) -> str:
         keep = {k: v for k, v in spec.items() if k not in ("width", "height", "scale", "path", "beside")}
-        # Tooltips are no part of the picture, and `figure` turns a map in 3D once it is made.
+        # Tooltips are no part of the picture, its size is given to it later, and `figure` turns a map in 3D once it is made.
         keep["tune"] = {k: v for k, v in (spec.get("tune") or {}).items()
-                        if not k.startswith("tip") and k not in ("turn", "tilt")}
+                        if not k.startswith("tip") and k not in ("turn", "tilt", "keep_shape")}
         return json.dumps(keep, sort_keys=True)
 
     def sound(self, spec: dict) -> tuple[dict, dict[str, str]]:
@@ -3964,7 +3996,7 @@ class Dataset:
             plot = self.script_grid(spec)
         else:
             plot = [*self.script_plot(spec), *self.script_changes(spec)]
-        # The window sets the size of a grid whose plots keep their shape.
+        # Plots that keep their shape do so at the size they have in the window.
         if {*tuning.SIDES, "keep_shape"} & (spec.get("tune") or {}).keys():
             plot.append(f"plot += ggrust.ggsize({int(spec['width'])}, {int(spec['height'])})")
         out += ["", *plot,
@@ -4269,6 +4301,31 @@ def measured_cells(grid) -> list[dict]:
         found = re.search(rf'<g fill="{color}"[^>]*>\s*<rect ([^>]*)/>', svg)
         out.append({k: float(v) for k, v in re.findall(r'(x|y|width|height)="([\d.]+)"', found[1])})
     return out
+
+
+# The least a panel is wide and tall, which is ggrust's to say.
+LEAST = 50
+
+
+def across(view: str, plot) -> tuple[int, int]:
+    """How many panels a plot has beside each other, and how many over each other."""
+    if hasattr(plot, "figures"):
+        columns = min(plot.ncol or len(plot.figures), len(plot.figures))
+        return columns, math.ceil(len(plot.figures) / columns)
+    # Those with a panel for each gene are made of narrow ones.
+    if plot.facet is None or view in ("tracks", "stacked"):
+        return 1, 1
+    boxes = [panel["box"] for panel in plot.panels()]
+    return len({round(box[0]) for box in boxes}), len({round(box[1]) for box in boxes})
+
+
+def squeezed(view: str, plot) -> bool | None:
+    """Whether the panels of a plot have another shape than it has alone. None is for a plot of one
+    panel. As many plots across as down have theirs, but panels share what is around them."""
+    columns, rows = across(view, plot)
+    if columns == rows == 1:
+        return None
+    return columns != rows or not hasattr(plot, "figures")
 
 
 def columns_for(panels: int) -> int:

@@ -133,7 +133,8 @@ Every file says at its head what it is for. Beyond that:
   those are (`blanks`), also of a plot that cannot be drawn, and the window puts a button there.
 - The layouts a grid can take are `LAYOUTS` in `grid.rs`. They only set those cells and the columns, so
   a layout is never kept itself. Whether the plots keep the shape they have alone is `keep_shape` in the grid's `tune`:
-  the window asks for a picture of that size (`shaped`), and the engine knows nothing more of it. Where each plot is comes from `cells_of_grid`, which measures it
+  the window asks for a picture of that size (`shaped`). In one plot with several panels (split, or genes side by side)
+  the engine finds the size, by `shaped` there, as only it can measure what is around them. Where each plot is comes from `cells_of_grid`, which measures it
   in the drawing if legends are shared.
 - The picture of a whole plot is at most `LARGEST` pixels; beyond that `look_closer` draws
   the part in sight from the op `shapes`. `assets/fonts/LiberationSans` are ggrust's fonts, so

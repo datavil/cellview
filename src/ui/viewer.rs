@@ -108,6 +108,8 @@ struct Picture {
     /// Where each plot of a grid is, and the cells that are empty.
     cells: Vec<grid::Cell>,
     blanks: Vec<grid::Empty>,
+    /// Whether its panels have another shape than it has alone, if it is one plot with several.
+    squeezed: Option<bool>,
     /// What has to be known to read it, if there is anything.
     about: Option<String>,
     key: String,
@@ -1653,6 +1655,15 @@ impl Viewer {
         )
     }
 
+    /// The size the plot shown is drawn at. One plot whose panels keep their shape is made
+    /// smaller by the engine, which knows what is around them.
+    fn drawn_size(&self, window: &Window) -> gpui::Size<f32> {
+        match &self.picture {
+            Some(p) if self.keeps_shape() && !self.has_several() => size(p.width, p.height),
+            _ => self.asked_size(window),
+        }
+    }
+
     /// Where the plot goes: as large as fits the room, magnified and moved. One that was
     /// given a size is not made larger than that.
     fn place(&self, window: &Window) -> Bounds<Pixels> {
@@ -1881,7 +1892,7 @@ impl Viewer {
         if self.sizing.is_some() {
             let (room, asked, shown) = (
                 self.room(window).size,
-                self.asked_size(window),
+                self.drawn_size(window),
                 self.painted.get(),
             );
             // It stays in the middle, so both of its sides move.
@@ -1933,7 +1944,7 @@ impl Viewer {
 
     fn on_mouse_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(to) = self.sizing.take() {
-            if to != self.asked_size(window) {
+            if to != self.drawn_size(window) {
                 let tune = self.tunes.entry(self.view).or_default();
                 tune.insert("plot_width".into(), json!(to.width as i64));
                 tune.insert("plot_height".into(), json!(to.height as i64));
@@ -2297,6 +2308,7 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
             cells: serde_json::from_value::<Option<_>>(value["cells"].take())?.unwrap_or_default(),
             blanks: serde_json::from_value::<Option<_>>(value["blanks"].take())?
                 .unwrap_or_default(),
+            squeezed: value["squeezed"].as_bool(),
             about: value["about"].as_str().map(String::from),
             key: String::new(),
         },
@@ -5041,7 +5053,7 @@ impl Viewer {
         }
         if !self.analysing && !self.is_empty() && self.taken.is_none() {
             pills.push(self.layout_button(cx));
-            if self.has_several() {
+            if self.is_squeezed().is_some() {
                 pills.push(self.shape_button(cx));
             }
         }
@@ -5332,7 +5344,7 @@ impl Viewer {
         if self.picture.is_none() || self.is_empty() || !whole {
             return None;
         }
-        let asked = self.asked_size(window);
+        let asked = self.drawn_size(window);
         let to = self.sizing.unwrap_or(asked);
         let scale = f32::from(place.size.width) / asked.width;
         let frame = Bounds::centered_at(
@@ -5705,6 +5717,12 @@ impl Render for Viewer {
 impl Viewer {
     pub fn fail(&mut self, why: &'static str, cx: &mut Context<Self>) {
         self.error = Some(why.into());
+        cx.notify();
+    }
+
+    /// Changes the plot shown as the panel would.
+    pub fn set_tune(&mut self, tune: Map<String, Value>, cx: &mut Context<Self>) {
+        self.tunes.insert(self.view, tune);
         cx.notify();
     }
 
