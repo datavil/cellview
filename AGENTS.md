@@ -128,6 +128,8 @@ Every file says at its head what it is for. Beyond that:
   `tune` as `grid_cols` and `grid_rows`, which `panels_of` takes out before it is drawn.
   `View::Grid` is not in `KINDS`, nor is `View::Blank`, an empty cell: the engine says where
   those are (`blanks`), also of a plot that cannot be drawn, and the window puts a button there.
+- The layouts a grid can take are `LAYOUTS` in `grid.rs`. They only set those cells and the columns, so
+  a layout is never kept itself.
 - The picture of a whole plot is at most `LARGEST` pixels; beyond that `look_closer` draws
   the part in sight from the op `shapes`. `assets/fonts/LiberationSans` are ggrust's fonts, so
   its text is the same: update them with ggrust.
@@ -185,7 +187,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `methods`, `compare`, `flavor`, `by`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `methods`, `compare`, `flavor`, `by`, `grid`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

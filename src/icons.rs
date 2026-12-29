@@ -21,7 +21,6 @@ icons!(
     "active",
     "analysis",
     "arrows",
-    "beside",
     "blend",
     "box",
     "conditions",

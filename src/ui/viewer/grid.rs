@@ -46,8 +46,38 @@ pub(super) struct Empty {
     why: Option<String>,
 }
 
-/// The grids to start from: rows, and columns.
-const LAYOUTS: [(usize, usize); 5] = [(1, 2), (2, 1), (2, 2), (2, 3), (3, 3)];
+/// A way to lay a grid out: how many columns it has, and how many columns and rows each plot
+/// takes. A plot goes to the first place with room for it, as in `design` of the engine.
+struct Layout {
+    id: &'static str,
+    name: &'static str,
+    columns: usize,
+    cells: &'static [(usize, usize)],
+}
+
+const fn layout(
+    id: &'static str,
+    name: &'static str,
+    columns: usize,
+    cells: &'static [(usize, usize)],
+) -> Layout {
+    Layout {
+        id,
+        name,
+        columns,
+        cells,
+    }
+}
+
+const LAYOUTS: [Layout; 7] = [
+    layout("grid-1x2", "Side by side", 2, &[(1, 1); 2]),
+    layout("grid-2x1", "Stacked", 1, &[(1, 1); 2]),
+    layout("grid-2x2", "2 × 2", 2, &[(1, 1); 4]),
+    layout("grid-2x3", "2 × 3", 3, &[(1, 1); 6]),
+    layout("grid-3x3", "3 × 3", 3, &[(1, 1); 9]),
+    layout("grid-large", "One large", 3, &[(2, 2), (1, 1), (1, 1)]),
+    layout("grid-top", "Large on top", 2, &[(2, 1), (1, 1), (1, 1)]),
+];
 
 fn letter(i: usize) -> String {
     char::from(b'A' + i as u8).to_string()
@@ -122,20 +152,107 @@ impl Viewer {
         blank
     }
 
-    /// Makes the tab a grid with nothing in its cells yet.
-    fn start_grid(&mut self, rows: usize, columns: usize, cx: &mut Context<Self>) {
-        self.grid = vec![self.blank(cx); rows * columns];
-        self.panel = None;
+    /// The plot shown, as it goes into a grid. One that cannot be drawn would keep the others
+    /// from being, so it is said why instead.
+    fn look_for_grid(&mut self, cx: &mut Context<Self>) -> Option<Look> {
+        self.finish_editing(cx);
+        if let Some((_, why)) = self.refused.clone().filter(|_| self.picture.is_none()) {
+            self.error = Some(why);
+            cx.notify();
+            return None;
+        }
+        let mut look = self.look(cx);
+        look.tune.retain(|key, _| !SIZE.contains(&key.as_str()));
+        Some(look)
+    }
+
+    /// Lays the tab out as a grid. The plot shown is the first in it, or those of the grid
+    /// there is keep their order, and the cells left over are empty.
+    fn lay_out(&mut self, layout: &Layout, cx: &mut Context<Self>) {
+        let mut plots = Vec::new();
+        if self.view != View::Grid {
+            let Some(look) = self.look_for_grid(cx) else {
+                return;
+            };
+            plots.push(look);
+        }
+        self.fill_grid(plots, Some(layout), cx);
+    }
+
+    /// Puts every page of the map in a grid, each as a plot of its own.
+    fn lay_out_pages(&mut self, cx: &mut Context<Self>) {
+        let Some(look) = self.look_for_grid(cx) else {
+            return;
+        };
+        let shown = self.by.clone();
+        let mut plots = Vec::new();
+        for page in self.pages.clone() {
+            // What it is coloured by says which colours it takes.
+            self.by = Some(page);
+            let mut plot = self.look(cx);
+            plot.tune = look.tune.clone();
+            plot.lit = look.lit.clone().filter(|_| self.by == shown);
+            plots.push(plot);
+        }
+        self.by = shown;
+        // The same cells are to be found in the same place of each.
         let tune = self.tunes.entry(View::Grid).or_default();
-        tune.insert("ncol".into(), json!(columns));
-        cx.notify();
+        tune.insert("align".into(), json!(true));
+        self.fill_grid(plots, None, cx);
+    }
+
+    /// Makes the tab a grid of these plots and those that were in it.
+    fn fill_grid(&mut self, mut plots: Vec<Look>, to: Option<&Layout>, cx: &mut Context<Self>) {
+        self.open = None;
+        if self.busy.is_some() {
+            return cx.notify();
+        }
+        plots.extend(self.grid.iter().filter(|l| l.view != View::Blank).cloned());
+        if plots.len() > MOST {
+            self.error = Some(format!("A grid takes {MOST} plots").into());
+            return cx.notify();
+        }
+        let cells = to.map_or(&[][..], |layout| layout.cells);
+        while plots.len() < cells.len() {
+            plots.push(self.blank(cx));
+        }
+        for (i, plot) in plots.iter_mut().enumerate() {
+            let (wide, tall) = cells.get(i).copied().unwrap_or((1, 1));
+            for (key, size) in PLACE.into_iter().zip([wide, tall]) {
+                plot.tune.remove(key);
+                if size > 1 {
+                    plot.tune.insert(key.into(), json!(size));
+                }
+            }
+        }
+        self.grid = plots;
+        let tune = self.tunes.entry(View::Grid).or_default();
+        // Without a layout there are as many columns as suit the plots.
+        match to {
+            Some(layout) => tune.insert("ncol".into(), json!(layout.columns)),
+            None => tune.remove("ncol"),
+        };
+        (self.panel, self.filling) = (None, None);
+        self.show(View::Grid, cx);
+    }
+
+    /// Whether the grid is laid out so now.
+    fn is_laid_out(&self, layout: &Layout) -> bool {
+        let columns = self.tunes.get(&View::Grid).and_then(|t| t.get("ncol"));
+        self.view == View::Grid
+            && self.grid.len() == layout.cells.len()
+            && columns.and_then(Value::as_f64) == Some(layout.columns as f64)
+            && self.grid.iter().zip(layout.cells).all(|(look, cell)| {
+                let size = |key| look.tune.get(key).and_then(Value::as_f64).unwrap_or(1.);
+                (size(PLACE[0]), size(PLACE[1])) == (cell.0 as f64, cell.1 as f64)
+            })
     }
 
     /// For a photograph: two rows and columns, with one plot there and one that cannot be.
     #[cfg(debug_assertions)]
     pub(super) fn start_layout(&mut self, cx: &mut Context<Self>) {
         self.clear(cx);
-        self.start_grid(2, 2, cx);
+        self.lay_out(&LAYOUTS[2], cx);
         self.genes.clear();
         for view in [View::Embedding, View::Genes] {
             let look = self.look_at(view, cx);
@@ -226,14 +343,9 @@ impl Viewer {
         if self.analysing || self.view == View::Grid || !self.can_show(self.view) {
             return;
         }
-        self.finish_editing(cx);
-        // One that cannot be drawn would keep the others from being.
-        if let Some((_, why)) = self.refused.clone().filter(|_| self.picture.is_none()) {
-            self.error = Some(why);
-            return cx.notify();
-        }
-        let mut look = self.look(cx);
-        look.tune.retain(|key, _| !SIZE.contains(&key.as_str()));
+        let Some(mut look) = self.look_for_grid(cx) else {
+            return;
+        };
         match self.taken.take().filter(|i| *i < self.grid.len()) {
             Some(i) => {
                 for key in PLACE {
@@ -557,63 +669,120 @@ impl Viewer {
         self.panel = self.add(look, cx).or(self.panel);
     }
 
-    /// The grids a tab can start from, each as a small picture of its cells.
-    fn layouts(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let layouts = LAYOUTS.map(|(rows, columns)| {
-            let cell = || {
+    /// The layouts there are, each as a small picture of its cells.
+    fn layouts(&self, says: &'static str, cx: &mut Context<Self>) -> gpui::Div {
+        const SIZE: (f32, f32) = (48., 36.);
+        const GAP: f32 = 2.;
+        let layouts = LAYOUTS.iter().map(|layout| {
+            let now = self.is_laid_out(layout);
+            // Where each cell is, found as the engine does.
+            let mut taken: Vec<(usize, usize)> = Vec::new();
+            let mut placed = Vec::new();
+            for &(wide, tall) in layout.cells {
+                let cells = |x: usize, y: usize| {
+                    (y..y + tall).flat_map(move |y| (x..x + wide).map(move |x| (x, y)))
+                };
+                let free = (0..MOST)
+                    .flat_map(|y| (0..=layout.columns - wide).map(move |x| (x, y)))
+                    .find(|&(x, y)| cells(x, y).all(|cell| !taken.contains(&cell)));
+                if let Some((x, y)) = free {
+                    taken.extend(cells(x, y));
+                    placed.push((x, y, wide, tall));
+                }
+            }
+            let rows = taken.iter().map(|(_, y)| y + 1).max().unwrap_or(1);
+            let across = (SIZE.0 + GAP) / layout.columns as f32;
+            let down = (SIZE.1 + GAP) / rows as f32;
+            let cells = placed.into_iter().map(move |(x, y, wide, tall)| {
                 div()
-                    .flex_1()
+                    .absolute()
+                    .left(px(x as f32 * across))
+                    .top(px(y as f32 * down))
+                    .w(px(wide as f32 * across - GAP))
+                    .h(px(tall as f32 * down - GAP))
                     .rounded(px(2.))
-                    .bg(theme::faint().opacity(0.55))
-            };
-            let row = || {
-                div()
-                    .flex()
-                    .flex_1()
-                    .gap(px(2.))
-                    .children((0..columns).map(|_| cell()))
-            };
-            let id = format!("grid-{rows}x{columns}");
+                    .bg(theme::faint().opacity(if now { 1. } else { 0.55 }))
+            });
             div()
-                .id(SharedString::from(id.clone()))
-                .debug_selector(move || id)
+                .id(layout.id)
+                .debug_selector(|| layout.id.into())
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(6.))
-                .p(px(8.))
+                .w(px(78.))
+                .py(px(8.))
                 .rounded(px(7.))
                 .text_size(px(11.))
                 .text_color(theme::muted())
+                .whitespace_nowrap()
                 .cursor_pointer()
+                .when(now, |d| d.bg(theme::sunken()).text_color(theme::ink()))
                 .hover(|s| s.bg(theme::sunken()).text_color(theme::ink()))
-                .child(
-                    div()
-                        .w(px(48.))
-                        .h(px(36.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .children((0..rows).map(|_| row())),
-                )
-                .child(format!("{rows} × {columns}"))
-                .tooltip(tip("Start with an empty grid"))
-                .on_click(cx.listener(move |this, _, _, cx| this.start_grid(rows, columns, cx)))
+                .child(div().relative().w(px(SIZE.0)).h(px(SIZE.1)).children(cells))
+                .child(layout.name)
+                .tooltip(tip(says))
+                .on_click(cx.listener(move |this, _, _, cx| this.lay_out(layout, cx)))
         });
+        div().flex().flex_wrap().gap(px(2.)).children(layouts)
+    }
+
+    /// The button that lays the plots out as a grid, with the layouts there are.
+    pub(super) fn layout_button(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let open = self.open == Some(Dropdown::Layout);
+        let list = open.then(|| {
+            let several = self.view == View::Grid;
+            let says = match several {
+                true => "Lay the plots out like this",
+                false => "This plot first, then more",
+            };
+            let pages = Some(self.pages.len()).filter(|n| self.view == View::Embedding && *n > 1);
+            let card = menu(332.)
+                .relative()
+                .top_0()
+                .left_0()
+                .p(px(6.))
+                .child(self.layouts(says, cx))
+                .children(pages.map(|n| {
+                    item("grid-pages", format!("All {n} pages in a grid"), false)
+                        .tooltip(tip("Each page as a plot of its own"))
+                        .on_click(cx.listener(|this, _, _, cx| this.lay_out_pages(cx)))
+                }))
+                .when(several, |d| {
+                    d.child(
+                        item("grid-add", "Add a plot…", false)
+                            .child(keys("⌘G"))
+                            .on_click(cx.listener(|this, _, _, cx| this.add_a_plot(cx))),
+                    )
+                });
+            hang(self.closing(card, cx), true)
+        });
+        let color = match open {
+            true => theme::on_ink(),
+            false => theme::muted(),
+        };
         div()
-            .mt(px(18.))
-            .pt(px(14.))
-            .border_t_1()
-            .border_color(theme::border())
+            .relative()
             .child(
                 div()
-                    .px(px(8.))
-                    .pb(px(6.))
-                    .text_size(px(11.5))
-                    .text_color(theme::muted())
-                    .child("Or start with an empty grid"),
+                    .id("layout")
+                    .debug_selector(|| "layout".into())
+                    .px(px(7.))
+                    .py(px(4.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(open, |d| d.bg(theme::ink()))
+                    .when(!open, |d| d.hover(|s| s.bg(theme::sunken())))
+                    .when(!open, |d| {
+                        d.tooltip(named_tip("Grid", "Several plots in one picture"))
+                    })
+                    .child(crate::icons::icon("grid", 16., color))
+                    // The menu closes on a press outside it, which this is too.
+                    .on_mouse_down(MouseButton::Left, swallow)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle(Dropdown::Layout, cx))),
             )
-            .child(div().flex().gap(px(6.)).children(layouts))
+            .children(list)
+            .into_any_element()
     }
 
     /// Every plot there is, by what it is for, in the middle of the view.
@@ -724,7 +893,24 @@ impl Viewer {
                     .child(title),
             )
             .child(div().flex().flex_wrap().gap_y(px(18.)).children(kinds))
-            .when(self.is_empty(), |d| d.child(self.layouts(cx)))
+            .when(self.is_empty(), |d| {
+                d.child(
+                    div()
+                        .mt(px(18.))
+                        .pt(px(14.))
+                        .border_t_1()
+                        .border_color(theme::border())
+                        .child(
+                            div()
+                                .px(px(8.))
+                                .pb(px(6.))
+                                .text_size(px(11.5))
+                                .text_color(theme::muted())
+                                .child("Or start with an empty grid"),
+                        )
+                        .child(self.layouts("Start with an empty grid", cx)),
+                )
+            })
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if matches!(this.open, Some(Dropdown::AddPlot | Dropdown::ChangePlot)) {
                     this.shut = this.open.take();

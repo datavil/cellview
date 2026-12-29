@@ -2320,7 +2320,7 @@ mod tests {
         until(&view, cx, "the tab for plots", |s| s.groups.len() > 1);
         // Violins are put beside the map, and then taken out to be changed.
         click(cx, "offer-0");
-        click(cx, "add-plot");
+        cx.simulate_keystrokes("secondary-g");
         click(cx, "view-violin");
         let two = until(&view, cx, "the grid", |s| s.view == View::Grid);
         assert_eq!((two.error, two.grid.len()), (None, 2));
@@ -3499,7 +3499,7 @@ mod tests {
         click(cx, "tab-0");
         click(cx, "view-sizes");
         until(&view, cx, "the first", |s| s.view == View::Sizes);
-        click(cx, "add-plot");
+        cx.simulate_keystrokes("secondary-g");
         click(cx, "view-X_umap");
         until(&view, cx, "the grid", |s| s.view == View::Grid);
         // The palettes of the plots, in their order.
@@ -3651,6 +3651,82 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_plot_is_laid_out_with_others(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("layouts");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(1200.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        click(cx, "tab-0");
+        click(cx, "view-X_umap");
+        click(cx, "offer-0");
+        let map = until(&view, cx, "two pages", |s| {
+            s.view == View::Embedding && s.pages.len() == 2 && s.picture.is_some()
+        });
+        // The plot shown is the large one, and the rest is left to fill.
+        click(cx, "layout");
+        click(cx, "grid-large");
+        let large = until(&view, cx, "the layout", |s| {
+            s.view == View::Grid && s.picture.is_some() && s.picture != map.picture
+        });
+        assert_eq!((large.grid.len(), large.error), (3, None));
+        assert_eq!(large.grid[1..], ["Empty", "Empty"]);
+        assert_eq!(large.tune["ncol"], json!(3));
+        // Each beside it is half as tall, one over the other.
+        let above = cx.debug_bounds("cell-1").unwrap();
+        let below = cx.debug_bounds("cell-2").unwrap();
+        assert!(above.left() == below.left() && above.bottom() < below.top());
+        click(cx, "cell-2");
+        click(cx, "view-scatter");
+        let two = until(&view, cx, "a plot", |s| s.grid[2] != "Empty");
+        // In another layout the plots are the same, in their order, and none is lost to one
+        // with fewer cells.
+        for (to, count, columns) in [("grid-2x2", 4, 2), ("grid-2x1", 2, 1)] {
+            let before = seen(&view, cx);
+            click(cx, "layout");
+            click(cx, to);
+            let now = until(&view, cx, "another", |s| s.picture != before.picture);
+            assert_eq!((now.grid.len(), now.error), (count, None));
+            assert_eq!([&now.grid[0], &now.grid[1]], [&two.grid[0], &two.grid[2]]);
+            assert_eq!(now.tune["ncol"], json!(columns));
+        }
+        click(cx, "layout");
+        click(cx, "grid-add");
+        click(cx, "view-highest");
+        until(&view, cx, "a third", |s| s.grid.len() == 3);
+        click(cx, "layout");
+        click(cx, "grid-1x2");
+        let kept = until(&view, cx, "side by side", |s| s.tune["ncol"] == json!(2));
+        assert_eq!(kept.grid.len(), 3);
+
+        // In a tab of its own, every page of a map at once.
+        cx.simulate_keystrokes("secondary-t");
+        click(cx, "view-X_umap");
+        click(cx, "offer-0");
+        let map = until(&view, cx, "its pages", |s| {
+            s.view == View::Embedding && s.pages.len() == 2 && s.picture.is_some()
+        });
+        click(cx, "layout");
+        click(cx, "grid-pages");
+        let pages = until(&view, cx, "the pages", |s| {
+            s.view == View::Grid && s.picture != map.picture
+        });
+        assert_eq!((pages.grid.len(), pages.error), (2, None));
+        for (plot, page) in pages.grid.iter().zip(&map.pages) {
+            assert!(plot.ends_with(page.as_str()), "{plot} is not of {page}");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn a_tab_starts_from_an_empty_grid(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;
@@ -3682,7 +3758,7 @@ mod tests {
         assert!(one.grid[3].starts_with("Counts") && one.grid[0] == "Empty");
         assert_eq!(title(cx), "Grid of 1");
         // Without a cell in mind it is the first, and the rest stay where they are.
-        click(cx, "add-plot");
+        cx.simulate_keystrokes("secondary-g");
         click(cx, "view-highest");
         let two = until(&view, cx, "another", |s| s.picture != one.picture);
         assert_eq!(two.grid.len(), 4);

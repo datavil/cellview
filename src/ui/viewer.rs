@@ -124,6 +124,8 @@ enum Dropdown {
     Palette,
     /// What can be read about the analysis.
     Report,
+    /// The ways to lay several plots out.
+    Layout,
     AddPlot,
     ChangePlot,
     /// The samples doublets are looked for within, and those corrected for.
@@ -2082,6 +2084,7 @@ impl Viewer {
                     "palette" => Some(Dropdown::Palette),
                     "against" => Some(Dropdown::Against),
                     "add" => Some(Dropdown::AddPlot),
+                    "grid" => Some(Dropdown::Layout),
                     "empty" => {
                         this.clear(cx);
                         None
@@ -5081,33 +5084,7 @@ impl Viewer {
             );
         }
         if !self.analysing && !self.is_empty() && self.taken.is_none() {
-            let open = self.open == Some(Dropdown::AddPlot);
-            let color = if open {
-                theme::on_ink()
-            } else {
-                theme::muted()
-            };
-            pills.push(
-                div()
-                    .id("add-plot")
-                    .debug_selector(|| "add-plot".into())
-                    .px(px(7.))
-                    .py(px(4.))
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .when(open, |d| d.bg(theme::ink()))
-                    .when(!open, |d| d.hover(|s| s.bg(theme::sunken())))
-                    .tooltip(named_tip(
-                        "Side by side",
-                        "Add another plot next to this one",
-                    ))
-                    .child(crate::icons::icon("beside", 16., color))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.filling = None;
-                        this.toggle(Dropdown::AddPlot, cx)
-                    }))
-                    .into_any_element(),
-            );
+            pills.push(self.layout_button(cx));
         }
         if !theme::sidebar() {
             pills.push(
