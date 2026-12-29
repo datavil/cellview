@@ -1,0 +1,74 @@
+# Push a tag `vX.Y.Z` that matches the version in Cargo.toml, and this builds the app for Macs with
+# Apple silicon and publishes it as a release, with that version's part of CHANGELOG.md. Started by
+# hand, it builds the app without publishing anything, to try it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The tag matches Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::$GITHUB_REF_NAME is not the version in Cargo.toml, $version"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      # The one that goes into the app.
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.0"
+
+      - name: Metal toolchain
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Package
+        run: bash scripts/package.sh
+
+      - name: The app starts, and its uv can set up the engine
+        run: |
+          mkdir mounted
+          hdiutil attach -quiet -nobrowse -mountpoint mounted dist/*.dmg
+          programs=mounted/cellview.app/Contents/MacOS
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          "$programs/cellview" --version | grep -F "$version"
+          "$programs/uv" venv --relocatable --managed-python --python 3.12 try
+          "$programs/uv" pip install --python try -r engine/requirements.txt
+          CELLVIEW_PYTHON=$PWD/try/bin/python
+          "$CELLVIEW_PYTHON" engine/test_engine.py
+          hdiutil detach -quiet mounted
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cellview-macos-arm64
+          path: dist/cellview-*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## /{p = index($0, "## " v) == 1; next} p' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/cellview-* --title "cellview ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md --verify-tag

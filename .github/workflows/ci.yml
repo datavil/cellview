@@ -19,7 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-22.04, ubuntu-22.04-arm, windows-2022]
+        # Apple silicon only for now. The steps for Linux and Windows wait for their turn:
+        # ubuntu-22.04, ubuntu-22.04-arm, windows-2022.
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

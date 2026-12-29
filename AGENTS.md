@@ -38,7 +38,7 @@ Every file says at its head what it is for. Beyond that:
 
 ## Rules
 
-- macOS comes first: it has to work there. Windows and Linux come later, so spend no time on
+- macOS on Apple silicon comes first: it has to work there, and only it is released and tested by CI. Windows and Linux come later, so spend no time on
   them unless asked, but do not close the way to them needlessly.
 - Never change a file the user opened. Results go in the cache folder.
 - Never block the main thread. Slow work goes to the engine or `cx.background_executor()`.
@@ -178,6 +178,12 @@ uv pip compile engine/requirements.in --universal --python-version 3.12 -o engin
 Cytoplex calls genes features since 0.4.0 (`feature_col`, `feature_id`), and Cellestial reads that
 since 1.1.1. The window, and the tables it saves, say genes. A store is one `.cpx` file since then;
 folders of before are still read (`is_store`).
+
+## Releasing
+
+`scripts/package.sh` makes the disk image, with the `uv` of the PATH in the app: `find_uv` takes that first. The
+workflow Release does the same for a tag `v` and the version of `Cargo.toml`, and publishes it with that version's
+part of `CHANGELOG.md`. Started by hand it publishes nothing. Tag only when the user says so.
 
 ## Testing
 
