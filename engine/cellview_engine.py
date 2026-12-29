@@ -2001,7 +2001,9 @@ class Dataset:
         """Cutoffs from the data: how far a cell may stray from the median.
 
         The number of genes on a log scale within 5 median absolute deviations and the
-        mitochondrial share within 3, as the single-cell best practices book does.
+        mitochondrial share within 3, as the single-cell best practices book does. That takes the
+        cells for one population. With as many poor ones as good ones the median is between the
+        two and the deviation is huge, so that no cell is beyond it: then there is none to suggest.
         """
         import numpy as np
 
@@ -2010,11 +2012,11 @@ class Dataset:
         mito = np.nan_to_num(table["pct_counts_mt"].to_numpy().astype(float))
         median = float(np.median(genes))
         spread = float(np.median(np.abs(genes - median)))
-        most = math.expm1(median + 5 * spread)
+        most = math.ceil(math.expm1(median + 5 * spread) / 100) * 100
         middle = float(np.median(mito))
         share = middle + 3 * float(np.median(np.abs(mito - middle)))
         return {
-            "max_genes": int(math.ceil(most / 100) * 100),
+            "max_genes": most if math.expm1(genes.max()) > most else None,
             # Data without mitochondrial genes has nothing to cut.
             "max_mito": round(max(share, 1.0), 1) if mito.max() > 0 else None,
         }

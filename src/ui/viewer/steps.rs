@@ -305,7 +305,8 @@ impl Viewer {
     /// The cutoffs that follow from the data, unless they are set.
     fn suggestion(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let s = self.suggested.as_ref()?;
-        if (s.max_genes, s.max_mito) == (self.params.max_genes, self.params.max_mito) {
+        let used = |of: Option<f64>, now: Option<f64>| of.is_none() || of == now;
+        if used(s.max_genes, self.params.max_genes) && used(s.max_mito, self.params.max_mito) {
             return None;
         }
         let mut words = Vec::new();

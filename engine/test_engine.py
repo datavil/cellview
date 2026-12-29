@@ -2959,17 +2959,21 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
 
     def test_the_peak_of_memory_is_the_one_since_it_was_asked_for(self):
         import cellview_engine
-        import numpy as np
 
         if sys.platform == "win32":
             self.assertIsNone(cellview_engine.peak_memory()())
             return
-        peak = cellview_engine.peak_memory()
-        before = peak()
-        held = np.ones(50_000_000)
-        self.assertAlmostEqual(peak() - before, held.nbytes, delta=5e7)
-        del held
-        self.assertGreater(peak() - before, 3e8)
+        # In a process of its own, as this one can still have the memory of the tests before.
+        # The engine keeps the output for its answers, so that is taken before.
+        code = ("import os, sys; out = os.fdopen(os.dup(1), 'w'); sys.path.insert(0, sys.argv.pop()); import cellview_engine, numpy as np;"
+                "peak = cellview_engine.peak_memory(); before = peak(); held = np.ones(50_000_000);"
+                "print(peak() - before, file=out); del held; print(peak() - before, file=out)")
+        run = subprocess.run([sys.executable, "-c", code, str(Path(cellview_engine.__file__).parent)],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        held, after = map(int, run.stdout.split())
+        self.assertAlmostEqual(held, 4e8, delta=5e7)
+        self.assertGreater(after, 3e8)
 
     def test_a_run_is_compared_with_the_one_before(self):
         import cytoplex as cp
@@ -3513,6 +3517,26 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertEqual(names("/d/GSM1_10X_19_001.raw_feature_bc_matrix.h5", "/d/two.h5ad"),
                          ["GSM1_10X_19_001", "two"])
         self.assertEqual(names("/d/x/one.h5ad", "/d/x/one.h5"), ["one", "one-2"])
+
+    def test_no_cutoff_is_suggested_that_no_cell_is_beyond(self):
+        import anndata
+        import numpy as np
+
+        self.assertEqual(self.suggested["max_genes"], 1900)
+        # Half of the cells are poor, with a tenth of their genes, so there are two populations.
+        data = anndata.read_h5ad(SAMPLE)
+        counts = data.X.tocsr().copy()
+        poor = np.repeat(np.arange(counts.shape[0]) % 2 == 0, np.diff(counts.indptr))
+        counts.data[poor & (np.random.default_rng(0).random(counts.nnz) > 0.1)] = 0
+        counts.eliminate_zeros()
+        data.X = counts
+        with tempfile.TemporaryDirectory() as folder:
+            data.write_h5ad(Path(folder) / "poor.h5ad")
+            self.engine.ask("open", "poor", path=str(Path(folder) / "poor.h5ad"))
+            found = self.engine.ask("suggest", "poor")
+        self.engine.post("close", "poor")
+        self.assertIsNone(found["max_genes"])
+        self.assertIsNotNone(found["max_mito"])
 
     def test_the_saved_script_gives_the_same_clusters(self):
         folder = Path(self.folder.name) / "script"

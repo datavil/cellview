@@ -1132,9 +1132,10 @@ impl Viewer {
 
     fn use_suggested(&mut self, cx: &mut Context<Self>) {
         if let Some(s) = &self.suggested {
+            // What there is nothing to suggest for stays as it is.
             let params = Params {
-                max_genes: s.max_genes,
-                max_mito: s.max_mito,
+                max_genes: s.max_genes.or(self.params.max_genes),
+                max_mito: s.max_mito.or(self.params.max_mito),
                 ..self.params.clone()
             };
             self.set_params(params, cx);
@@ -4532,10 +4533,10 @@ impl Viewer {
         if o.kind == OptKind::Code {
             return self.code_row(o, cx).into_any_element();
         }
-        let value = self.tuned(o).clone();
         if o.kind == OptKind::Names {
             return self.names_row(o, cx).into_any_element();
         }
+        let value = self.tuned(o).clone();
         let changed = value != o.default;
         let id = |what: &str| SharedString::from(format!("{what}-{}", o.key));
         let named = |d: gpui::Div, what: &str| {
@@ -5929,8 +5930,8 @@ impl Viewer {
                 Some(made.groups.iter().map(|g| g.name.clone()).collect())
             }),
             subsets: self.subsets_seen(),
-            unsplit: self.splitting.error.as_ref().map(|e| e.to_string()),
             told: self.telling_seen(),
+            unsplit: self.splitting.error.as_ref().map(|e| e.to_string()),
         }
     }
 
@@ -6025,9 +6026,9 @@ pub struct Seen {
     pub active: (&'static str, Vec<String>),
     /// The groups in the order of the cells along a trajectory.
     pub order: Option<Vec<String>>,
-    /// The subsets of the file, and the one shown.
     /// What can be added to the tooltip, and what was.
     pub told: (Vec<String>, Vec<String>),
+    /// The subsets of the file, and the one shown.
     pub subsets: (Vec<String>, Option<String>),
     /// Why a group was not split.
     pub unsplit: Option<String>,
