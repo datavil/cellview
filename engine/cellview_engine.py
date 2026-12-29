@@ -117,6 +117,9 @@ SAMPLES = "sample|donor|patient|subject|individual|mouse|animal|replicate|batch|
 # What a column of clusters is likely called, and the words that make one of either a measurement,
 # as in cluster_size or donor_age.
 CLUSTERS = "clust|leiden|louvain|snn_res|phenograph|cell.?type|annotation"
+# What says something of each cell, so that it is no sample, nor the condition of one.
+OF_CELLS = (CLUSTERS + "|cell.?(class|state|label|name|ontology|cycle)|subclass|lineage|majority.?voting|"
+            r"predicted.?(label|doublet)|(?<![a-z])(phase|doublets?|singlets?|layer|domain)(?![a-z])")
 MEASURED = (r"(?<![a-z])(n|num|of|counts?|size|total|sum|mean|median|pct|percent|fraction|ratio|score|age|"
             r"weight|height|time|days?|weeks?|months?|years?|dose|depth|reads|umis?|genes|cells|distance|"
             r"rank|passage)(?![a-z])")
@@ -447,11 +450,21 @@ def is_store(path: Path) -> bool:
     return (path / "schema.json").is_file() or (path.suffix.lower() == ".cpx" and path.is_file())
 
 
+def in_words(name: str) -> str:
+    """The name of a column in small letters: clusterSize is read as cluster_size."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+
+
+def is_of_cells(name: str) -> bool:
+    """Whether a column of this name says what a cell is like, and not where it is from."""
+    name = in_words(name)
+    return bool(re.search(OF_CELLS, name)) and not re.search(SAMPLES, name)
+
+
 def numbers_groups(name: str) -> bool:
     """Whether whole numbers in a column of this name are those of clusters or samples. How many
     there are does not tell: there may be as few ages, or genes of a panel."""
-    # clusterSize is read as cluster_size.
-    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+    name = in_words(name)
     return bool(re.search(f"{CLUSTERS}|{SAMPLES}", name)) and not re.search(MEASURED, name)
 
 
@@ -2145,7 +2158,8 @@ class Dataset:
         cells = self.shown.count_cells()
         # Only a name is chosen of them, so there may be more than a legend can hold.
         return [c["name"] for c in self.columns() if c["name"] in read
-                and c["kind"] != "numbers" and c["groups"] > 1 and are_samples(c["groups"], cells)]
+                and c["kind"] != "numbers" and c["groups"] > 1 and are_samples(c["groups"], cells)
+                and not is_of_cells(c["name"])]
 
     def doublets_found(self) -> int | None:
         """How many doublets the analysis shown found, whether they are marked or gone."""

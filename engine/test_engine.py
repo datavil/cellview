@@ -2891,6 +2891,23 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         done = self.engine.ask("analyse", data="many", params={"batch": "sample"})
         self.assertIn("X_pca_harmony", done["embeddings"])
 
+    def test_what_says_something_of_a_cell_is_no_sample(self):
+        def change(data):
+            number = range(data.n_obs)
+            for name in ("clusters_coarse", "cell_type", "seuratClusters", "phase", "majority_voting", "layer"):
+                data.obs[name] = [f"{name} {i % 3}" for i in number]
+
+        info = self.made_of_sample("one", change)[1]
+        self.assertEqual(info["batches"], [])
+        # Those left are taken: samples by any name, and one that has the word for both in it.
+        def more(data):
+            change(data)
+            for name in ("Patient", "GSM", "label", "sample_cluster"):
+                data.obs[name] = [f"{name} {i % 2}" for i in range(data.n_obs)]
+
+        info = self.made_of_sample("more", more)[1]
+        self.assertEqual(info["batches"], ["Patient", "GSM", "label", "sample_cluster"])
+
     def with_samples(self, name, of):
         """The sample with a column that says where each cell is from."""
         import anndata
