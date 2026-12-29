@@ -81,10 +81,12 @@ impl Viewer {
     }
 
     /// What the settings of a step are judged by: a page of its own, or else a plot.
-    fn judged_by(step: Part) -> (Option<Page>, View) {
+    fn judged_by(&self, step: Part) -> (Option<Page>, View) {
         match step {
             Part::Filtering => (Some(Page::Cells), View::Quality),
             Part::Doublets => (None, View::Scatter),
+            Part::Features if self.can_show(View::Variable) => (None, View::Variable),
+            // None are chosen yet, and these are what there is to see of the genes.
             Part::Features => (None, View::Highest),
             Part::Components => (None, View::Elbow),
             Part::Clustering => (Some(Page::Clusters), View::Embedding),
@@ -95,7 +97,7 @@ impl Viewer {
     /// Opens a step and shows what it is judged by, or closes it if that is in sight already.
     fn press_step(&mut self, step: Part, cx: &mut Context<Self>) {
         self.finish_editing(cx);
-        let (page, view) = Self::judged_by(step);
+        let (page, view) = self.judged_by(step);
         let open = self.step_open() == Some(step);
         if let Some(page) = page.filter(|p| self.has_page(*p)) {
             if open && self.page() == Some(page) {

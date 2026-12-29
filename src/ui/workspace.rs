@@ -1639,6 +1639,10 @@ mod tests {
 
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
+        // Now some were chosen, which says more of that step.
+        click(cx, "step-features");
+        let now = until(&view, cx, "the variable genes", |s| s.picture.is_some());
+        assert_eq!((now.view, now.error), (View::Variable, None));
         click(cx, "step-components");
         let now = until(&view, cx, "the elbow", |s| s.picture.is_some());
         assert_eq!(now.view, View::Elbow);

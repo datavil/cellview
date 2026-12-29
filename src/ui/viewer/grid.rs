@@ -103,11 +103,12 @@ fn letter(i: usize) -> String {
 }
 
 /// The plots by which the settings of the analysis are judged.
-pub const JUDGED_BY: [View; 5] = [
+pub const JUDGED_BY: [View; 6] = [
     View::Embedding,
     View::Quality,
     View::Scatter,
     View::Highest,
+    View::Variable,
     View::Elbow,
 ];
 
@@ -645,7 +646,7 @@ impl Viewer {
             div()
                 .id(SharedString::from(id.clone()))
                 .debug_selector(move || id)
-                .px(px(7.))
+                .px(px(5.))
                 .py(px(4.))
                 .rounded(px(5.))
                 .when(shown, |d| d.bg(theme::ink()))
