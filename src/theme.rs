@@ -46,6 +46,7 @@ pub fn set_dark(dark: bool) {
 thread_local! {
     static WHITE_PLOTS: Cell<bool> = const { Cell::new(false) };
     static ON_PAGE: Cell<bool> = const { Cell::new(false) };
+    static COMING: Cell<Option<(bool, bool)>> = const { Cell::new(None) };
 }
 
 /// Whether what is being coloured is dark: the window, or the view of the plots in `on_page`.
@@ -65,6 +66,30 @@ pub fn set_white_plots(white: bool) {
 /// Whether the plots are dark.
 pub fn dark_page() -> bool {
     on_page(dark)
+}
+
+/// The colours to come, as a dark window and white plots. The window keeps those it has until
+/// `turn`, so that it changes together with the plot, which takes the engine a moment to draw.
+pub fn turn_to(dark: bool, white_plots: bool) {
+    COMING.set(Some((dark, white_plots)));
+}
+
+/// Those to come, or those there are.
+pub fn coming() -> (bool, bool) {
+    COMING.get().unwrap_or((dark_window(), white_plots()))
+}
+
+/// Whether plots are to be drawn dark from now on.
+pub fn draws_dark() -> bool {
+    let (dark, white_plots) = coming();
+    dark && !white_plots
+}
+
+pub fn turn() {
+    let (dark, white_plots) = coming();
+    set_dark(dark);
+    set_white_plots(white_plots);
+    COMING.set(None);
 }
 
 /// Builds what is in the view of the plots, in the colours that go with its page. What is painted

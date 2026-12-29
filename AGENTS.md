@@ -89,6 +89,8 @@ Every file says at its head what it is for. Beyond that:
   uses it, and in `marks`, or the step does not say that it changed.
 - The view of the plots can be white in a dark window. What is in it is built inside `theme::on_page`, where every colour is
   that of its page. A closure that paints runs later, so it takes its colours along.
+- Dark and light change through `turn_to` in `workspace.rs`, which has the plot in front drawn in the new colours before the
+  window takes them. So a plot is asked for by `theme::draws_dark`, and everything else goes by `theme::dark`.
 - The step that chooses the cells (`cells.rs`) asks the engine for `measures` once for the data and for
   `lost` as a line moves, one question at a time. Both only compare numbers measured before: nothing
   that runs a plan belongs there, or it stops being live.

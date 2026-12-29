@@ -290,6 +290,9 @@ pub fn menus() -> Vec<Menu> {
     ]
 }
 
+/// How long the window waits for the plot before it changes its colours without it.
+const LONGEST_TURN: std::time::Duration = std::time::Duration::from_millis(400);
+
 pub struct Workspace {
     /// What the window is about. Every tab shows this.
     set: Entity<Dataset>,
@@ -308,6 +311,8 @@ pub struct Workspace {
     /// Where the window is, and what writes that down once it is left alone.
     frame: Value,
     moving: Option<gpui::Task<()>>,
+    /// What changes the colours at the latest, while the plot is drawn in the new ones.
+    turning: Option<gpui::Task<()>>,
     /// The tabs for plots. There are none without data.
     tabs: Vec<Entity<Viewer>>,
     active: usize,
@@ -352,6 +357,7 @@ impl Workspace {
             arranged: None,
             frame: frame(window, cx),
             moving: None,
+            turning: None,
             set,
             keeps,
             named: "cellview".into(),
@@ -432,12 +438,30 @@ impl Workspace {
     }
 
     fn toggle_theme(&mut self, cx: &mut Context<Self>) {
-        theme::set_dark(!theme::dark());
-        self.redrawn(cx);
+        let (dark, white_plots) = theme::coming();
+        self.turn_to(!dark, white_plots, cx);
     }
 
     fn toggle_white_plots(&mut self, cx: &mut Context<Self>) {
-        theme::set_white_plots(!theme::white_plots());
+        let (dark, white_plots) = theme::coming();
+        self.turn_to(dark, !white_plots, cx);
+    }
+
+    /// Changes the colours once the plot in front is drawn in them, or it would lag behind the
+    /// window. One that takes long is not waited for.
+    fn turn_to(&mut self, dark: bool, white_plots: bool, cx: &mut Context<Self>) {
+        theme::turn_to(dark, white_plots);
+        self.turning = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LONGEST_TURN).await;
+            let _ = this.update(cx, |this, cx| this.turn(cx));
+        }));
+        self.active().update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn turn(&mut self, cx: &mut Context<Self>) {
+        self.turning = None;
+        theme::turn();
         self.redrawn(cx);
     }
 
@@ -1319,6 +1343,10 @@ fn spinner(i: usize, fraction: Option<f32>) -> gpui::AnyElement {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Before anything takes its colours, so that all of the window has the same.
+        if self.turning.is_some() && self.active().read(cx).is_ready_to_turn() {
+            self.turn(cx);
+        }
         let origin = self.set.read(cx).known().origin.clone();
         let name: SharedString = origin.map_or("cellview".into(), |o| origin_name(&o).into());
         if name != self.named {
@@ -4210,7 +4238,16 @@ mod tests {
         });
         assert!(cx.debug_bounds("white-plots").is_none());
         click(cx, "theme");
-        until(&view, cx, "a dark one", |s| s.picture != light.picture);
+        // The window waits for the plot, so at no time do they differ.
+        let start = std::time::Instant::now();
+        while !theme::dark() {
+            cx.run_until_parked();
+            assert!(view.read_with(cx, |w, cx| w.active().read(cx).is_in_colors()));
+            assert!(start.elapsed() < Duration::from_secs(25));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let dark = until(&view, cx, "a dark one", |s| s.picture != light.picture);
+        assert!(dark.picture.is_some());
         // The plot is as in a light window, and only the view of it is light.
         click(cx, "white-plots");
         until(&view, cx, "a white one", |s| s.picture == light.picture);

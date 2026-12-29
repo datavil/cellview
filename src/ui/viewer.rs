@@ -108,6 +108,7 @@ struct Picture {
     /// Where each plot of a grid is, and the cells that are empty.
     cells: Vec<grid::Cell>,
     blanks: Vec<grid::Empty>,
+    dark: bool,
     /// Whether its panels have another shape than it has alone, if it is one plot with several.
     squeezed: Option<bool>,
     /// What has to be known to read it, if there is anything.
@@ -1585,7 +1586,7 @@ impl Viewer {
                 self.params.max_genes,
                 self.params.max_mito,
             ),
-            dark: theme::dark_page(),
+            dark: theme::draws_dark(),
             tune: self.tunes.get(&view).cloned().unwrap_or_default(),
         }
     }
@@ -1736,6 +1737,7 @@ impl Viewer {
         let data = self.data;
         let view = self.view;
         let drawn = drawn_key(view, self.embedding.as_deref());
+        let dark = theme::draws_dark();
         let (_, mut answers) = engine::shared().ask(data, "plot", json!({ "spec": spec }));
         self.drawing = Some(cx.spawn(async move |this, cx| {
             let result = loop {
@@ -1778,7 +1780,11 @@ impl Viewer {
                         if view != View::Grid {
                             this.set.update(cx, |set, cx| set.drew(drawn, cx));
                         }
-                        this.picture = Some(Picture { key, ..new.picture });
+                        this.picture = Some(Picture {
+                            key,
+                            dark,
+                            ..new.picture
+                        });
                     }
                     Err((_, true)) => this.set.update(cx, |set, cx| set.lost(cx)),
                     Err((error, _)) => {
@@ -1789,6 +1795,13 @@ impl Viewer {
                 cx.notify();
             });
         }));
+    }
+
+    /// Whether what is shown needs no new plot for the colours to come, or has it.
+    pub fn is_ready_to_turn(&self) -> bool {
+        let shows_plot = self.page().is_none() && self.busy.is_none() && self.can_show(self.view);
+        let picture = self.picture.as_ref().filter(|_| shows_plot);
+        picture.is_none_or(|p| p.dark == theme::draws_dark())
     }
 
     fn drop_picture(&mut self) {
@@ -2308,6 +2321,7 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
             cells: serde_json::from_value::<Option<_>>(value["cells"].take())?.unwrap_or_default(),
             blanks: serde_json::from_value::<Option<_>>(value["blanks"].take())?
                 .unwrap_or_default(),
+            dark: false,
             squeezed: value["squeezed"].as_bool(),
             about: value["about"].as_str().map(String::from),
             key: String::new(),
@@ -5434,12 +5448,14 @@ impl Viewer {
         let painted = self.painted.clone();
         // What the grid showed goes with the last of its plots.
         let drawn = !self.is_empty();
-        let picture = self.picture.as_ref().filter(|_| drawn);
+        // One in the colours from before would be a hole in the view until the new one is there.
+        let in_colors = |p: &&Picture| p.dark == theme::dark_page();
+        let picture = self.picture.as_ref().filter(|_| drawn).filter(in_colors);
         let image = picture.map(|p| (p.image.clone(), p.width));
         let detail = self
             .detail
             .as_ref()
-            .filter(|_| drawn)
+            .filter(|_| picture.is_some())
             .map(|d| (d.image.clone(), d.part));
         let choosing =
             matches!(self.open, Some(Dropdown::AddPlot | Dropdown::ChangePlot)) || self.is_empty();
@@ -5723,6 +5739,12 @@ impl Viewer {
     pub fn set_tune(&mut self, tune: Map<String, Value>, cx: &mut Context<Self>) {
         self.tunes.insert(self.view, tune);
         cx.notify();
+    }
+
+    /// Whether the plot has the colours of the view around it.
+    pub fn is_in_colors(&self) -> bool {
+        let picture = self.picture.as_ref();
+        picture.is_none_or(|p| p.dark == theme::dark_page())
     }
 
     /// How large the plot is in the window.
