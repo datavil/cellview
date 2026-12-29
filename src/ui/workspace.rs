@@ -3526,6 +3526,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn what_a_tooltip_says_is_picked_from_a_list(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("telling");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the map", |s| {
+            s.view == View::Embedding && s.by.as_deref() == Some("leiden") && s.picture.is_some()
+        });
+        let told = |cx: &mut VisualTestContext, all: &[&str]| {
+            until(&view, cx, "the names", |s| s.told.1 == all)
+        };
+
+        // The columns come first, without those the plot has. The list stays open for another.
+        click(cx, "shelf-Labels");
+        click(cx, "tell");
+        let (listed, _) = seen(&view, cx).told;
+        assert_eq!(listed[0], "n_genes_by_counts");
+        assert!(listed.len() > 20 && !listed.contains(&"leiden".into()));
+        click(cx, "tell-0");
+        cx.simulate_input("ms4a1");
+        assert_eq!(seen(&view, cx).told.0[0], "MS4A1");
+        cx.simulate_keystrokes("enter");
+        let both = told(cx, &["n_genes_by_counts", "MS4A1"]);
+        assert_eq!(both.tune["tip_also"], "n_genes_by_counts, MS4A1");
+        assert_eq!(both.error, None);
+        assert!(!both.told.0.is_empty() && !both.told.0.contains(&"n_genes_by_counts".into()));
+        cx.simulate_keystrokes("escape");
+        assert!(seen(&view, cx).told.0.is_empty());
+
+        // Each is left out by itself.
+        click(cx, "told-0");
+        told(cx, &["MS4A1"]);
+        click(cx, "told-0");
+        assert!(told(cx, &[]).tune.get("tip_also").is_none());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn a_subset_has_an_analysis_of_its_own(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

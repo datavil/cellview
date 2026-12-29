@@ -466,8 +466,9 @@ print(top["feature_id"][:20].to_list())
         if kind == "color":
             return "#17a2b8"
         if kind == "code":
-            return {"kwargs": "alpha=0.35", "layers": 'labs(caption="Typed")',
-                    "tip_also": "total_counts"}[option["key"]]
+            return {"kwargs": "alpha=0.35", "layers": 'labs(caption="Typed")'}[option["key"]]
+        if kind == "names":
+            return "total_counts"
         if kind == "choice":
             return [c["value"] for c in option["choices"] if c["value"] != usual][-1]
         if "step" in option:

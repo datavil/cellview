@@ -51,6 +51,7 @@ mod scores;
 mod splits;
 mod steps;
 mod subsets;
+mod telling;
 mod trajectory;
 
 /// The room left round a plot: above it for the hint, and below it for the pills.
@@ -160,6 +161,8 @@ enum Dropdown {
     Subsets,
     SubsetGroup,
     SubsetBatch,
+    /// What else can be said of a cell in its tooltip.
+    Telling,
     GroupBy,
     Chosen,
     Against,
@@ -339,6 +342,7 @@ pub struct Viewer {
     /// The table of the samples that are to be one dataset.
     combining: Option<combining::Combining>,
     dropping: Option<String>,
+    telling: Option<telling::Telling>,
     /// What was shown before turning to a subset, whose name stays until that is there.
     turning: Option<Arc<Info>>,
     /// The card a plot is exported from, and what was chosen in it last.
@@ -526,6 +530,7 @@ impl Viewer {
             making: None,
             combining: None,
             dropping: None,
+            telling: None,
             turning: None,
             exporting: None,
             exported: None,
@@ -4528,6 +4533,9 @@ impl Viewer {
             return self.code_row(o, cx).into_any_element();
         }
         let value = self.tuned(o).clone();
+        if o.kind == OptKind::Names {
+            return self.names_row(o, cx).into_any_element();
+        }
         let changed = value != o.default;
         let id = |what: &str| SharedString::from(format!("{what}-{}", o.key));
         let named = |d: gpui::Div, what: &str| {
@@ -4566,7 +4574,7 @@ impl Viewer {
                     .into_any_element()
             }
             OptKind::Choice => self.option_choices(o, &value, place, cx),
-            OptKind::Number | OptKind::Text | OptKind::Color | OptKind::Code => {
+            OptKind::Number | OptKind::Text | OptKind::Color | OptKind::Code | OptKind::Names => {
                 let wide = match (o.kind, o.step) {
                     (OptKind::Text, _) => 170.,
                     (OptKind::Color, _) => 62.,
@@ -5922,6 +5930,7 @@ impl Viewer {
             }),
             subsets: self.subsets_seen(),
             unsplit: self.splitting.error.as_ref().map(|e| e.to_string()),
+            told: self.telling_seen(),
         }
     }
 
@@ -6017,6 +6026,8 @@ pub struct Seen {
     /// The groups in the order of the cells along a trajectory.
     pub order: Option<Vec<String>>,
     /// The subsets of the file, and the one shown.
+    /// What can be added to the tooltip, and what was.
+    pub told: (Vec<String>, Vec<String>),
     pub subsets: (Vec<String>, Option<String>),
     /// Why a group was not split.
     pub unsplit: Option<String>,

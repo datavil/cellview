@@ -974,6 +974,8 @@ pub enum OptKind {
     Text,
     Color,
     Code,
+    /// Columns and genes, with commas between.
+    Names,
 }
 
 /// A colour as it was typed, `#abc` and `aabbcc` too.
@@ -1060,7 +1062,7 @@ impl Opt {
             return Some(self.default.clone());
         }
         match self.kind {
-            OptKind::Text | OptKind::Code => Some(json!(text)),
+            OptKind::Text | OptKind::Code | OptKind::Names => Some(json!(text)),
             OptKind::Color => hex(text).map(Value::String),
             _ => {
                 let fine = self.step.is_some_and(|step| step.fract() != 0.);
@@ -1470,6 +1472,31 @@ impl Hit {
 /// Genes and columns that match, the closest first: the name itself, then those that
 /// start with it, then those that hold it somewhere; of two alike, the gene that varies more.
 pub fn search(info: &Info, text: &str, most: usize) -> Vec<Hit> {
+    // Nothing is coloured by a column of texts.
+    find(info, text, most, |c| c.kind != Kind::Text)
+}
+
+/// What can be said of a cell besides `there`: the columns and then the genes that vary most, or
+/// those that match a text.
+pub fn to_tell(info: &Info, text: &str, there: &[String], most: usize) -> Vec<Hit> {
+    // They are kept with commas between.
+    let new = |name: &String| !there.contains(name) && !name.contains(',');
+    let mut found = if text.trim().is_empty() {
+        let columns = info.columns.iter().map(|c| Hit::Column(c.name.clone()));
+        let genes = suggest(info, there, most).into_iter().map(Hit::Gene);
+        return columns
+            .filter(|c| new(&c.name().to_string()))
+            .chain(genes)
+            .collect();
+    } else {
+        find(info, text, most + there.len(), |_| true)
+    };
+    found.retain(|hit| new(&hit.name().to_string()));
+    found.truncate(most);
+    found
+}
+
+fn find(info: &Info, text: &str, most: usize, of: impl Fn(&Column) -> bool) -> Vec<Hit> {
     let text = text.trim().to_lowercase();
     if text.is_empty() {
         return Vec::new();
@@ -1488,7 +1515,7 @@ pub fn search(info: &Info, text: &str, most: usize) -> Vec<Hit> {
         };
         found.push((rank, place, hit(name.clone())));
     };
-    for column in info.columns.iter().filter(|c| c.kind != Kind::Text) {
+    for column in info.columns.iter().filter(|c| of(c)) {
         look(&column.name, 0, Hit::Column);
     }
     for (i, gene) in info.genes.iter().enumerate() {
@@ -1527,6 +1554,39 @@ mod tests {
             "lines": [{ "label": "Barcode", "values": ["a", "b"], "codes": [1, 0, 1] }],
         }]);
         assert_eq!(Tips::read(points, |_, _| None).cells_within(&square), ["b"]);
+    }
+
+    #[test]
+    fn what_a_tooltip_can_say_is_listed() {
+        let column = |name: &str, kind: &str| {
+            serde_json::from_value::<Column>(json!({ "name": name, "kind": kind })).unwrap()
+        };
+        let info = Info {
+            columns: vec![
+                column("leiden", "groups"),
+                column("note", "text"),
+                column("a, b", "numbers"),
+                column("total", "numbers"),
+            ],
+            genes: ["LYZ", "TOTAL2", "CD3E"].map(String::from).to_vec(),
+            variable: 2,
+            ..Default::default()
+        };
+        let names = |text: &str, there: &[&str], most| {
+            let there: Vec<_> = there.iter().map(|n| n.to_string()).collect();
+            let found = to_tell(&info, text, &there, most);
+            let names = found.iter().map(|h| h.name().to_string());
+            names.collect::<Vec<_>>().join(" ")
+        };
+        // All columns come before the genes, but one that could not be told from two.
+        assert_eq!(names("", &[], 9), "leiden note total LYZ TOTAL2");
+        assert_eq!(names("", &["leiden", "LYZ"], 9), "note total TOTAL2");
+        assert_eq!(names("tot", &[], 9), "total TOTAL2");
+        assert_eq!(names("tot", &["total"], 1), "TOTAL2");
+        assert_eq!(names("not", &[], 9), "note");
+        assert_eq!(names("cd3", &[], 9), "CD3E");
+        // A column of texts is nothing to colour by.
+        assert_eq!(search(&info, "not", 9), []);
     }
 
     #[test]

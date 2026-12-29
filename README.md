@@ -144,7 +144,7 @@ use `uv` yourself, `~/.local/share/uv` and `~/.cache/uv` can go as well.
   them, to colour a map by or compare between groups. **Cell cycle** tells the phase of each cell by 97
   genes. Both are what scanpy gives. Where few cells divide, many are given a phase by chance.
 - **Tooltips** say what a mark is. Under Labels in the Adjust panel you turn them off, choose
-  their lines and decimals, and on a map of cells add any column or gene, as `total_counts, CD3E`.
+  their lines and decimals, and on a map of cells add any column or gene from a list you can search.
 - **Between conditions**: a volcano plot of the genes that change in one group of cells, between
   samples that were treated and not, or the like. The counts of each sample are added up and
   compared by DESeq2, so a sample counts once and not as thousands of cells. It takes two samples

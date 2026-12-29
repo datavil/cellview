@@ -411,7 +411,7 @@ def tip_options(labels: list[str], cells: bool, decimals: bool, trouble: str | N
     """What is said of a mark under the pointer. `labels` are the lines the plot has of itself,
     `cells` whether its marks are cells, of which anything known can be said, and `decimals`
     whether any of it has some."""
-    also = {**code("tip_also", "Also show", "total_counts, CD3E"), "trouble": trouble}
+    also = {"key": "tip_also", "label": "Also show", "kind": "names", "default": None, "trouble": trouble}
     return section("Tooltips", [
         switch("tips", "Show on hover", True),
         *under("tips", *(switch(f"tip:{name}", name, True) for name in labels),
@@ -762,7 +762,7 @@ def cleaned(sections: list[dict], tune: dict | None) -> dict:
                 continue
         elif kind == "switch" and not isinstance(value, bool):
             continue
-        elif kind in ("text", "code") and not (isinstance(value, str) and value.strip()):
+        elif kind in ("text", "code", "names") and not (isinstance(value, str) and value.strip()):
             continue
         elif kind == "choice" and all(c["value"] != value for c in option["choices"]):
             continue
