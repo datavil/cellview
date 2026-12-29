@@ -108,6 +108,7 @@ Every file says at its head what it is for. Beyond that:
 - No list of palettes is kept here: `palettes()` in the engine asks ggrust. Names are
   `<scale>:<palette>`, as in `brewer:Set2`. `View::colors` says which kind a plot takes;
   a menu offers only what changes the plot shown.
+- A plot that is drawn otherwise than Cellestial does by default gets a row in `deviations.md`.
 - What can be changed of a plot (the Adjust panel) is listed in `engine/cellview_options.py`
   and nowhere else: the window draws whatever the engine lists for the plot shown, and
   sends back `tune`. A new option is a line in `options`, and either a name in `ARGUMENTS`

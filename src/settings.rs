@@ -36,7 +36,8 @@ impl Default for Settings {
             sidebar: true,
             side_width: crate::theme::SIDE_WIDTH,
             labels: false,
-            arrows: false,
+            // Cellestial has whole axes: see deviations.md.
+            arrows: true,
             palette: "cellestial".into(),
             ramp: "cellestial".into(),
             test: crate::data::TESTS[0].0.into(),
@@ -161,6 +162,9 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"dark": true, "gone": 3}"#).unwrap();
         assert!(s.dark);
         assert_eq!(s.palette, "cellestial");
+        assert!(s.arrows);
+        let s: Settings = serde_json::from_str(r#"{"arrows": false}"#).unwrap();
+        assert!(!s.arrows);
     }
 
     #[test]
