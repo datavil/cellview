@@ -3603,6 +3603,107 @@ mod tests {
     }
 
     #[gpui::test]
+    fn public_data_are_searched_downloaded_and_opened(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        // A list that was fetched just now, so nothing is asked of CELLxGENE.
+        let file = std::fs::canonicalize("samples/pbmc3k.h5ad").unwrap();
+        let size = std::fs::metadata(&file).unwrap().len();
+        let listed = |version: &str, title: &str, tissue: &str, size: u64| {
+            serde_json::json!({
+                "version": version, "title": title, "paper": "Doe et al. (2026) Cell", "doi": "10.1/x",
+                "collection": "All of it", "page": "https://cellxgene.cziscience.com/collections/c",
+                "tissue": [tissue, "neck"], "disease": ["normal"], "organism": ["Homo sapiens"],
+                "assay": ["10x 3' v3"], "cells": 2700, "size": size, "published": "2026-12-18T17:53:45+00:00",
+                "url": format!("file://{}", file.display().to_string().replace(' ', "%20")),
+            })
+        };
+        let list = [
+            listed("aaaaaaaa-0001", "Kidney", "kidney", size),
+            listed("aaaaaaaa-0002", "Too large", "lung", u64::MAX / 8),
+            listed("aaaaaaaa-0003", "Changed", "lung", size + 1),
+            listed("aaaaaaaa-0004", "Blood", "blood", size),
+        ];
+        let folder = settings::home().join("cellxgene");
+        std::fs::create_dir_all(&folder).unwrap();
+        let list = serde_json::to_vec(&list).unwrap();
+        settings::write_whole(&folder.join("list.json"), &list).unwrap();
+
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(900.)));
+        let sheet = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |w, cx| w.active().read(cx).public_seen())
+        };
+        let wait = |cx: &mut VisualTestContext| {
+            let start = std::time::Instant::now();
+            loop {
+                cx.run_until_parked();
+                let now = sheet(cx).unwrap();
+                if now.known && now.title.is_some() && !now.working {
+                    return now;
+                }
+                assert!(start.elapsed() < Duration::from_secs(25), "{now:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let search = |cx: &mut VisualTestContext, words: &str| {
+            cx.simulate_keystrokes("secondary-a");
+            cx.simulate_input(words);
+            cx.run_until_parked();
+            let now = sheet(cx).unwrap();
+            (now.found, now.title)
+        };
+        click(cx, "public-data");
+        assert_eq!(wait(cx).found, 4);
+        // Every word counts, whatever it is said of, and so do the names biologists use.
+        assert_eq!(search(cx, "LUNG human doe"), (2, Some("Too large".into())));
+        assert_eq!(search(cx, "lung mouse"), (0, None));
+
+        // One the disk cannot take is not begun, and one that is not what was listed is not opened.
+        search(cx, "lung");
+        cx.simulate_keystrokes("enter");
+        assert!(!sheet(cx).unwrap().working);
+        cx.simulate_keystrokes("down enter");
+        assert!(sheet(cx).unwrap().working);
+        let refused = wait(cx);
+        assert!(refused.error.unwrap().contains("another file"));
+        assert_eq!((refused.here, refused.part), (false, None));
+        assert!(!folder.join("aaaaaaaa-0003").exists());
+
+        cx.simulate_keystrokes("secondary-a backspace");
+        cx.run_until_parked();
+        click(cx, "public-3");
+        click(cx, "public-go");
+        assert!(cx.debug_bounds("public-progress").is_some());
+        let start = std::time::Instant::now();
+        while let Some(now) = sheet(cx) {
+            assert!(
+                now.error.is_none() && start.elapsed() < Duration::from_secs(25),
+                "{now:?}"
+            );
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let done = until(&view, cx, "the dataset", |s| s.cells == Some(2700));
+        assert_eq!(done.error, None);
+        assert!(folder.join("aaaaaaaa-0004").join("Blood.cpx").is_file());
+
+        // It is known to be here from then on.
+        view.update_in(cx, |w, window, cx| {
+            let tab = w.active().clone();
+            tab.update(cx, |tab, cx| tab.search_public(window, cx));
+        });
+        wait(cx);
+        search(cx, "blood");
+        assert!(sheet(cx).unwrap().here);
+        click(cx, "public-cancel");
+        assert_eq!(sheet(cx), None);
+        assert_eq!(seen(&view, cx).cells, Some(2700));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn a_gene_is_shown_on_a_map_beside_a_plot_without_a_place_for_it(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

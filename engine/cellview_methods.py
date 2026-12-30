@@ -44,6 +44,9 @@ WORKS = {
     "muller": ("Müller-Dott et al., 2023", "Müller-Dott S, et al. (2023). Expanding the coverage of regulons from "
                "high-confidence prior knowledge for accurate estimation of transcription factor activities. "
                "Nucleic Acids Research 51, 10934-10949. https://doi.org/10.1093/nar/gkad841"),
+    "cellxgene": ("CZI Cell Science Program et al., 2025", "CZI Cell Science Program, et al. (2025). CZ CELLxGENE "
+                  "Discover: a single-cell data platform for scalable exploration, analysis and modeling of "
+                  "aggregated data. Nucleic Acids Research 53, D886-D900. https://doi.org/10.1093/nar/gkae1142"),
 }
 # How each way to find variable genes is called, and the work it is from.
 FLAVORS = {"seurat": ("Seurat", "satija"), "cell_ranger": ("Cell Ranger", "zheng"),
@@ -79,6 +82,7 @@ class Text:
 def written(data, p: dict) -> dict:
     """The text about the analysis some `Dataset` shows, run with the settings `p`."""
     text = Text()
+    _downloaded(text, data)
     _combined(text, data)
     _subset(text, data)
     if data.counts is not None:
@@ -88,8 +92,26 @@ def written(data, p: dict) -> dict:
     version = data.atlas.metadata()["cytoplex_version"]
     text.add(f"The analysis was run in cellview with Cytoplex {version}. Every step that draws random numbers "
              "started from the seed 0.")
-    return {"paragraphs": text.paragraphs, "references": [WORKS[key][1] for key in text.cited],
-            "left": _left(data)}
+    references = [*_data_paper(data), *(WORKS[key][1] for key in text.cited)]
+    return {"paragraphs": text.paragraphs, "references": references, "left": _left(data)}
+
+
+def _downloaded(text: Text, data) -> None:
+    """Which public dataset it is."""
+    if not (source := data.downloaded):
+        return
+    whose = f"of {source['paper']}" if source["paper"] else (
+        f"of the collection “{source['collection']}” ({source['page']})")
+    text.add(f"The data are the dataset “{source['title']}” {whose}, downloaded from CELLxGENE Discover "
+             f"({text.cite('cellxgene')}) on {source['day']} (dataset version {source['version']}).")
+
+
+def _data_paper(data) -> list[str]:
+    """The paper of a public dataset, as the list there has it: without its title."""
+    source = data.downloaded
+    if not source or not source["paper"] or not source["doi"]:
+        return []
+    return [f"{source['paper']}. https://doi.org/{source['doi']}"]
 
 
 def _combined(text: Text, data) -> None:
@@ -234,7 +256,9 @@ def _further(text: Text, data) -> None:
 
 def _left(data) -> list[str]:
     """What a methods section needs and only the user knows."""
-    left = ["Where the cells came from, how they were sequenced, and how the reads were counted."]
+    left = ["How the cells were sequenced and the reads counted, which the paper of the dataset says."
+            if data.downloaded else
+            "Where the cells came from, how they were sequenced, and how the reads were counted."]
     if data.counts is None:
         left.append("How the values were normalised before: the file has no raw counts to tell it by.")
     if data.named or any(data.splits[one["base"]]["names"] for one in data.split.values()):

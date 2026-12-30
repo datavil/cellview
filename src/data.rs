@@ -10,6 +10,9 @@ use serde_json::{json, Map, Value};
 pub struct Info {
     pub title: String,
     pub path: String,
+    /// Whose data they are, where that is known.
+    #[serde(default)]
+    pub source: Option<String>,
     pub format: String,
     /// Cells shown, and cells in the file.
     pub cells: usize,

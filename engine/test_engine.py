@@ -7,6 +7,7 @@ import base64
 import contextlib
 import functools
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -14,8 +15,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import unittest.mock
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -61,6 +65,57 @@ class Engine:
         self.process.wait(20)
         self.process.stdout.close()
         self.process.stderr.close()
+
+
+class Storage:
+    """A server of one file as that of CELLxGENE is: with a tag, a checksum made of those of its parts, and
+    the rest of the file to whom has some of it. It can be `cut_at` some byte of an answer."""
+
+    def __init__(self, data):
+        self.data, self.right, self.tag, self.tag_of_head = data, data, '"one"', None
+        self.cut_at, self.asked = None, []
+        storage = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def answer(self, body, status, tag, **more):
+                parts = [zlib.crc32(storage.right[at:at + (8 << 20)]).to_bytes(4, "big")
+                         for at in range(0, len(storage.right), 8 << 20)]
+                self.send_response(status)
+                checksum = base64.b64encode(zlib.crc32(b"".join(parts)).to_bytes(4, "big")).decode()
+                self.send_header("x-amz-checksum-crc32", f"{checksum}-{len(parts)}")
+                self.send_header("ETag", tag)
+                self.send_header("Content-Length", str(len(body)))
+                for name, value in more.items():
+                    self.send_header(name.replace("_", "-"), value)
+                self.end_headers()
+
+            def do_HEAD(self):  # noqa: N802
+                self.answer(storage.data, 200, storage.tag_of_head or storage.tag)
+
+            def do_GET(self):  # noqa: N802
+                wanted, body = self.headers.get("Range"), storage.data
+                storage.asked.append(wanted)
+                if wanted and self.headers.get("If-Range") == storage.tag:
+                    start = int(wanted.removeprefix("bytes=").rstrip("-"))
+                    body = body[start:]
+                    self.answer(body, 206, storage.tag,
+                                Content_Range=f"bytes {start}-{len(storage.data) - 1}/{len(storage.data)}")
+                else:
+                    self.answer(body, 200, storage.tag)
+                with contextlib.suppress(ConnectionError):
+                    self.wfile.write(body[:storage.cut_at])
+                self.close_connection = True
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/file.h5ad"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
 
 
 # What draws only once a gene is chosen.
@@ -2641,6 +2696,239 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
             samples.fetch("two.h5", "-", here / "two.h5", lambda *_: None,
                           files="http://127.0.0.1:1")
         nothing_is_left("two.h5")
+
+    def of_cellxgene(self, home, counts_in_raw=True, velocities=False):
+        """A dataset as CELLxGENE has it, made of the sample: genes by Ensembl's IDs, and the counts in .raw
+        beside logarithms, or in X alone. With its line in the list, and a server that has it."""
+        import anndata
+        import numpy as np
+
+        data = anndata.read_h5ad(SAMPLE)
+        data.var["feature_name"] = data.var_names.astype(str)
+        data.var_names = [f"ENSG{i:011d}" for i in range(data.n_vars)]
+        data.X = data.X.astype("float32")
+        if counts_in_raw:
+            data.raw = data.copy()
+            data.X = self.normalised(data.X).log1p().astype("float32")
+        if velocities:
+            data.obsm["X_umap"] = np.random.default_rng(0).normal(size=(data.n_obs, 2))
+            data.obsm["velocity_umap"] = np.ones((data.n_obs, 2))
+        version = "0be8ebd5-bb46-4bc7-a998-f24ce59bb28a"
+        web = home / "web"
+        web.mkdir(parents=True)
+        data.write_h5ad(web / f"{version}.h5ad")
+        server = Storage((web / f"{version}.h5ad").read_bytes())
+        self.addCleanup(server.stop)
+        one = {"version": version, "title": "Blood: a/b", "paper": "Doe et al. (2026) Cell", "doi": "10.1/x",
+               "collection": "Blood", "page": "https://cellxgene.cziscience.com/collections/c", "tissue": ["blood"],
+               "disease": ["normal"], "organism": ["Homo sapiens"], "assay": ["10x 3' v3"], "cells": 2700,
+               "size": len(server.data), "url": server.url, "published": "2026-12-18T17:53:45+00:00"}
+        room = home / "cellxgene"
+        room.mkdir()
+        (room / "list.json").write_text(json.dumps([one]))
+        return one, room, server
+
+    def test_a_public_dataset_comes_whole_or_not_at_all(self):
+        sys.path.insert(0, str(HERE))
+        import cellview_public as public
+
+        home = Path(self.folder.name) / "atomic"
+        one, room, server = self.of_cellxgene(home)
+        version, part = one["version"], room / f".part-{one['version']}"
+        coming = part / "source.h5ad.part"
+
+        class Stopped(Exception):
+            pass
+
+        def fetch(stop_at=None, lock=lambda file: True, read=None):
+            def report(text, fraction=None):
+                if stop_at and text.startswith(stop_at):
+                    raise Stopped
+
+            return public.download(version, room, read, lock, report)
+
+        def nothing_there(some_is_kept):
+            self.assertFalse((room / version).exists())
+            state = public.state(room)
+            self.assertEqual((state["here"], version in state["parts"]), ({}, some_is_kept))
+
+        # Stopped by the user, then cut off by the server: what came is kept, and only the rest asked for.
+        with self.assertRaises(Stopped):
+            fetch("Downloading")
+        nothing_there(True)
+        server.cut_at = 2_000_000
+        with self.assertRaisesRegex(public.Failed, "cut off"):
+            fetch()
+        nothing_there(True)
+        had = coming.stat().st_size
+        self.assertGreater(had, 0)
+        server.cut_at, server.asked = None, []
+        with self.assertRaises(Stopped):
+            fetch("Checking")
+        self.assertEqual(server.asked, [f"bytes={had}-"])
+        self.assertEqual(coming.read_bytes(), server.data)
+        nothing_there(True)
+
+        # Two files are never joined: with another tag, all of it comes anew.
+        os.truncate(coming, 1000)
+        coming.write_bytes(b"y" * 1000)
+        server.tag, server.asked = '"other"', []
+        with self.assertRaises(Stopped):
+            fetch("Checking")
+        self.assertEqual(server.asked, [None])
+        self.assertEqual(coming.read_bytes(), server.data)
+        # Also where it changes between the two questions.
+        os.truncate(coming, 1000)
+        server.tag_of_head, server.tag = server.tag, '"third"'
+        with self.assertRaisesRegex(public.Failed, "another file"):
+            fetch()
+        nothing_there(True)
+        server.tag_of_head = None
+
+        # One wrong byte, or another size than the list says, is not taken, and is not gone on with.
+        right = server.data
+        server.data = right[:-1] + bytes([right[-1] ^ 1])
+        with self.assertRaisesRegex(public.Failed, "not what CELLxGENE has"):
+            fetch()
+        nothing_there(False)
+        server.data = right + b"more"
+        with self.assertRaisesRegex(public.Failed, "another file"):
+            fetch()
+        nothing_there(False)
+        server.data = right
+
+        # Only one at a time, only where there is room, and gone when it is given up.
+        with self.assertRaisesRegex(public.Failed, "another window"):
+            fetch(lock=lambda file: False)
+        with unittest.mock.patch.object(public, "ROOM", 10**9), self.assertRaisesRegex(public.Failed, "^Needs .* free"):
+            fetch()
+        with self.assertRaises(Stopped):
+            fetch("Checking")
+        # A full disk says so.
+        full = unittest.mock.patch.object(public, "_made", side_effect=OSError(28, "No space left"))
+        with full, self.assertRaisesRegex(public.Failed, "disk is full"):
+            fetch()
+        nothing_there(True)
+        # It was whole, so nothing is asked of the server for the conversion.
+        server.asked = []
+        with full, self.assertRaises(public.Failed):
+            fetch()
+        self.assertEqual(server.asked, [])
+        public.tidy(room, 60, lambda store: False, lambda file: True)
+        nothing_there(True)
+        for file in (part, *part.iterdir()):
+            os.utime(file, (0, 0))
+        public.tidy(room, 60, lambda store: False, lambda file: False)
+        nothing_there(True)
+        for file in (part, *part.iterdir()):
+            os.utime(file, (0, 0))
+        public.tidy(room, 60, lambda store: False, lambda file: True)
+        self.assertFalse(part.exists())
+        server.stop()
+        with self.assertRaisesRegex(public.Failed, "Check the connection"):
+            fetch()
+        public.drop(version, room, lambda file: True)
+        self.assertEqual([p.name for p in room.iterdir()], ["list.json"])
+
+    def test_the_list_of_public_datasets(self):
+        sys.path.insert(0, str(HERE))
+        import cellview_public as public
+
+        room = Path(self.folder.name) / "listed" / "cellxgene"
+        web = room.parent / "list"
+        web.parent.mkdir()
+
+        def each(version, day, **more):
+            return {"dataset_version_id": version, "title": day, "published_at": day, "cell_count": 5,
+                    "tissue": [{"label": "lung"}], "collection_doi_label": None, "assets": [
+                        {"filetype": "H5AD", "filesize": 9, "url": public.FILES + version}], **more}
+
+        web.write_text(json.dumps([
+            each("aaaaaaaa-1", "2025"), each("bbbbbbbb-2", "2026"), each("cccccccc-3", "2024", assets=[]),
+            each("dddddddd-4", "2024", assets=[{"filetype": "H5AD", "filesize": 9, "url": "https://else.where/x"}]),
+            each("../../../up", "2024")]))
+        get = functools.partial(public.refresh, room, lambda *_: None, url=web.as_uri())
+        self.assertTrue(get())
+        self.assertEqual([one["title"] for one in json.loads((room / "list.json").read_text())], ["2026", "2025"])
+        self.assertFalse(get())
+        self.assertTrue(get(now=True))
+        # The one from before stays where another cannot be had.
+        before = (room / "list.json").read_bytes()
+        for wrong in ("not a list", "[]"):
+            web.write_text(wrong)
+            with self.assertRaises(public.Failed):
+                get(now=True)
+        web.unlink()
+        with self.assertRaisesRegex(public.Failed, "cannot be reached"):
+            get(now=True)
+        self.assertEqual((room / "list.json").read_bytes(), before)
+        self.assertEqual([p.name for p in room.iterdir()], ["list.json"])
+
+    def test_a_public_dataset_is_analysed_as_its_h5ad_is(self):
+        for counts_in_raw in (True, False):
+            home = Path(self.folder.name) / f"public-{counts_in_raw}"
+            one, room, server = self.of_cellxgene(home, counts_in_raw)
+            engine = Engine(home / "cache")
+            self.addCleanup(engine.close)
+            self.assertEqual(engine.ask("downloaded", "s")["here"], {})
+            path = Path(engine.ask("download", "s", version=one["version"])["path"])
+            self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["Blood- a-b.cpx", "source.json"])
+            self.assertEqual([p.name for p in room.iterdir() if p.name.startswith(".")], [])
+            self.assertEqual(engine.ask("downloaded", "s")["here"], {one["version"]: str(path)})
+            # What is there is not downloaded again.
+            server.asked = []
+            self.assertEqual(engine.ask("download", "s", version=one["version"])["path"], str(path))
+            self.assertEqual(server.asked, [])
+
+            original = home / "original.h5ad"
+            original.write_bytes(server.data)
+            seen = {}
+            for name, file in (("h5ad", original), ("cpx", path)):
+                opened = engine.ask("open", name, path=str(file))
+                self.assertTrue(opened["has_counts"])
+                engine.ask("analyse", name, params=TUTORIAL)
+                groups = engine.ask("groups", name, column="leiden")["groups"]
+                markers = engine.ask("markers", name, column="leiden")
+                seen[name] = (opened["genes_read"], opened["layers"], groups, markers, opened["notes"])
+            self.assertEqual(seen["h5ad"], seen["cpx"])
+            self.assertEqual(opened["source"], "Doe et al. (2026) Cell, from CELLxGENE")
+
+            told = engine.ask("methods", "cpx")
+            self.assertTrue(told["paragraphs"][0].startswith(
+                "The data are the dataset “Blood: a/b” of Doe et al. (2026) Cell, downloaded from CELLxGENE Discover"))
+            self.assertIn(one["version"], told["paragraphs"][0])
+            self.assertEqual(told["references"][0], "Doe et al. (2026) Cell. https://doi.org/10.1/x")
+            self.assertEqual(engine.ask("methods", "h5ad")["paragraphs"], told["paragraphs"][1:])
+
+            # The script gets the same file again and comes to the same clusters.
+            folder = home / "script"
+            folder.mkdir()
+            engine.ask("save_script", "cpx", spec=spec("embedding"), path=str(folder / "a.py"))
+            text = (folder / "a.py").read_text()
+            self.assertNotIn(str(room), text)
+            (folder / "a.py").write_text(
+                text + '\nprint(atlas.pull("leiden").value_counts()["count"].sort().to_list())\n')
+            run = subprocess.run([sys.executable, "a.py"], cwd=folder, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(json.loads(run.stdout.splitlines()[-1]), sorted(g["cells"] for g in seen["cpx"][2]))
+
+            # Downloaded anew, it still has its analysis.
+            engine.ask("name", "cpx", column="leiden", names={"0": "Kept"})
+            engine.post("close", "cpx")
+            shutil.rmtree(path.parent)
+            engine.ask("download", "s", version=one["version"])
+            self.assertEqual(engine.ask("open", "again", path=str(path))["names"], {"leiden": {"0": "Kept"}})
+
+    def test_a_public_dataset_with_velocities_is_not_converted(self):
+        home = Path(self.folder.name) / "public-velocities"
+        one, room, _ = self.of_cellxgene(home, velocities=True)
+        engine = Engine(home / "cache")
+        self.addCleanup(engine.close)
+        path = Path(engine.ask("download", "s", version=one["version"])["path"])
+        self.assertEqual(path.name, "Blood- a-b.h5ad")
+        self.assertIsNotNone(engine.ask("open", "v", path=str(path))["source"])
+        maps = engine.ask("analyse", "v", params=TUTORIAL)["embeddings"]
+        self.assertFalse([m for m in maps if "velocity" in m])
 
     def test_a_tissue_is_the_right_way_up(self):
         import re

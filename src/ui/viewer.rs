@@ -47,6 +47,7 @@ pub mod grid;
 mod methods;
 mod pages;
 mod picking;
+mod public;
 mod questions;
 mod scores;
 mod splits;
@@ -348,6 +349,8 @@ pub struct Viewer {
     making: Option<subsets::Making>,
     /// The table of the samples that are to be one dataset.
     combining: Option<combining::Combining>,
+    /// The search for public data.
+    public: Option<public::Public>,
     dropping: Option<String>,
     telling: Option<telling::Telling>,
     /// What was shown before turning to a subset, whose name stays until that is there.
@@ -538,6 +541,7 @@ impl Viewer {
             comparing: Default::default(),
             making: None,
             combining: None,
+            public: None,
             dropping: None,
             telling: None,
             turning: None,
@@ -2201,7 +2205,11 @@ impl Viewer {
             .shown_subset()
             .map(|s| s.name.replace(['/', ':', '\\'], "-"));
         let folder = match self.origin.as_deref() {
-            Some(origin) if !origin.starts_with("sample:") => {
+            // What is kept by the app is tidied away, and what is saved is not to go with it.
+            Some(origin)
+                if !origin.starts_with("sample:")
+                    && !Path::new(origin).starts_with(settings::home()) =>
+            {
                 Path::new(file_of(origin)).parent().map(Path::to_path_buf)
             }
             _ => dirs::document_dir(),
@@ -2416,6 +2424,18 @@ impl Viewer {
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(Duration::from_secs(4)).await;
                             let _ = this.update(cx, |this, cx| this.combine_now(cx));
+                        })
+                        .detach();
+                    }
+                }
+                if let Some(words) = what.strip_prefix("cellxgene:") {
+                    let start = words.ends_with('!');
+                    this.search_public(window, cx);
+                    this.type_public(words.trim_end_matches('!'), cx);
+                    if start {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(4)).await;
+                            let _ = this.update(cx, |this, cx| this.get_public(cx));
                         })
                         .detach();
                     }
@@ -2677,6 +2697,10 @@ impl Viewer {
             .child(
                 item("combine-samples", "Combine samples…", false)
                     .on_click(cx.listener(|this, _, window, cx| this.prompt_combine(window, cx))),
+            )
+            .child(
+                item("search-public", "Search CELLxGENE…", false)
+                    .on_click(cx.listener(|this, _, window, cx| this.search_public(window, cx))),
             )
             .child(divide())
             .child(heading("SAMPLES"))
@@ -2963,6 +2987,8 @@ impl Viewer {
             "PBMC 3k, from 10x Genomics".to_string()
         } else if let Some(sample) = self.origin.as_deref().and_then(dataset::sample) {
             sample.source.to_string()
+        } else if let Some(source) = &info.source {
+            source.clone()
         } else {
             let home = dirs::home_dir().unwrap_or_default();
             match Path::new(&info.path).strip_prefix(&home) {
@@ -3364,6 +3390,18 @@ impl Viewer {
                 .debug_selector(|| sample.origin.into())
                 .on_click(cx.listener(|this, _, _, cx| this.reopen(sample.origin, cx)))
             }))
+            .child(div().h(px(8.)))
+            .child(label(spaced("PUBLIC DATA")))
+            .child(
+                row(
+                    "public-data".into(),
+                    "CELLxGENE…".into(),
+                    "2,000 datasets and more".into(),
+                    "Search public datasets",
+                )
+                .debug_selector(|| "public-data".into())
+                .on_click(cx.listener(|this, _, window, cx| this.search_public(window, cx))),
+            )
             .when(!recent.is_empty(), |d| {
                 d.child(div().h(px(8.)))
                     .child(label(spaced("RECENT")))
@@ -5938,6 +5976,7 @@ impl Render for Viewer {
             .children(self.subset_card(cx))
             .children(self.export_card(cx))
             .children(self.combining_card(cx))
+            .children(self.public_card(cx))
     }
 }
 

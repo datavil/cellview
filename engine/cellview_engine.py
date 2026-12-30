@@ -46,6 +46,7 @@ sys.path.append(str(Path(__file__).resolve().parent))
 import cellview_combine as combining  # noqa: E402
 import cellview_methods as methods  # noqa: E402
 import cellview_options as tuning  # noqa: E402
+import cellview_public as public  # noqa: E402
 import cellview_samples as samples  # noqa: E402
 
 # The pipe belongs to the messages. Whatever a library prints goes to stderr.
@@ -58,6 +59,9 @@ CACHE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / ".cellview" / 
 
 # Where samples that were combined are kept, each store in a folder of its own.
 COMBINED = CACHE.parent / "combined"
+
+# Where datasets of CELLxGENE are kept, each in a folder of its version.
+PUBLIC = CACHE.parent / "cellxgene"
 
 # The models of CellTypist cell types are suggested with and the genes that tell what is active in
 # a cell, once they are downloaded.
@@ -329,6 +333,7 @@ def tidy() -> None:
         if used.is_file() and used.stat().st_mtime < limit:
             shutil.rmtree(folder, ignore_errors=True)
     combining.tidy(COMBINED, KEEP_DAYS, lambda store: cache_of(store).is_dir())
+    public.tidy(PUBLIC, KEEP_DAYS, lambda store: cache_of(store).is_dir(), lock)
 
 
 def is_zarr(path: Path) -> bool:
@@ -626,6 +631,8 @@ class Dataset:
         if self.combined and self.combined["dropped"]:
             self.notes.append(f"{', '.join(self.combined['dropped'])} of each file was left out, as it was made of "
                               "that file alone.")
+        # Where it was downloaded from, by the window.
+        self.downloaded = public.told_of(self.path, PUBLIC)
 
         report("Reading the file")
         self.raw = self._scan(report)
@@ -640,6 +647,8 @@ class Dataset:
         # How long the analysis took, and the most memory meanwhile.
         self.cost: dict | None = None
         self._note_kinds()
+        # What was said of the file it was converted from is still so.
+        self.notes[:0] = [n for n in (self.downloaded or {}).get("notes", ()) if n not in self.notes]
         self.raw, self.numbered = self._number_groups(self.raw)
         self.cells_in_file = self.raw.count_cells()
         if self.subset is not None and self.home == self.root:
@@ -1962,6 +1971,7 @@ class Dataset:
         return {
             "title": title,
             "path": str(self.path),
+            "source": self.downloaded and f"{self.downloaded['paper'] or self.downloaded['title']}, from CELLxGENE",
             "format": self.format,
             "cells": self.shown.count_cells(),
             "cells_read": self.raw.count_cells(),
@@ -4117,7 +4127,11 @@ class Dataset:
     def reading(self, stem: str) -> list[str]:
         """Opening the file as Python, which makes the `atlas`. Copies it needs are called by the `stem`."""
         # One that was combined is made again by the script, beside it.
-        source, out = quoted(self.path.name if self.combined else str(self.path)), []
+        # So is one that was downloaded.
+        ours = self.combined or self.downloaded
+        source, out = quoted(self.path.name if ours else str(self.path)), []
+        if self.downloaded:
+            out += [*self.downloaded["code"], ""]
         if self.format == "10x":
             # A name of its own, as one that is there is written over.
             store = quoted(stem + "-converted.cpx")
@@ -4889,6 +4903,16 @@ def perform(request: dict, worker: Worker, report) -> dict:
                 raise Problem(str(error)) from error
         worker.dataset = Dataset(request["path"], report, lambda: worker.closed, request.get("subset"))
         return worker.dataset.info()
+    if op in ("datasets", "downloaded", "download", "drop_download"):
+        try:
+            if op == "download":
+                return {"path": str(public.download(request["version"], PUBLIC, read_apart, lock, report))}
+            if op == "drop_download":
+                public.drop(request["version"], PUBLIC, lock)
+            fetched = op == "datasets" and public.refresh(PUBLIC, report, bool(request.get("now")))
+        except public.Failed as error:
+            raise Problem(str(error)) from error
+        return {**public.state(PUBLIC), "fetched": fetched}
     if op == "suggest_samples":
         return combining.suggested(request["paths"])
     if op in ("look_at", "combine"):

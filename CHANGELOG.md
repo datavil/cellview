@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Public data**: press Open and Search CELLxGENE to find a dataset by tissue, disease, species or paper, download it
+  and open it. The size is shown first, a download that was stopped can be resumed, and the methods text cites the
+  paper.
 - Installed or updated with one line in Terminal: see [Install](https://github.com/datavil/cellview#install).
 - **Opens files from Finder**: double-click a cpx, h5ad or 10x h5 file, or choose cellview under Open With. A zarr is a
   folder, so drop it on the window as before.

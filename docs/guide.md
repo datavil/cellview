@@ -13,6 +13,15 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   the genes they all have, and opens it; the files are not changed, and it is kept in `~/.cellview/combined`. In
   unfiltered 10x files, barcodes with fewer than 200 genes are left out as empty droplets, and the table says how
   many. Batch correction is off until you choose a column for it, such as `sample`.
+- **Searches CELLxGENE.** Press Open and Search CELLxGENE, or CELLxGENE in the panel of an empty window, and type any
+  words: tissue, disease, species, method, title or paper. Each dataset is listed with its cells and the size of its
+  file. Download fetches the one chosen, checks it, converts it to cpx, which opens faster and is mostly smaller, and
+  opens it. The window waits meanwhile, and others can be used. A download that was stopped or cut off can be resumed or
+  deleted, and nothing is opened that is not whole. It needs twice the size of the file on the disk until it is
+  converted. One with RNA velocities stays an h5ad, as those belong to the map it came with. The methods text names the
+  dataset and cites its paper, and the saved script downloads the same version. The list is fetched again once a day, and the one
+  from before does without a connection. Datasets are kept in `~/.cellview/cellxgene`: one not opened for 60 days is
+  deleted, but never one you analysed, and a download that was given up goes after 7 days.
 - **Names the file beside the logo**, with its cells and genes. The pointer on a number says how many
   there were before filtering, and on the name where the file is.
 - **Says what it took for what.** Raw counts and logarithms are told from the numbers, not from

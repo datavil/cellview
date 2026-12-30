@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::settings;
 
 /// The one that runs is the first.
-const SCRIPTS: [(&str, &str); 5] = [
+const SCRIPTS: [(&str, &str); 6] = [
     (
         "cellview_engine.py",
         include_str!("../engine/cellview_engine.py"),
@@ -35,6 +35,10 @@ const SCRIPTS: [(&str, &str); 5] = [
     (
         "cellview_options.py",
         include_str!("../engine/cellview_options.py"),
+    ),
+    (
+        "cellview_public.py",
+        include_str!("../engine/cellview_public.py"),
     ),
     (
         "cellview_samples.py",
