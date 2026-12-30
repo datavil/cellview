@@ -388,6 +388,27 @@ class TestEngine(unittest.TestCase):
         self.assertEqual(self.engine.ask("plot", spec=spec("markers"))["png"],
                          pictures["markers", "wilcoxon"])
 
+    def test_the_numbers_of_markers_are_those_of_scipy(self):
+        import anndata
+        import numpy as np
+        import polars as pl
+        from scipy import stats
+
+        folder = Path(self.folder.name) / "numbers"
+        folder.mkdir()
+        self.engine.ask("save_comparison", spec=spec("volcano", chosen="0"), path=str(folder / "c.csv"))
+        found = pl.read_csv(folder / "c.csv")
+        self.engine.ask("save_data", path=str(folder / "d.h5ad"))
+        data = anndata.read_h5ad(folder / "d.h5ad")
+        ours = (data.obs["leiden"].astype(str) == "0").to_numpy()
+        values = data[:, found["gene_id"].to_list()].X.toarray().astype(np.float64)
+        # Wilcoxon's test, corrected for ties: most values of a gene are the same zero.
+        test = stats.mannwhitneyu(values[ours], values[~ours], method="asymptotic", use_continuity=False)
+        np.testing.assert_allclose(found["p_value"], np.nan_to_num(test.pvalue, nan=1), rtol=1e-6, atol=1e-300)
+        # The fold change is that of the mean expression, not of the mean of its logarithms.
+        one, other = (np.expm1(values[of]).mean(axis=0) + 1e-9 for of in (ours, ~ours))
+        np.testing.assert_allclose(found["log_fold_change"], np.log2(one / other), rtol=1e-3, atol=1e-3)
+
     def test_two_groups_are_compared_with_each_other(self):
         import anndata
         import numpy as np
@@ -431,7 +452,7 @@ class TestEngine(unittest.TestCase):
         text = (folder / "s.py").read_text()
         self.assertIn("'reference': '2'", text)
         (folder / "s.py").write_text(text + """
-top = atlas.rank_genes_groups("leiden", groups=["0"], reference="2").collect()
+top = atlas.rank_genes_groups("leiden", method="t-test", groups=["0"], reference="2").collect()
 print(top["feature_id"][:20].to_list())
 """)
         run = subprocess.run([sys.executable, "s.py"], cwd=folder, capture_output=True, text=True)
@@ -1718,6 +1739,8 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
             self.assertIn(self.names_of(ask, column)[0], made)
 
     def test_cells_drawn_around_become_a_group(self):
+        import numpy as np
+
         copy = Path(self.folder.name) / "drawn.h5ad"
         copy.write_bytes(SAMPLE.read_bytes())
         self.engine.ask("open", data="drawn", path=str(copy))
@@ -1738,7 +1761,10 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertEqual(groups, {"Mine": size, "other cells": 2638 - size})
         # A cluster drawn around has the markers of the cluster.
         genes = [ask("markers", column=c)["markers"][0]["genes"] for c in ("leiden", "selection")]
-        self.assertEqual(genes[0], genes[1])
+        self.assertEqual(*([gene["gene"] for gene in of] for of in genes))
+        # The means are added up in another order, so their last digits differ.
+        for name in ("score", "change", "p"):
+            np.testing.assert_allclose(*([gene[name] for gene in of] for of in genes), rtol=1e-9)
         # A cell is in one group: the last it was put in.
         self.assertEqual(ask("keep_cells", name="", cells=first[:10])["kept"], "Group 1")
         groups = {g["name"]: g["cells"] for g in ask("groups", column="selection")["groups"]}

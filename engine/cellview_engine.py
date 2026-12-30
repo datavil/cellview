@@ -2602,12 +2602,13 @@ class Dataset:
         cluster but as that many past the last, over the others."""
         import numpy as np
         import polars as pl
-        from cellestial.util.utilities import _CATEGORY_COLORS
+        from cellestial import category_colors
 
-        others = colors_of(palette, MANY) if known(palette, "groups") else _CATEGORY_COLORS
+        sizes = dict(found.value_counts().iter_rows())
+        others = (colors_of(palette, MANY) if known(palette, "groups")
+                  else category_colors(len(given) + len(sizes)))
         used = set(given.values())
         others = [color for color in others if color not in used] or list(others)
-        sizes = dict(found.value_counts().iter_rows())
         order = sorted(sizes, key=int)
         colors = dict(given)
         for i, new in enumerate(name for name in order if name not in given):
@@ -2871,7 +2872,7 @@ class Dataset:
     def groups(self, column: str, palette: str | None = None) -> list[dict]:
         """The groups of a column, their sizes and the colours the plots give them."""
         import polars as pl
-        from cellestial.util.utilities import _CATEGORY_COLORS as colors
+        from cellestial import category_colors
 
         values = self.column(column)
         counts = values.drop_nulls().value_counts()
@@ -2884,6 +2885,8 @@ class Dataset:
         if known(palette, "groups"):
             # Past as many as every palette here can tell apart, they come round again.
             colors = colors_of(palette, min(len(order), MANY))
+        else:
+            colors = category_colors(len(order))
         return [
             {"name": name, "cells": sizes[name], "color": colors[i % len(colors)]}
             for i, name in enumerate(order)
@@ -4671,7 +4674,7 @@ def palettes() -> dict:
     """What there is for groups and for numbers, with a few colours of each to show."""
     from typing import get_args
 
-    from cellestial.util.utilities import _CATEGORY_COLORS
+    from cellestial import category_colors
     from ggrust.plot import scale_dusk, scale_ggsci
 
     found = []
@@ -4695,7 +4698,7 @@ def palettes() -> dict:
 
     own = {"key": "cellestial", "name": "Cellestial", "family": ""}
     ramp = ["#ececec", "#b3d4ff", "#70adfb", "#2885ef", "#0161bd", "#004387", "#012854"]
-    out = {"groups": [{**own, "colors": list(_CATEGORY_COLORS[:8])}],
+    out = {"groups": [{**own, "colors": category_colors(8)}],
            "numbers": [{**own, "colors": ramp}]}
     for heading, key, title, grouped in found:
         try:

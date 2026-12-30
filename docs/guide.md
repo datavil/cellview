@@ -93,7 +93,8 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   mark (a point, bar, box or tile) to read it beside its colour, scroll to zoom: in to 12×,
   where the part in sight stays sharp, and out to half its size.
 - **Marker genes** by Wilcoxon's test or the t-test, chosen over the groups. The list, the
-  plots of markers, the volcano plot, the tables and the script all go by the one chosen.
+  plots of markers, the volcano plot, the tables and the script all go by the one chosen. Wilcoxon's test is
+  corrected for ties, and fold changes are those of the mean expression, both as in Seurat.
 - **Pages**: whatever a map was coloured by stays a page of it. The dots under the plot stand
   for them, and the arrows, or `←` and `→`, turn from one to the next. The cells stay in place from page to page. A volcano plot has a
   page for each group.
