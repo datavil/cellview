@@ -344,7 +344,18 @@ impl Viewer {
             .flex_wrap()
             .items_center()
             .gap(px(8.))
-            .child(if only_clusters && changed {
+            .child(if analysed && !changed {
+                // A button here would ask for what was done already. The menu can still run it.
+                div()
+                    .id("analysed")
+                    .debug_selector(|| "analysed".into())
+                    .py(px(5.))
+                    .pr(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(theme::muted())
+                    .tooltip(tip("Nothing changed since the last run"))
+                    .child("✓ Analysis done")
+            } else if only_clusters {
                 primary("cluster", "Update clusters", "Run the clustering only")
                     .on_click(cx.listener(|this, _, _, cx| this.cluster(cx)))
             } else {

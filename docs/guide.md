@@ -69,7 +69,8 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
 - **Analyse subset**, under the groups: all steps again on the cells of some groups only, from their
   counts. The line under the name of the file turns to another subset or back to all cells, and each
   keeps its own steps, names and plots. A subset can have subsets.
-- **What it took**: the time of the last full run and the most memory it had, under “Run again”.
+- **What it took**: the time of the last full run and the most memory it had, under “Analysis done”. The button to run again is back once you change
+  a setting, and ⌘R runs all steps at any time.
 - **Compare**, below “Methods” once you ran the analysis again with another setting: the two runs side by side, what was
   set otherwise, how many cells changed cluster and where the cells of each cluster were. “Restore previous run”
   swaps them, with the names, groups and scores each had. The last two runs are kept, which takes room on the disk for

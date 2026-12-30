@@ -3967,10 +3967,13 @@ mod tests {
         click(cx, "metric-1");
         let p = seen(&view, cx).params;
         assert_eq!((&*p.flavor, &*p.metric), ("seurat_v3", "cosine"));
+        assert!(cx.debug_bounds("analysed").is_none());
         click(cx, "analyse");
         let marked = until(&view, cx, "the analysis", |s| s.groups.len() > 1);
         assert_eq!((marked.cells, marked.error), (marked.passing, None));
         assert_eq!(marked.params.metric, "cosine");
+        // What is done is not asked for again until something is changed.
+        assert!(cx.debug_bounds("analysed").is_some());
 
         click(cx, "step-doublets");
         click(cx, "remove-doublets");
