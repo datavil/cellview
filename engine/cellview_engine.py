@@ -276,6 +276,10 @@ def fingerprint(path: Path) -> str:
         parts = [p.stat() for p in path.rglob("*")]
         changed = max([changed, *(p.st_mtime_ns for p in parts)])
         size = sum(p.st_size for p in parts)
+    if public.told_of(path, PUBLIC):
+        # The same dataset downloaded anew is the same, but how long its conversion took is written in
+        # it, which can make it a few bytes longer.
+        size = 0
     text = f"{path.resolve()}|{changed}|{size}"
     return hashlib.sha256(text.encode()).hexdigest()[:20]
 

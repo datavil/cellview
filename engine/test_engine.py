@@ -2919,6 +2919,29 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
             engine.ask("download", "s", version=one["version"])
             self.assertEqual(engine.ask("open", "again", path=str(path))["names"], {"leiden": {"0": "Kept"}})
 
+    def test_a_public_dataset_is_known_again_whatever_its_size(self):
+        from unittest import mock
+
+        sys.path.insert(0, str(HERE))
+        import cellview_engine
+
+        room = Path(self.folder.name) / "known" / "cellxgene"
+
+        def named(folder, size):
+            file = room.parent / folder / "Blood.cpx"
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.with_name("source.json").write_text("{\"version\": \"v\"}")
+            file.write_bytes(b"0" * size)
+            os.utime(file, (1, 1))
+            with mock.patch.object(cellview_engine, "PUBLIC", room):
+                return cellview_engine.fingerprint(file)
+
+        # How long the conversion took is written in it, in more or fewer digits.
+        self.assertEqual(named("cellxgene/v", 10), named("cellxgene/v", 11))
+        self.assertNotEqual(named("cellxgene/v", 10), named("cellxgene/w", 10))
+        # Any other file that changed is another.
+        self.assertNotEqual(named("mine/v", 10), named("mine/v", 11))
+
     def test_a_public_dataset_with_velocities_is_not_converted(self):
         home = Path(self.folder.name) / "public-velocities"
         one, room, _ = self.of_cellxgene(home, velocities=True)
