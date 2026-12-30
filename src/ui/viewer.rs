@@ -4536,6 +4536,12 @@ impl Viewer {
             );
         }
         let changed = self.changes(true).is_some_and(|t| !t.is_empty());
+        // What is drawn stands out from what it is drawn by.
+        let name = clip(&name, if changed { 26 } else { 32 });
+        let (drawn, by) = match name.split_once(" · ") {
+            Some((drawn, by)) => (drawn.to_string(), Some(format!("· {by}"))),
+            None => (name, None),
+        };
         div()
             .flex_1()
             .min_h_0()
@@ -4548,14 +4554,17 @@ impl Viewer {
                     .items_center()
                     .justify_between()
                     .px(px(16.))
-                    .pb(px(8.))
-                    .h(px(26.))
+                    .h(px(24.))
+                    .mb(px(10.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .flex()
+                            .gap(px(4.))
+                            .whitespace_nowrap()
+                            .text_size(px(14.))
                             .text_color(theme::ink())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(clip(&name, 32)),
+                            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(drawn))
+                            .children(by.map(|by| div().text_color(theme::muted()).child(by))),
                     )
                     .when(changed, |d| {
                         d.child(
@@ -4579,12 +4588,11 @@ impl Viewer {
                     div()
                         .flex_none()
                         .flex()
-                        .gap(px(2.))
-                        .mx(px(16.))
-                        .mb(px(10.))
-                        .p(px(2.))
-                        .rounded(px(7.))
-                        .bg(theme::sunken())
+                        .gap(px(16.))
+                        .px(px(16.))
+                        .mb(px(14.))
+                        .border_b_1()
+                        .border_color(theme::border())
                         .children(tabs),
                 )
             })
@@ -4623,18 +4631,19 @@ impl Viewer {
         div()
             .id(SharedString::from(id.clone()))
             .debug_selector(move || id)
-            .flex_1()
             .flex()
             .items_center()
-            .justify_center()
             .gap(px(4.))
-            .h(px(21.))
-            .rounded(px(5.))
-            .text_size(px(10.5))
+            .h(px(28.))
+            // Its line lies on that of the strip.
+            .mb(px(-1.))
+            .border_b_2()
+            .border_color(gpui::transparent_black())
+            .text_size(px(11.5))
             .text_color(theme::muted())
             .cursor_pointer()
             .when(shelf == chosen, |d| {
-                d.bg(theme::surface()).text_color(theme::ink()).shadow_sm()
+                d.border_color(theme::ink()).text_color(theme::ink())
             })
             .hover(|s| s.text_color(theme::ink()))
             .child(shelf.name())
