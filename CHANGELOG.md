@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - **Public data**: press Open and Search CELLxGENE to find a dataset by tissue, disease, species or paper, download it
   and open it. The size is shown first, a download that was stopped can be resumed, and the methods text cites the
@@ -15,6 +15,9 @@
   corrected for ties, so its p-values are mostly smaller. The fold change is that of the mean expression, and
   no longer of the mean of its logarithms. Both are as in scanpy 2 and closest to Seurat. The order of the
   genes can change with them. Comes with Cytoplex 0.6.0 and Cellestial 1.1.2.
+
+Not signed with an Apple Developer ID yet, so macOS asks before the first start: see
+[Install](https://github.com/datavil/cellview#install).
 
 ## 0.1.0
 
