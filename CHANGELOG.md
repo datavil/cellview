@@ -5,10 +5,11 @@
 - Installed or updated with one line in Terminal: see [Install](https://github.com/datavil/cellview#install).
 - **Opens files from Finder**: double-click a cpx, h5ad or 10x h5 file, or choose cellview under Open With. A zarr is a
   folder, so drop it on the window as before.
+- **Tissue images are kept**: the data saved from an h5ad file with images of the tissue has them too.
 - **The numbers of marker genes are other than in 0.1.0**, also for files analysed before. Wilcoxon's test is
   corrected for ties, so its p-values are mostly smaller. The fold change is that of the mean expression, and
   no longer of the mean of its logarithms. Both are as in scanpy 2 and closest to Seurat. The order of the
-  genes can change with them. Comes with Cytoplex 0.5.0 and Cellestial 1.1.2.
+  genes can change with them. Comes with Cytoplex 0.6.0 and Cellestial 1.1.2.
 
 ## 0.1.0
 
