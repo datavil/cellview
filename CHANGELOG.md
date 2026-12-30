@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Installed or updated with one line in Terminal: see [Install](https://github.com/datavil/cellview#install).
+- **Opens files from Finder**: double-click a cpx, h5ad or 10x h5 file, or choose cellview under Open With. A zarr is a
+  folder, so drop it on the window as before.
 - **The numbers of marker genes are other than in 0.1.0**, also for files analysed before. Wilcoxon's test is
   corrected for ties, so its p-values are mostly smaller. The fold change is that of the mean expression, and
   no longer of the mean of its logarithms. Both are as in scanpy 2 and closest to Seurat. The order of the

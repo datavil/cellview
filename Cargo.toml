@@ -19,6 +19,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 smallvec = "1"
 unicode-segmentation = "1"
+# Reads what Finder hands over. The same as GPUI has.
+url = "2"
 # Finds `uv`, with PATHEXT on Windows.
 which = "7"
 

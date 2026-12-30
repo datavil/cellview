@@ -2,8 +2,8 @@
 
 Everything cellview does, in words. For pictures, see the [README](../README.md).
 
-- **Opens** h5ad, 10x (h5 or matrix folder), zarr and cpx: by dialog, by path, or dropped
-  on the window. Of a 10x file with surface proteins or peaks, the genes are read. A tissue
+- **Opens** h5ad, 10x (h5 or matrix folder), zarr and cpx: by dialog, by path, dropped
+  on the window, or from Finder by a double-click (not zarr, which is a folder). Of a 10x file with surface proteins or peaks, the genes are read. A tissue
   section (`spatial`) is drawn as in its picture, the right way up and to scale. A sample,
   PBMC 3k, is built in. Four more are downloaded when first opened (7 to 37 MB): the pancreas
   with RNA velocities, a brain section, blood with and without interferon, and PBMC 10k.

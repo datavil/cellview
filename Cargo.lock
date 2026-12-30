@@ -821,6 +821,7 @@ dependencies = [
  "sha2 0.10.9",
  "smallvec",
  "unicode-segmentation",
+ "url",
  "wayland-client",
  "which 7.0.3",
  "windows-sys 0.59.0",

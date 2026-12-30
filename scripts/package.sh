@@ -34,6 +34,8 @@ chmod 755 "$app/Contents/MacOS/uv"
 cp assets/cellview.icns "$app/Contents/Resources/cellview.icns"
 cp LICENSE "$app/Contents/Resources/licenses/cellview-LICENSE"
 cp assets/licenses/uv-LICENSE assets/fonts/*-LICENSE "$app/Contents/Resources/licenses/"
+# Finder opens cpx, h5ad and h5 files with the app by the types below. A zarr is a folder, and stays
+# one: declared as a type it could no longer be looked into.
 cat >"$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -52,6 +54,54 @@ cat >"$app/Contents/Info.plist" <<EOF
     <key>LSApplicationCategoryType</key><string>public.app-category.education</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSHumanReadableCopyright</key><string>MIT License</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Cytoplex store</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSItemContentTypes</key><array><string>org.datavil.cpx</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>AnnData file</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.scverse.h5ad</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>HDF5 file</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>org.hdfgroup.hdf5</string></array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.datavil.cpx</string>
+            <key>UTTypeDescription</key><string>Cytoplex store</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>cpx</string></array></dict>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.scverse.h5ad</string>
+            <key>UTTypeDescription</key><string>AnnData file</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>h5ad</string></array></dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key><string>org.hdfgroup.hdf5</string>
+            <key>UTTypeDescription</key><string>HDF5 file</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>h5</string></array></dict>
+        </dict>
+    </array>
 </dict>
 </plist>
 EOF

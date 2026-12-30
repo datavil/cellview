@@ -863,6 +863,11 @@ impl Workspace {
         }
     }
 
+    /// Whether nothing was opened in this window yet.
+    pub fn is_free(&self, cx: &App) -> bool {
+        self.set.read(cx).known().origin.is_none()
+    }
+
     /// Open files: the first in this window, in place of what it has, and each other in a
     /// window of its own.
     pub fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -3017,6 +3022,38 @@ mod tests {
             s.passing.is_some()
         });
         assert_eq!((now.cells, now.error), (made.cells, None));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn a_file_from_finder_takes_the_free_window_or_a_new_one(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("handed");
+        std::fs::create_dir_all(&folder).unwrap();
+        let files = ["one.h5ad", "two.h5ad"].map(|name| folder.join(name));
+        for file in &files {
+            std::fs::copy("samples/pbmc3k.h5ad", file).unwrap();
+        }
+        let (view, cx) = open(cx);
+        let [one, two] = files;
+        let hand = |cx: &mut VisualTestContext, file: &PathBuf| {
+            cx.update(|_, cx| {
+                cx.defer({
+                    let file = file.clone();
+                    move |cx| crate::open_handed(vec![file], cx)
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| cx.windows().len())
+        };
+        assert_eq!(hand(cx, &one), 1);
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        assert_eq!(hand(cx, &two), 2);
+        // What is open already is only shown.
+        assert_eq!(hand(cx, &one), 2);
+        assert_eq!(hand(cx, &two), 2);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

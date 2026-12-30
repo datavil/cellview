@@ -15,6 +15,7 @@ mod ui;
 
 use std::path::PathBuf;
 
+use futures::StreamExt;
 use gpui::{
     point, px, size, App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds,
     WindowOptions,
@@ -82,30 +83,74 @@ fn main() {
         println!("cellview {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    Application::new()
-        .with_assets(icons::Icons)
-        .run(move |cx: &mut App| {
-            #[cfg(target_os = "macos")]
-            set_dock_icon();
-            theme::add_fonts(cx);
-            ui::input::bind_keys(cx);
-            ui::workspace::bind_keys(cx);
-            // Closing the last window quits.
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-
-            // `cellview a.h5ad b.h5ad` opens each in a window of its own.
-            let mut paths = args.iter().map(PathBuf::from);
-            open_window(paths.next(), true, cx);
-            for path in paths {
-                open_window(Some(path), false, cx);
+    let app = Application::new().with_assets(icons::Icons);
+    // Files opened from Finder. Those the app was started for can come before it is ready, so
+    // they wait here.
+    let (hand, mut handed) = futures::channel::mpsc::unbounded();
+    app.on_open_urls(move |urls| {
+        let _ = hand.unbounded_send(paths_of(&urls));
+    });
+    app.run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        set_dock_icon();
+        theme::add_fonts(cx);
+        ui::input::bind_keys(cx);
+        ui::workspace::bind_keys(cx);
+        // Closing the last window quits.
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
             }
-            cx.activate(true);
-        });
+        })
+        .detach();
+
+        // `cellview a.h5ad b.h5ad` opens each in a window of its own.
+        let mut paths: Vec<PathBuf> = args.iter().map(PathBuf::from).collect();
+        while let Ok(more) = handed.try_recv() {
+            paths.extend(more);
+        }
+        let mut paths = paths.into_iter();
+        open_window(paths.next(), true, cx);
+        for path in paths {
+            open_window(Some(path), false, cx);
+        }
+        cx.activate(true);
+        cx.spawn(async move |cx| {
+            while let Some(paths) = handed.next().await {
+                let _ = cx.update(|cx| open_handed(paths, cx));
+            }
+        })
+        .detach();
+    });
+}
+
+/// The files meant by what the system hands over, such as `file:///a%20b.h5ad`.
+fn paths_of(urls: &[String]) -> Vec<PathBuf> {
+    let path = |url: &String| url::Url::parse(url).ok()?.to_file_path().ok();
+    urls.iter().filter_map(path).collect()
+}
+
+/// Opens files from Finder: each in a window that has nothing open, or in one of its own.
+pub fn open_handed(paths: Vec<PathBuf>, cx: &mut App) {
+    for path in paths {
+        if ui::dataset::bring_forward(&path.to_string_lossy(), None, cx) {
+            continue;
+        }
+        let windows = cx.windows().into_iter();
+        let free = windows
+            .filter_map(|w| w.downcast::<ui::workspace::Workspace>())
+            .find(|w| w.read(cx).is_ok_and(|w| w.is_free(cx)));
+        match free {
+            Some(window) => {
+                let _ = window.update(cx, |this, window, cx| {
+                    this.open_paths(vec![path], cx);
+                    window.activate_window();
+                });
+            }
+            None => open_window(Some(path), false, cx),
+        }
+    }
+    cx.activate(true);
 }
 
 /// Opens a window, for the data at `path` or for whatever is chosen in it. The first one comes
@@ -211,6 +256,13 @@ fn set_dock_icon() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_from_finder_are_told_by_their_urls() {
+        let urls = ["file:///a/T%20cells%20%C3%A9.h5ad", "https://a.org/b.h5ad"];
+        let paths = paths_of(&urls.map(String::from));
+        assert_eq!(paths, [PathBuf::from("/a/T cells é.h5ad")]);
+    }
 
     #[test]
     fn the_window_opens_clear_of_the_taskbar() {
