@@ -25,6 +25,33 @@ clean_up() {
     [ -z "$new" ] || rm -rf "$new"
 }
 
+# How much of the image is there, on one line, until the download has `ended`. As profold's has it.
+show_progress() {
+    begun=$(date +%s)
+    while [ -d "$work" ]; do
+        last=""
+        [ ! -e "$work/ended" ] || last=yes
+        # Of the last address, as those before it only lead on.
+        size=$(awk 'tolower($1) == "content-length:" {n = $2} END {print n + 0}' "$work/headers" 2>/dev/null || echo 0)
+        have=$(stat -f %z "$work/$image" 2>/dev/null || echo 0)
+        awk -v have="$have" -v size="$size" -v took="$(($(date +%s) - begun))" -v name="cellview $version" 'BEGIN {
+            width = 24
+            part = size > 0 && have <= size ? have / size : 0
+            full = int(part * width)
+            for (i = 0; i < full; i++) line = line "━"
+            if (full < width) rest = "╺"
+            for (i = full + 1; i < width; i++) rest = rest "━"
+            printf "\r\033[1m%s\033[0m  \033[94m%s\033[0;2m%s\033[0m  %3d%%", name, line, rest, part * 100
+            if (size > 0) printf "  \033[2m%.1f of %.1f MB", have / 1e6, size / 1e6
+            if (took > 0) printf "  %.1f MB/s", have / 1e6 / took
+            printf "\033[0m\033[K"
+        }' >&2
+        [ -z "$last" ] || break
+        sleep 0.1
+    done
+    printf '\n' >&2
+}
+
 # All in a function that is called on the last line, so that half a download of this runs nothing.
 main() {
     [ "$(uname -s)" = Darwin ] || fail "cellview is for macOS only, for now"
@@ -54,9 +81,15 @@ main() {
     trap clean_up EXIT
     trap 'exit 1' HUP INT TERM
 
-    say "Downloading cellview $version"
-    curl -LSf --retry 3 --progress-bar -o "$work/$image" "$releases/download/v$version/$image" ||
-        fail "could not download $image"
+    : >"$work/headers"
+    if [ -t 2 ]; then show_progress & else say "Downloading cellview $version"; fi
+    got=yes
+    curl -LsSf --retry 3 -D "$work/headers" -o "$work/$image" "$releases/download/v$version/$image" \
+        2>"$work/why" || got=""
+    : >"$work/ended"
+    wait
+    # With --retry, the curl of macOS can call it a success when there is no such file.
+    [ -n "$got" ] && [ -s "$work/$image" ] || fail "could not download $image: $(cat "$work/why")"
     curl -LsSf --retry 3 -o "$work/$image.sha256" "$releases/download/v$version/$image.sha256" ||
         fail "could not download the checksum of $image"
     (cd "$work" && shasum -a 256 -c "$image.sha256" >/dev/null 2>&1) ||
