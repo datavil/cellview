@@ -157,7 +157,8 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   opened with `⌘F`, and among the names that match what is typed.
 - **Colours** are ggrust's palettes, all of them: for groups the journals' (ggsci),
   ColorBrewer's and its own; for numbers ColorBrewer's and the viridis family. The menu
-  under a plot has those that plot can take. Press a group to light it up on the map.
+  under a plot has those that plot can take. Press a group to light it up on the map; on a
+  split map every panel stays, also one with none of the group.
 - **Adjust** any plot in the panel at the right: its layers (points, boxes, contours, trend,
   tests, reference lines), the values it reads, its scales and limits, labels and theme.
   Every layer has settings of its own under it, such as the colour, size and shape of the

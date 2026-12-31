@@ -1386,6 +1386,21 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
                         said = f"scale_color_manual({ {'1': group['color']} !r})"
                         self.assertIn(said, script.read_text("utf-8"))
 
+    def test_a_lit_group_leaves_every_panel_of_a_split_map(self):
+        # Split by the clusters themselves, all panels but one have none of the lit group.
+        of = spec("embedding", lit="1", tune={"split": "leiden"})
+        names = [g["name"] for g in self.engine.ask("groups", column="leiden")["groups"]]
+        picture, script = Path(self.folder.name) / "split.svg", Path(self.folder.name) / "split.py"
+        self.engine.ask("save_plot", spec={**of, "path": str(picture)})
+        strips = re.findall(r">([^<>]+)</text>", picture.read_text("utf-8"))
+        self.assertLessEqual(set(names), set(strips))
+        self.engine.ask("save_script", path=str(script), spec=of)
+        written = script.read_text("utf-8")
+        self.assertLess(written.index("facet_wrap"), written.index("cl.highlight('1', calculate_per_facet=True)"))
+        ran = subprocess.run([sys.executable, str(script)], cwd=self.folder.name, capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertNotIn("GgrustWarning", ran.stderr)
+
     def test_naming_clusters_adds_a_column_and_outlives_the_window(self):
         first = self.engine.ask("groups", column="leiden")["groups"][0]
         named = self.engine.ask("name", column="leiden", names={first["name"]: "T cells"})

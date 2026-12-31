@@ -3623,6 +3623,10 @@ class Dataset:
                     plot[index] = finish(figure, index)
         else:
             plot = finish(plot)
+        if lit := self.lit_in_panels(spec):
+            import cellestial as cl
+
+            plot += cl.highlight(lit, calculate_per_facet=True)
         for call in tuning.titles(tune):
             plot = plot + call.on(plot)
         return plot
@@ -3912,7 +3916,7 @@ class Dataset:
         if known(spec.get("palette"), "groups"):
             # Only the lit group reaches the scale, which would give it the first colour.
             plot += scale_color_manual({lit: hues[lit]} if lit in hues else list(hues.values()))
-        if lit in hues:
+        if lit in hues and not tune.get("split"):
             plot += cl.highlight(lit)
         return plot
 
@@ -4262,6 +4266,15 @@ class Dataset:
             c["name"] == name and c["kind"] == "numbers" for c in self.columns()
         )
 
+    def lit_in_panels(self, spec: dict) -> str | None:
+        """The group that is lit on a split map. It is lit after the panels are made, and panel by
+        panel, as one without the group would be left out."""
+        by, lit = spec.get("by"), spec.get("lit")
+        if spec["view"] != "embedding" or not (lit and by and self.tuned(spec).get("split")):
+            return None
+        there = self._groups_things(by) and any(g["name"] == lit for g in self.groups(by))
+        return lit if there else None
+
     def script_changes(self, spec: dict) -> list[str]:
         """What `finished` does, written down."""
         from ggrust.plot.subplots import SupPlotsSpec
@@ -4281,6 +4294,8 @@ class Dataset:
         if grid and out:
             out = ["for i, one in enumerate(plot.figures):", "    if one is None:",
                    "        continue", *("    " + line for line in out), "    plot[i] = one"]
+        if lit := self.lit_in_panels(spec):
+            out.append(f"plot += cl.highlight({lit!r}, calculate_per_facet=True)")
         return out + [f"plot += {call.write('plot')}" for call in tuning.titles(tune)]
 
     def script_plot(self, spec: dict) -> list[str]:
@@ -4320,7 +4335,7 @@ class Dataset:
                 hue = {k: v for k, v in hues.items() if k == spec["lit"]}
                 palette = f" + ggrust.scale_color_manual({hue!r})" if hue else palette
             out[0] += palette if grouped else ramp("color") if by else ""
-            if grouped and spec.get("lit"):
+            if grouped and spec.get("lit") and not tune.get("split"):
                 out.append(f"plot += cl.highlight({spec['lit']!r})")
             return out
         place = f"dimensions={spec.get('embedding')!r}, embedding_key={spec.get('embedding')!r}"

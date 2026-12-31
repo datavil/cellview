@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Split maps keep every panel** when a group is lit: one with none of the group shows its cells in grey,
+  instead of being left out. The grey of a panel is now that of its own cells only.
+
 ## 0.2.0
 
 - **Public data**: press Open and Search CELLxGENE to find a dataset by tissue, disease, species or paper, download it

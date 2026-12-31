@@ -12,3 +12,4 @@ draws what the window shows.
 | Box plot | the cells as points over the boxes | boxes only | the outliers would be drawn twice | before this list |
 | Marker genes plot | 20 genes a group | 10 | room for the names in a tab | before this list |
 | Dot plot, heatmap, matrix, stacked violins and tracks of markers | 5 genes a group, one that marks two groups twice | 3 a group, each gene once, with the first | room for the names in a tab | before this list |
+| A lit group on a split map | every cell grey in each panel, and panels without the group are left out (`calculate_per_facet=False`) | each panel greys its own cells, and all panels are kept (`calculate_per_facet=True`) | a condition with none of a group has to be seen to have none | user, 2026-12-31 |
