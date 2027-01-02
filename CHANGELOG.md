@@ -6,6 +6,8 @@
   instead of being left out. The grey of a panel is now that of its own cells only.
 - **Files have an icon in Finder**: cpx and h5ad files show cellview's mark on a sheet of paper, clear in a list too. An
   h5ad that another app opens by default can show the icon of that app.
+- **The tissue image** is drawn behind the cells of a spatial plot, and in its script. Tissue image, over the plot and
+  in the panel, turns it off. Names on cells is no longer offered there.
 - The spatial plot has its name and an icon of its own.
 
 ## 0.2.0

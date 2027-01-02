@@ -59,6 +59,7 @@ icons!(
     "spatial",
     "stacked",
     "test",
+    "tissue",
     "tracks",
     "tsne",
     "variable",

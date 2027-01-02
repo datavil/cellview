@@ -3028,6 +3028,103 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
                                  capture_output=True, text=True)
             self.assertEqual(ran.returncode, 0, ran.stderr)
 
+    def test_a_tissue_is_drawn_over_its_image(self):
+        import anndata
+        import numpy as np
+
+        data = anndata.read_h5ad(SAMPLE)[:200].copy()
+        # Each pixel has its row and its column as its colour, and a cell is at every second of them.
+        image = np.zeros((250, 120, 3), dtype=np.uint8)
+        image[..., 0], image[..., 1] = np.arange(250)[:, None], np.arange(120)[None]
+        places = np.random.default_rng(0).integers((40, 60), (200, 440), size=(200, 2)) * 1.0
+        data.obs["half"] = np.repeat(["above", "below"], 100)
+        data.obsm["spatial"], data.obsm["X_umap"] = places, places
+        section = {"images": {"hires": image}, "scalefactors": {"tissue_hires_scalef": 0.5}}
+        data.uns["spatial"] = {"one": section}
+        folder = Path(self.folder.name)
+        data.write_h5ad(folder / "pictured.h5ad")
+        genes = self.engine.ask("open", data="p", path=str(folder / "pictured.h5ad"))["genes"][:2]
+
+        def asked(view="embedding", name="spatial", **rest):
+            return spec(view, embedding=name, by="half", group="half", genes=genes, **rest)
+
+        def drawing(**rest):
+            to = folder / "pictured.svg"
+            self.engine.ask("save_plot", data="p", spec=asked(path=str(to), **rest))
+            return to.read_text("utf-8")
+
+        svg = drawing()
+        # Under the cells, and only once.
+        pictures = [m for m in re.finditer(r"<image[^>]*>", svg)]
+        circles = [m for m in re.finditer(r"<circle[^>]*>", svg) if re.search(r'\bfill="', m[0])]
+        self.assertEqual((len(pictures), len(circles)), (1, 200))
+        self.assertLess(pictures[0].start(), circles[0].start())
+        # Each cell lies on its own pixel.
+        tag = pictures[0][0]
+        pixels = self.pixels(base64.b64decode(re.search(r'base64,([^"]*)"', tag)[1]))
+        tall, wide = pixels.shape[:2]
+        # It is a square of 1 by 1 that is stretched, and turned over as the axis is.
+        across, _, _, down, left, top = map(float, re.search(r'matrix\(([^)]*)\)', tag)[1].split())
+        self.assertLess(tall, 250, "the image is not cut to the cells")
+        for circle, (x, y) in zip(circles, places):
+            at = [float(re.search(rf'\b{side}="([^"]*)"', circle[0])[1]) for side in ("cx", "cy")]
+            under = pixels[int((at[1] - top) / down * tall), int((at[0] - left) / across * wide)]
+            self.assertLessEqual(abs(int(under[0]) - y / 2), 1)
+            self.assertLessEqual(abs(int(under[1]) - x / 2), 1)
+
+        # It is turned off in the panel, which has it only where there is one. A group of a tissue has
+        # no one place for its name, so names are not offered, and not written if they are wanted.
+        def options(**rest):
+            answer = self.engine.ask("plot", data="p", spec=asked(**rest))
+            return {o["key"]: o for s in answer["options"] for o in s["options"]}
+
+        self.assertNotIn("<image", drawing(tune={"tissue": False}))
+        self.assertNotIn("<image", drawing(name="X_umap"))
+        there = options(labels=True)
+        self.assertTrue(there["tissue"]["default"])
+        self.assertNotIn("names", there)
+        self.assertEqual(drawing(labels=True), svg)
+        there = options(name="X_umap", labels=True)
+        self.assertIn("names", there)
+        self.assertNotIn("tissue", there)
+
+        # Every map has it, and so has its script.
+        for view, panels in (("embedding", 1), ("density", 1), ("genes", 2), ("blend", 3)):
+            self.assertEqual(drawing(view=view).count("<image"), panels, view)
+            script = folder / f"pictured_{view}.py"
+            self.engine.ask("save_script", data="p", path=str(script), spec=asked(view))
+            self.assertIn("tissue_layer(atlas, 'spatial', 'hires')", script.read_text("utf-8"))
+            ran = subprocess.run([sys.executable, script.name], cwd=folder, capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+        # An analysis keeps it.
+        self.engine.ask("analyse", data="p", params=TUTORIAL)
+        self.assertIn("<image", drawing())
+
+        # Of two sections nothing says which of them a cell is from.
+        data.uns["spatial"] = {"one": section, "two": section}
+        data.write_h5ad(folder / "sections.h5ad")
+        self.engine.ask("open", data="p", path=str(folder / "sections.h5ad"))
+        self.assertNotIn("<image", drawing())
+
+    def pixels(self, picture):
+        """Those of a PNG of 8 bits, by row and column."""
+        import numpy as np
+
+        head = b"".join(self.chunks(picture, b"IHDR"))
+        wide, tall = (int.from_bytes(head[i:i + 4], "big") for i in (0, 4))
+        deep = {2: 3, 6: 4}[head[9]]
+        raw = zlib.decompress(b"".join(self.chunks(picture, b"IDAT")))
+        rows = np.frombuffer(raw, np.uint8).reshape(tall, 1 + wide * deep)
+        out = np.zeros((tall + 1, wide + 1, deep), int)
+        for y, (kind, line) in enumerate(((r[0], r[1:].reshape(wide, deep)) for r in rows), 1):
+            for x, value in enumerate(line.astype(int), 1):
+                left, up, corner = out[y, x - 1], out[y - 1, x], out[y - 1, x - 1]
+                far = np.abs([up - corner, left - corner, left + up - 2 * corner])
+                nearest = np.where((far[0] <= far[1]) & (far[0] <= far[2]), left,
+                                   np.where(far[1] <= far[2], up, corner))
+                out[y, x] = (value + [0, left, up, (left + up) // 2, nearest][kind]) % 256
+        return out[1:, 1:]
+
     def test_proteins_are_not_counted_as_genes(self):
         import gzip
 

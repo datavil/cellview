@@ -65,7 +65,8 @@ const SPARE: usize = 2;
 const SWITCH: f32 = 24.;
 /// The options that are on or off and show in the plot, which have a button there, with its icon.
 /// The panel lists them too, with what else there is.
-const OVER: [(&str, &str); 11] = [
+const OVER: [(&str, &str); 12] = [
+    ("tissue", "tissue"),
     ("depth", "cube"),
     ("outline", "outline"),
     ("contours", "contours"),
@@ -2857,9 +2858,11 @@ impl Viewer {
         first
     }
 
-    /// Whether the names of groups can be written on the cells.
+    /// Whether the names of the groups can be written on the cells. In a tissue a group has no one
+    /// place for its name.
     fn names_cells(&self) -> bool {
-        self.view == View::Embedding && self.by_kind() == Some(Kind::Groups)
+        let in_tissue = self.embedding.as_deref().is_some_and(is_tissue);
+        self.view == View::Embedding && !in_tissue && self.by_kind() == Some(Kind::Groups)
     }
 
     /// The palettes the plot shown can be drawn in. The menu stays while they are tried.

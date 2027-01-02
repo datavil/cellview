@@ -340,6 +340,7 @@ ABOUT = {
     "Threshold lines": "Lines at the cutoffs",
     "Ticks at the edges": "One tick for each cell",
     "Tilt": "Seen from above or below",
+    "Tissue image": "Microscope image behind the cells",
     "Title": "Text over the plot",
     "Trend": "Line through the cells",
     "Width": "Width of this layer",
@@ -475,7 +476,7 @@ def options(view: str, facts: dict) -> list[dict]:
     """The sections for a plot.
 
     `facts`: `by` is what the cells are coloured by ("groups", "numbers" or None), `gene`
-    whether that is a gene, `genes` how many genes are chosen, `panels` how many plots it
+    whether that is a gene, `image` whether there is one of the tissue, `genes` how many genes are chosen, `panels` how many plots it
     is made of, `width` of the embedding, `columns` that group the cells, the `layers` of
     values and the `layer` used. `theme` is that of the plot as drawn, which says what the
     look of it is already, and `point` how large its cells are; they are not known before there is a plot. `tune` is what was
@@ -489,25 +490,28 @@ def options(view: str, facts: dict) -> list[dict]:
     split = choice("split", "Split by", columns, unset="Nothing")
     alpha = number("alpha", "Opacity", 1.0, 0.05, 1.0, 0.05)
     size = point_size(facts.get("point"), facts.get("tune") or {})
+    # Its places are those of the first two components.
+    flat = [(facts.get("tune") or {}).get(key, usual) for key, usual in (("across", 1), ("up", 2))]
+    tissue = [switch("tissue", "Tissue image", True)] if facts["image"] and flat == [1, 2] else []
     means = [
         switch("mean", "Mark the mean"),
         switch("test", "Test the groups"),
     ]
     layers = {
         "embedding": [
-            size, alpha,
+            size, alpha, *tissue,
             switch("outline", "Outline the cells"),
             *([] if deep else [switch("contours", "Density contours")]),
             *([switch("depth", "3D")] if can_be_deep else []),
             *([split] if columns else []),
         ],
         "density": [
-            size, number("adjust", "Smoothing", 1.0, 0.1, 5.0, 0.1),
+            size, *tissue, number("adjust", "Smoothing", 1.0, 0.1, 5.0, 0.1),
             *([choice("group_by", "Split by", columns, unset="Nothing")] if columns else []),
         ],
-        "genes": [size, alpha, switch("outline", "Outline the cells"),
+        "genes": [size, alpha, *tissue, switch("outline", "Outline the cells"),
                   switch("contours", "Density contours")],
-        "blend": [size, alpha],
+        "blend": [size, alpha, *tissue],
         "elbow": [
             {**number("n_pcs", "Components", None, 2, max(facts["components"] - 1, 2), 1,
                       start=facts["components"]), "unset": "all"},

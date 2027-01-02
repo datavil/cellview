@@ -585,6 +585,8 @@ class Dataset:
         self.cell_types: dict[str, object] = {}
         # What tooltips say besides, by cell.
         self.told_of: dict[tuple, dict] = {}
+        # The image of the tissue as it is drawn, with the data it was read of.
+        self.tissue: tuple | None = None
         self.metrics = None
         self.drawn_at = None
         self.params: dict | None = None
@@ -3445,10 +3447,11 @@ class Dataset:
             "columns": [c["name"] for c in self.columns() if c["kind"] == "groups"],
             "layers": [layer["name"] for layer in schema["layers"]],
             "layer": self.layer,
-            "labels": bool(spec.get("labels")),
+            "labels": self._names_groups(spec),
             "counted": view == "variable" and self.params is not None and self._varies_by()[2],
             "arrows": bool(spec.get("arrows")),
             "tissue": self._is_tissue(spec),
+            "image": self._tissue_image(spec) is not None,
             "cutoffs": view in ("scatter", "quality") and any(
                 (spec.get("cutoffs") or {}).get(k) is not None
                 for k in (("min_genes", "max_genes") if view == "scatter"
@@ -3586,6 +3589,33 @@ class Dataset:
     def _is_tissue(spec: dict) -> bool:
         return spec["view"] in tuning.MAPS and str(spec.get("embedding")).lower() in TISSUE
 
+    def _names_groups(self, spec: dict) -> bool:
+        """Whether the names of the groups may be written on the cells. In a tissue a group lies here
+        and there, and has no one place for its name."""
+        return bool(spec.get("labels")) and not self._is_tissue(spec)
+
+    def _pictured(self):
+        """The data as shown, or as in the file where an analysis made before Cytoplex kept images has none."""
+        return self.shown if self.shown.images else self.raw
+
+    def _tissue_image(self, spec: dict) -> str | None:
+        """The image of the tissue the cells lie in, the sharpest there is. Of several sections none, as
+        nothing says which of them a cell is from."""
+        if not self._is_tissue(spec):
+            return None
+        sections = self._pictured().images
+        if len(sections) != 1:
+            return None
+        scales, (names,) = self._pictured().scale_factors(), sections.values()
+        there = [name for name in names if scales.get(f"tissue_{name}_scalef")]
+        return next((name for name in ("hires", "lowres") if name in there), there[0] if there else None)
+
+    def _under(self, spec: dict, tune: dict) -> str | None:
+        """The image to draw under the cells of a plot, if any."""
+        if tune.get("tissue") is False or tuple(tuning.arguments(spec["view"], tune).get("xy", (1, 2))) != (1, 2):
+            return None
+        return self._tissue_image(spec)
+
     def ramp_of(self, spec: dict, plot) -> tuple[list[str], str | None]:
         """The colours of a plot's scale of numbers, and what that scale is called."""
         aesthetic = tuning.RAMPS[spec["view"]]
@@ -3627,6 +3657,17 @@ class Dataset:
             import cellestial as cl
 
             plot += cl.highlight(lit, calculate_per_facet=True)
+        if image := self._under(spec, tune):
+            atlas = self._pictured()
+            if self.tissue is None or self.tissue[0] is not atlas:
+                # Kept, as every plot of the tissue has it.
+                self.tissue = (atlas, tissue_layer(atlas, spec["embedding"], image))
+            if isinstance(plot, SupPlotsSpec):
+                for index, figure in enumerate(plot.figures):
+                    if figure is not None and not (view == "blend" and index == 3):
+                        plot[index] = beneath(figure, self.tissue[1])
+            else:
+                plot = beneath(plot, self.tissue[1])
         for call in tuning.titles(tune):
             plot = plot + call.on(plot)
         return plot
@@ -3895,7 +3936,7 @@ class Dataset:
         atlas = self.read_from(tune)
         told = tuning.arguments(spec["view"], tune)
         if grouped:
-            named = spec.get("labels") and tune.get("names", True) and not tune.get("depth")
+            named = self._names_groups(spec) and tune.get("names", True) and not tune.get("depth")
             options["legend_ondata"] = bool(named)
             if named and not tune.get("names_label"):
                 options["halo_width"] = tuning.HALO
@@ -4208,6 +4249,10 @@ class Dataset:
                     named, between, draw_between):
                 out += ["", *inspect.getsource(one).splitlines(), ""]
             out.append("")
+        if any(self._under(p, self.tuned(p)) for p in plots):
+            for one in (tissue_layer, beneath):
+                out += ["", *inspect.getsource(one).splitlines(), ""]
+            out.append("")
         if self.combined:
             out += [*self.combined["code"], ""]
         out += self.reading(self.path.stem)
@@ -4296,6 +4341,11 @@ class Dataset:
                    "        continue", *("    " + line for line in out), "    plot[i] = one"]
         if lit := self.lit_in_panels(spec):
             out.append(f"plot += cl.highlight({lit!r}, calculate_per_facet=True)")
+        if image := self._under(spec, tune):
+            out.append(f"tissue = tissue_layer(atlas, {spec['embedding']!r}, {image!r})")
+            out += ["for i, one in enumerate(plot.figures):",
+                    f"    if one is not None{' and i < 3' if view == 'blend' else ''}:",
+                    "        plot[i] = beneath(one, tissue)"] if grid else ["plot = beneath(plot, tissue)"]
         return out + [f"plot += {call.write('plot')}" for call in tuning.titles(tune)]
 
     def script_plot(self, spec: dict) -> list[str]:
@@ -4319,7 +4369,7 @@ class Dataset:
         if view == "embedding":
             name = spec["embedding"]
             short = {"X_umap": "umap", "X_pca": "pca", "X_tsne": "tsne"}.get(name)
-            named = spec.get("labels") and tune.get("names", True) and not tune.get("depth")
+            named = self._names_groups(spec) and tune.get("names", True) and not tune.get("depth")
             options = {"legend_ondata": True} if named else {}
             options |= {"halo_width": tuning.HALO} if named and not tune.get("names_label") else {}
             options |= {"axis_type": "arrow"} if spec.get("arrows") and not tune.get("depth") else {}
@@ -4544,6 +4594,37 @@ def draw_shares(table, sample: str, group: str, **more):
     says = says.line(f"{share}|@{{{share}}}")
     return (ggplot(table, aes(x=sample, y=share, fill=group))
             + geom_col(**{"tooltips": says, "size": 0.1, "width": 0.8, **more}) + theme_classic())
+
+
+def tissue_layer(atlas, place: str, image: str):
+    """The image of the tissue, cut to where the cells lie, in their coordinates."""
+    import numpy as np
+    from ggrust import geom_imshow
+
+    whole = atlas.image(image)
+    at = atlas.embedding(place).to_numpy()[:, :2].astype(float) * whole.scale
+    first, last = np.nanmin(at, axis=0), np.nanmax(at, axis=0)
+    around, size = 0.05 * (last - first).max(), whole.pixels.shape[1::-1]
+    left, top = (int(v) for v in np.clip(first - around, 0, size))
+    right, bottom = (int(v) for v in np.clip(last + around + 1, 0, size))
+    if left >= right or top >= bottom:
+        return None
+    pixels = whole.pixels[top:bottom, left:right]
+    # A place is the middle of a pixel. The first row is at the top, as the axis is turned over.
+    box = [(side - 0.5) / whole.scale for side in (left, right, bottom, top)]
+    return geom_imshow(pixels[..., 0] if pixels.shape[2:] == (1,) else pixels, extent=box, show_legend=False)
+
+
+def beneath(plot, layer):
+    """The plot with a layer under all others. ggrust itself only adds one over them."""
+    from ggrust.plot.core import FeatureSpec, PlotSpec
+
+    if layer is None:
+        return plot
+    scales = [FeatureSpec("scale", **{"name": None, **scale}) for scale in plot.scales]
+    out = PlotSpec(None, None, scales, [layer, *plot.layers])
+    out.props().update(plot.props())
+    return out
 
 
 def measured_cells(grid) -> list[dict]:
