@@ -1533,6 +1533,8 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
 
     def test_naming_clusters_adds_a_column_and_outlives_the_window(self):
         first = self.engine.ask("groups", column="leiden")["groups"][0]
+        # The other tests have the same data.
+        self.addCleanup(self.engine.ask, "name", column="leiden", names={})
         named = self.engine.ask("name", column="leiden", names={first["name"]: "T cells"})
         self.assertIn("annotation", [c["name"] for c in named["columns"]])
         groups = {g["name"]: g["cells"] for g in self.engine.ask("groups", column="annotation")["groups"]}
