@@ -305,6 +305,8 @@ pub struct Viewer {
     pub analysing: bool,
     /// What is read of the analysis in the place of the plot.
     reading: Option<behind::Page>,
+    /// Whether the steps are wanted for data that are processed already.
+    pub reprocessing: bool,
     /// How far the panel is scrolled.
     side: gpui::ScrollHandle,
     /// The empty cell of the grid a plot is being chosen for.
@@ -514,6 +516,7 @@ impl Viewer {
             to_map: None,
             map: None,
             reading: None,
+            reprocessing: false,
             shelf: Shelf::default(),
             filling: None,
             grid: Vec::new(),
@@ -785,6 +788,7 @@ impl Viewer {
             "lit": self.lit,
             "reading": self.reading.map(behind::Page::key),
             "shelf": self.shelf.name(),
+            "reprocessing": self.reprocessing,
         })
     }
 
@@ -822,6 +826,7 @@ impl Viewer {
         }
         self.lit = text("lit");
         self.reading = text("reading").and_then(|key| behind::Page::from_key(&key));
+        self.reprocessing = from["reprocessing"] == true;
         self.shelf = text("shelf")
             .and_then(|name| Shelf::from_name(&name))
             .unwrap_or_default();

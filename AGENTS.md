@@ -94,6 +94,8 @@ Every file says at its head what it is for. Beyond that:
   Clustering), each with its settings. The bar under the view has the plots, as
   icons (`plots` in `bar.rs`, which keeps it on one row by `fit`), and the pages about the analysis in the menu Report. A new setting goes in the step that
   uses it, and in `marks`, or the step does not say that it changed.
+- Data that were analysed elsewhere have no list of steps until one asks for it (`is_processed` in `steps.rs`). What is
+  said of them is `processed` in the engine, which names only what is in the file.
 - The view of the plots can be white in a dark window. What is in it is built inside `theme::on_page`, where every colour is
   that of its page. A closure that paints runs later, so it takes its colours along.
 - Dark and light change through `turn_to` in `workspace.rs`, which has the plot in front drawn in the new colours before the

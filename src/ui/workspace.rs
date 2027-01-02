@@ -816,6 +816,8 @@ impl Workspace {
                 if self.tabs.is_empty() {
                     self.add(window, cx);
                 }
+                // What was wanted of the file before is not of this one.
+                self.analysis.update(cx, |tab, _| tab.reprocessing = false);
                 self.analyse_in_front(window, cx);
             }
         }
@@ -4134,6 +4136,63 @@ mod tests {
             .arg(data)
             .status();
         assert!(made.unwrap().success());
+    }
+
+    #[gpui::test]
+    fn the_steps_are_an_offer_for_processed_data(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("processed");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        processed_file(&data);
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        let drawn = |s: &Seen| s.picture.is_some();
+        let now = until(&view, cx, "the file", drawn);
+        // Neither the steps nor what runs them, but what follows them.
+        assert_eq!((now.step, now.error), (None, None));
+        assert!(cx.debug_bounds("processed").is_some());
+        assert!(cx.debug_bounds("downstream").is_some());
+        for none in ["step-features", "analyse"] {
+            assert!(cx.debug_bounds(none).is_none(), "{none}");
+        }
+
+        // They are there when asked for, with none open, also when the file is opened again.
+        click(cx, "process-again");
+        assert!(cx.debug_bounds("step-features").is_some());
+        assert_eq!(seen(&view, cx).step, None);
+        let wanted = |w: &Workspace, cx: &App| {
+            let session = w.analysis.read(cx).session();
+            session["reprocessing"] == true
+        };
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        cx.run_until_parked();
+        until(&view, cx, "the file again", |s| {
+            drawn(s) && s.side.is_some()
+        });
+        assert!(view.read_with(cx, |w, cx| wanted(w, cx)));
+        // And at the next start, where the tabs are there before the data.
+        let session = view.read_with(cx, |w, _| w.saved.clone());
+        view.update_in(cx, |w, window, cx| w.bring_back(&session, window, cx));
+        until(&view, cx, "the next start", |s| {
+            drawn(s) && s.side.is_some()
+        });
+        assert!(view.read_with(cx, |w, cx| wanted(w, cx)));
+        // Another file has none of it.
+        let other = folder.join("other.h5ad");
+        processed_file(&other);
+        view.update(cx, |w, cx| w.open_paths(vec![other], cx));
+        until(&view, cx, "another file", |s| drawn(s) && s.side.is_some());
+        assert!(!view.read_with(cx, |w, cx| wanted(w, cx)));
+        click(cx, "process-again");
+        click(cx, "analyse");
+        until(&view, cx, "the analysis", |s| {
+            drawn(s) && s.by.as_deref() == Some("leiden")
+        });
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[gpui::test]

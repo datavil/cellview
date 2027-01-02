@@ -3596,6 +3596,41 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertEqual([(s["kind"], s["shown"]) for s in info["sides"]],
                          [("log-normalised values", True), ("raw counts", False)])
 
+    def test_data_that_were_processed_are_told_by_what_they_have(self):
+        import numpy as np
+        import scipy.sparse as sparse
+
+        def of(*parts, log=True):
+            def change(data):
+                some = np.random.default_rng(0).normal(size=(data.n_obs, 2)).astype(np.float32)
+                if log:
+                    data.X = self.normalised(data.X).log1p()
+                for part in parts:
+                    if part.startswith(("X_", "spatial")):
+                        data.obsm[part] = some
+                    elif part == "graph":
+                        ring = sparse.diags([1.0, 1.0], [1, -1], shape=(data.n_obs,) * 2).tocsr()
+                        data.obsp["connectivities"] = data.obsp["distances"] = ring.astype(np.float32)
+                    else:
+                        data.obs[part] = ["same" if part == "cell_type_one" else f"c{i % 3}" for i in range(data.n_obs)]
+            return change
+
+        for number, (change, said) in enumerate((
+            (of("X_pca", "X_umap", "X_tsne", "graph", "leiden", "cell_type_lvl1"),
+             ["UMAP", "t-SNE", "PCA", "clusters", "cell types", "neighbours", "log values"]),
+            (of("X_umap", "celltype", log=False), ["UMAP", "cell types"]),
+            (of("X_pca", "graph"), ["PCA", "neighbours", "log values"]),
+            # What was measured, or is of another kind, is no analysis.
+            (of(), []), (of("leiden", "graph"), []), (of("X_umap"), []), (of("spatial", "leiden"), []),
+            (of("X_umap", "sample", "cluster_size", "cell_type_one"), []),
+        )):
+            with self.subTest(said=said, number=number):
+                name = f"processed_{number}"
+                info = self.made_of_sample(name, change, cells=300)[1]
+                self.assertEqual(info["processed"], said)
+                self.engine.post("close", data=name)
+        self.assertEqual(self.opened["processed"], [])
+
     @classmethod
     def with_counts_in_raw(cls, data):
         """As many keep it: counts of all genes in .raw, and logarithms of some in X."""

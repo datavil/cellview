@@ -45,6 +45,9 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   selection, dimensionality reduction, neighbours and UMAP, and clustering. Each says how it is set or what came of
   it, and is ticked once it was run. Press one for its settings and for what they are judged by. Change one, and it is
   marked with those after it that will be run again. The plots are apart from them, as icons in the bar under the view (a menu where that is narrow), and are adjusted at the right as any other. What was done can be read under Report there: the code, the plan, the data, the methods in words and what the last run changed.
+- **Data that are processed already** have no steps to do. If a file comes with a map (UMAP, t-SNE or PCA) and with
+  clusters, cell types or a graph of neighbours, the list is replaced by “Already processed” and what was found in the
+  file, and you can go on with Downstream analysis. “Process again…” shows the steps, for an analysis of your own.
 - **What a button does** is said while the pointer rests on it, and so is what each setting changes.
 - **Filtering** is about which cells to keep, and where a file without a map
   opens. The cutoffs for genes and mitochondrial RNA are lines to drag over what they cut. While you do, the

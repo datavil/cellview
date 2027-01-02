@@ -6,6 +6,8 @@
   the code of the Python script, runs without cellview and ends with the plot. Notebook under Report shows the steps so.
 - **Work on .raw**: if a file keeps other genes or values in `.raw`, such as the counts of all genes, press `.raw` under
   its name to analyse those, and X to go back. Each keeps its own analysis.
+- **Processed data are taken as they are**: a file that comes with a map and clusters says “Already processed”, and what
+  it has, instead of listing every step as still to do. “Process again…” shows the steps.
 - **Split maps keep every panel** when a group is lit: one with none of the group shows its cells in grey,
   instead of being left out. The grey of a panel is now that of its own cells only.
 - **Files have an icon in Finder**: cpx and h5ad files show cellview's mark on a sheet of paper, clear in a list too. An

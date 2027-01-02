@@ -124,6 +124,10 @@ SAMPLES = "sample|donor|patient|subject|individual|mouse|animal|replicate|batch|
 # What a column of clusters is likely called, and the words that make one of either a measurement,
 # as in cluster_size or donor_age.
 CLUSTERS = "clust|leiden|louvain|snn_res|phenograph|cell.?type|annotation"
+# Those of them that say what the cells are.
+TYPES = "cell.?type|annotation"
+# What an analysis makes to lay the cells out, and what people call it.
+LAID = {"x_umap": "UMAP", "x_tsne": "t-SNE", "x_pca": "PCA"}
 # What says something of each cell, so that it is no sample, nor the condition of one.
 OF_CELLS = (CLUSTERS + "|cell.?(class|state|label|name|ontology|cycle)|subclass|lineage|majority.?voting|"
             r"predicted.?(label|doublet)|(?<![a-z])(doublets?|singlets?|layer|domain)(?![a-z])|"
@@ -2026,6 +2030,32 @@ class Dataset:
                 out.append({"name": name, "kind": "numbers"})
         return out
 
+    def processed(self) -> list[str]:
+        """What the file has that an analysis makes, if it was analysed elsewhere: the cells laid out, and
+        their neighbours or groups. By what is in it alone, and nothing of a subset, which is there to
+        be analysed."""
+        if self.subset is not None:
+            return []
+        schema = self.raw.schema()
+        there = {e["name"].lower() for e in schema["embeddings"] if e["axis"] == "cells" and (e["width"] or 0) >= 2}
+        laid = [said for name, said in LAID.items() if name in there]
+        groups = set()
+        for column in schema["cells"]["columns"]:
+            name = in_words(column["name"])
+            if (column["dtype"] not in ("Enum", "Categorical", "String") or not re.search(CLUSTERS, name)
+                    or re.search(MEASURED, name)):
+                continue
+            count = column.get("n_categories") or self.raw.pull(column["name"]).n_unique()
+            if 1 < count <= MAX_GROUPS:
+                groups.add("cell types" if re.search(TYPES, name) else "clusters")
+        found = sorted(groups, reverse=True)
+        if any(g["name"] == "connectivities" for g in schema["graphs"]):
+            found.append("neighbours")
+        if not laid or not found:
+            return []
+        log = self._start_layer()
+        return [*laid, *found, *(["log values"] if log and log not in self.unsure else [])]
+
     def maps(self) -> list[str]:
         """What the cells can be drawn on."""
         embeddings = [
@@ -2054,6 +2084,7 @@ class Dataset:
             "subset": self.subset,
             "subsets": self.subsets(),
             "sides": self.sides,
+            "processed": self.processed(),
             "genes_read": self.raw.count_features(),
             # The most variable first, as they are suggested.
             "genes": self.by_variance or self.genes,

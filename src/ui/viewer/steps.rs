@@ -71,14 +71,14 @@ impl Viewer {
         self.parts.extend(step);
     }
 
-    /// The step to begin with: the first there is, as long as nothing was run.
+    /// The step to begin with: the first there is, as long as nothing was run, here or before.
     pub(super) fn first_step(info: &Info) -> Option<Part> {
         let first = if info.has_counts {
             Part::Filtering
         } else {
             Part::Features
         };
-        (!info.analysed).then_some(first)
+        (!info.analysed && info.processed.is_empty()).then_some(first)
     }
 
     /// What the settings of a step are judged by: a page of its own, or else a plot.
@@ -133,8 +133,57 @@ impl Viewer {
         made.or(maps.first()).cloned().unwrap_or_default()
     }
 
+    /// Whether the data are processed already and nothing was asked of the steps, so that these
+    /// are not listed as if they were still to do.
+    fn is_processed(&self, info: &Info) -> bool {
+        let touched = info.analysed || info.can_bring_back || self.params != info.params;
+        !info.processed.is_empty() && !touched && !self.reprocessing
+    }
+
+    /// What the file has of an analysis, in the place of the steps, and the way to them.
+    fn processed_part(&self, info: &Info, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .debug_selector(|| "processed".into())
+            .flex()
+            .gap(px(11.))
+            .pt(px(4.))
+            .child(circle(Mark::Done))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme::ink())
+                            .child("Already processed"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .line_height(px(14.))
+                            .text_color(theme::muted())
+                            .child(info.processed.join(" · ")),
+                    )
+                    .child(div().pt(px(8.)).flex().child(
+                        secondary("process-again", "Process again…", "Show the steps").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.reprocessing = true;
+                                cx.notify();
+                            }),
+                        ),
+                    )),
+            )
+            .into_any_element()
+    }
+
     /// The steps, and what runs them.
     pub(super) fn steps(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        if self.is_processed(info) {
+            return vec![self.processed_part(info, cx)];
+        }
         let marks = marks(&self.params, info.analysed.then_some(&info.params));
         let there: Vec<_> = STEPS
             .into_iter()

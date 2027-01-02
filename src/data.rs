@@ -28,6 +28,9 @@ pub struct Info {
     /// X and .raw, where the file has both and one can be turned to the other.
     #[serde(default)]
     pub sides: Vec<Side>,
+    /// What the file has that an analysis makes, if it was analysed elsewhere.
+    #[serde(default)]
+    pub processed: Vec<String>,
     /// Genes in the file.
     pub genes_read: usize,
     /// The most variable first, once the engine ranked them.
