@@ -162,14 +162,36 @@ pub fn set_sidebar(shown: bool) {
 
 /// How wide the panel is, as dragged by the divider. Shared by every tab.
 pub const SIDE_WIDTH: f32 = 320.0;
+#[cfg(not(test))]
 static SIDE: AtomicU32 = AtomicU32::new(SIDE_WIDTH.to_bits());
 
+#[cfg(test)]
+thread_local! {
+    static SIDE: AtomicU32 = const { AtomicU32::new(SIDE_WIDTH.to_bits()) };
+}
+
+#[cfg(not(test))]
 pub fn side_width() -> f32 {
     f32::from_bits(SIDE.load(Ordering::Relaxed))
 }
 
+#[cfg(not(test))]
+fn store_side(bits: u32) {
+    SIDE.store(bits, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub fn side_width() -> f32 {
+    SIDE.with(|d| f32::from_bits(d.load(Ordering::Relaxed)))
+}
+
+#[cfg(test)]
+fn store_side(bits: u32) {
+    SIDE.with(|d| d.store(bits, Ordering::Relaxed));
+}
+
 pub fn set_side_width(w: f32) {
-    SIDE.store(w.clamp(SIDE_WIDTH, 640.0).to_bits(), Ordering::Relaxed);
+    store_side(w.clamp(SIDE_WIDTH, 640.0).to_bits());
 }
 
 const fn hsla(h: f32, s: f32, l: f32, a: f32) -> Hsla {

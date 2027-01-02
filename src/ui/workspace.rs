@@ -19,7 +19,7 @@ use crate::theme;
 use crate::ui::dataset::{origin_name, shown_in, Dataset};
 use crate::ui::parts::{clip, swallow, tip};
 use crate::ui::viewer::grid::JUDGED_BY;
-use crate::ui::viewer::Viewer;
+use crate::ui::viewer::{side_width, Viewer};
 
 actions!(
     cellview,
@@ -1001,7 +1001,7 @@ impl Workspace {
         let front = self.active();
         let panel = front.read(cx).has_panel();
         let menus = front.update(cx, |tab, cx| tab.toolbar(cx).into_any_element());
-        let side = if panel { theme::side_width() } else { 0. };
+        let side = if panel { side_width(window) } else { 0. };
         // What is open is said here only while the panel, which says it too, is hidden.
         let roomy = !panel && f32::from(window.viewport_size().width) > 640.;
         let origin = self.set.read(cx).known().origin.as_ref();
@@ -2666,6 +2666,77 @@ mod tests {
         assert!(after.width > before.width && after.height < before.height);
         cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
         until(&view, cx, "the plot as it was", |s| s.picture == named);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn the_view_keeps_its_room_between_the_panels(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("room");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1700.), px(800.)));
+        view.update(cx, |w, cx| {
+            settings::change(cx, |s| s.labels = true);
+            w.open_paths(vec![data.clone()], cx)
+        });
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 2);
+        let widen = |cx: &mut VisualTestContext, to: f32| {
+            let from = cx.debug_bounds("divider").unwrap().center();
+            let to = point(px(to), from.y);
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let resize = |cx: &mut VisualTestContext, width: f32| {
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.run_until_parked();
+        };
+        let stage = |cx: &mut VisualTestContext| cx.debug_bounds("stage").unwrap();
+        widen(cx, 640.);
+        assert_eq!(stage(cx).left(), px(641.));
+
+        // A smaller window takes it from the panel, so that every button stays in reach.
+        for width in [1300., 1040., 980.] {
+            resize(cx, width);
+            let now = stage(cx);
+            assert_eq!(now.size.width, px(359.), "at {width}");
+            assert_eq!(
+                cx.debug_bounds("analysis").unwrap().left() + px(1.),
+                now.left()
+            );
+            for button in ["labels", "arrows", "bar"] {
+                let at = cx.debug_bounds(button).unwrap();
+                assert!(
+                    at.left() >= now.left() && at.right() <= now.right(),
+                    "{button}"
+                );
+            }
+            let before = until(&view, cx, "the plot", |s| s.picture.is_some()).picture;
+            click(cx, "labels");
+            until(&view, cx, "a press that is heard", |s| s.picture != before);
+        }
+        // So does the other panel once it is brought back.
+        resize(cx, 1040.);
+        click(cx, "sidebar-toggle");
+        assert_eq!(stage(cx).left(), px(641.));
+        click(cx, "sidebar-toggle");
+        assert_eq!(stage(cx).size.width, px(359.));
+        // With room again it is as wide as it was made, and no wider than it was seen.
+        resize(cx, 1700.);
+        assert_eq!(stage(cx).left(), px(641.));
+        resize(cx, 1040.);
+        widen(cx, 600.);
+        assert_eq!(stage(cx).size.width, px(359.));
+        resize(cx, 1700.);
+        assert_eq!(stage(cx).left(), px(381.));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

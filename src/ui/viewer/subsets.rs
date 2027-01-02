@@ -394,7 +394,7 @@ impl Viewer {
             .debug_selector(|| "making-subset".into())
             .absolute()
             .top(making.top)
-            .left(px(theme::side_width() + 10.))
+            .left(px(self.panel_width + 10.))
             .w(px(CARD))
             .p(px(16.))
             .flex()

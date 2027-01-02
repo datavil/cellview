@@ -12,6 +12,8 @@
   in the panel, turns it off. Names on cells is no longer offered there.
 - **Names on cells**, over a plot, now works also where the names were turned off in the panel: one press brings them
   back.
+- **The plot keeps its room** in a smaller window: the left panel, if it was made wider, gives way. Before, with the
+  settings of the plot open, it left a strip with the buttons out of reach.
 - **Suggest cell types** is grey for spots of a tissue, and says why, instead of failing once a tissue is chosen.
 - The spatial plot has its name and an icon of its own.
 - **Errors can be copied**: Copy beside one takes its whole text, for a question or a report.

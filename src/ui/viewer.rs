@@ -89,6 +89,8 @@ const NAMES: &str = "names";
 /// How wide the list beside the analysis is, with the plots it is judged by.
 /// How wide the panel is that adjusts the plot.
 const SIDEBAR: f32 = 300.;
+/// The least width of the view: what the smallest window has beside both panels.
+const NARROWEST: f32 = 359.;
 const BELOW: f32 = 56.;
 const ASIDE: f32 = 22.;
 /// How much sharper than the screen a plot magnified this much is drawn. In steps, so a turn
@@ -100,6 +102,14 @@ fn sharpness(zoom: f32) -> f32 {
         return 1.;
     }
     2f32.powf(((zoom.log2() * 2.).floor() + 2.) / 2.)
+}
+
+/// How wide the panel at the left is in a window: as wide as it was dragged, where that leaves room
+/// for the view beside it and the panel at the right.
+pub fn side_width(window: &Window) -> f32 {
+    let list = if theme::sidebar() { SIDEBAR } else { 0. };
+    let most = f32::from(window.viewport_size().width) - list - NARROWEST - 1.;
+    theme::side_width().min(most).max(theme::SIDE_WIDTH)
 }
 
 /// How far a plot is made smaller: to half its size.
@@ -350,6 +360,8 @@ pub struct Viewer {
     refused: Option<(String, SharedString)>,
     /// How tall the pills under the plot are, with the dots of the pages.
     pills: Rc<Cell<Pixels>>,
+    /// How wide the panel at the left is in this window.
+    panel_width: f32,
     /// Where the plot was last painted.
     painted: Rc<Cell<Bounds<Pixels>>>,
     zoom: f32,
@@ -536,6 +548,7 @@ impl Viewer {
             closing_in: None,
             refused: None,
             pills: Rc::default(),
+            panel_width: theme::SIDE_WIDTH,
             painted: Rc::default(),
             zoom: 1.,
             pan: Point::default(),
@@ -1794,7 +1807,7 @@ impl Viewer {
     /// How much of the window is left of the view: the panel and its line.
     fn aside(&self) -> f32 {
         if self.has_panel() {
-            theme::side_width() + 1.
+            self.panel_width + 1.
         } else {
             0.
         }
@@ -2086,6 +2099,8 @@ impl Viewer {
     fn on_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.resizing {
             theme::set_side_width(f32::from(e.position.x));
+            // Not wider than is seen, or it would jump once the window is larger.
+            theme::set_side_width(side_width(window));
             return cx.notify();
         }
         if self.sizing.is_some() {
@@ -3053,7 +3068,7 @@ impl Viewer {
                     .id("source")
                     // gpui ends a long name with dots only where it is told the width: that of
                     // the panel without its edges and the logo.
-                    .w(px(theme::side_width() - 82.))
+                    .w(px(self.panel_width - 82.))
                     .truncate()
                     .text_size(px(14.))
                     .line_height(px(18.))
@@ -3329,7 +3344,7 @@ impl Viewer {
         }
         Some(
             div()
-                .w(px(theme::side_width() - 40.))
+                .w(px(self.panel_width - 40.))
                 .flex()
                 .flex_col()
                 .gap(px(4.))
@@ -4371,7 +4386,7 @@ impl Viewer {
             None => vec![self.examples(cx)],
         };
         let status = self.status(cx);
-        let inner = theme::side_width() - 40.;
+        let inner = self.panel_width - 40.;
         div()
             .id("side")
             .flex()
@@ -4379,7 +4394,7 @@ impl Viewer {
             .flex_none()
             .gap(px(16.))
             .pt(px(20.))
-            .w(px(theme::side_width()))
+            .w(px(self.panel_width))
             .h_full()
             .bg(theme::surface())
             .child(self.masthead(cx))
@@ -5900,6 +5915,7 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.panel_width = side_width(window);
         self.keep_up(window, cx);
         self.keep_preview(window, cx);
         let mut focused = self.input.read(cx).focus_handle(cx).is_focused(window);
