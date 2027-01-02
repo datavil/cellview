@@ -159,6 +159,9 @@ Every file says at its head what it is for. Beyond that:
   the window asks for a picture of that size (`shaped`). In one plot with several panels (split, or genes side by side)
   the engine finds the size, by `shaped` there, as only it can measure what is around them. Where each plot is comes from `cells_of_grid`, which measures it
   in the drawing if legends are shared.
+- Genes hidden from plots are `hidden` in `Dataset`, kept with the look of the file, and go along with each plot that
+  chooses its genes (`picks_genes`). In the engine they are left out after all is ranked, by functions the script has too.
+  The kinds suggested are `SELDOM_WANTED`. A new plot that chooses genes has to call `_note_genes`.
 - The picture of a whole plot is at most `LARGEST` pixels; beyond that `look_closer` draws
   the part in sight from the op `shapes`. `assets/fonts/LiberationSans` are ggrust's fonts, so
   its text is the same: update them with ggrust.

@@ -17,9 +17,10 @@ use gpui::{
 use serde_json::{json, Map, Value};
 
 use crate::data::{
-    drawn_key, embedding_label, is_tissue, palette_key, search, suggest, thousands, Column, Group,
-    Hit, Info, Kind, Knob, Look, MarkerSet, NotebookCell, Opt, OptKind, Params, Plan, Section,
-    Shelf, Sketch, Suggested, Tip, Tips, View, FLAVORS, KINDS, METRICS, TESTS,
+    drawn_key, embedding_label, is_tissue, palette_key, search, suggest, thousands, Column,
+    GeneKind, Group, Hiding, Hit, Info, Kind, Knob, Look, MarkerSet, NotebookCell, Opt, OptKind,
+    Params, Plan, Section, Shelf, Sketch, Suggested, Tip, Tips, View, FLAVORS, KINDS, METRICS,
+    TESTS,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -45,6 +46,7 @@ mod combining;
 mod compare;
 mod export;
 pub mod grid;
+mod hiding;
 mod methods;
 mod pages;
 mod picking;
@@ -124,6 +126,8 @@ struct Picture {
     squeezed: Option<bool>,
     /// What has to be known to read it, if there is anything.
     about: Option<String>,
+    /// What can be hidden in it, or in each plot of a grid. None where it does not choose its genes.
+    hiding: Vec<Option<Hiding>>,
     key: String,
 }
 
@@ -251,6 +255,7 @@ pub struct Viewer {
     drawn: HashSet<String>,
     suggested: Option<Suggested>,
     passing: Option<usize>,
+    hidden: Arc<Vec<String>>,
     ranked: bool,
     code: Option<String>,
     notebook: Arc<Vec<NotebookCell>>,
@@ -470,6 +475,7 @@ impl Viewer {
             drawn: HashSet::new(),
             suggested: None,
             passing: None,
+            hidden: Arc::default(),
             ranked: false,
             code: None,
             notebook: Arc::default(),
@@ -626,6 +632,7 @@ impl Viewer {
             drawn: self.drawn,
             suggested: self.suggested,
             passing: self.passing,
+            hidden: self.hidden,
             ranked: self.ranked,
             code: self.code,
             notebook: self.notebook,
@@ -1726,7 +1733,8 @@ impl Viewer {
 
     /// The plot as the engine is asked for it.
     fn spec(&self, width: f32, height: f32, scale: f32, cx: &App) -> Value {
-        let mut spec = self.look(cx).spec(width as u32, height as u32, scale);
+        let look = self.look(cx);
+        let mut spec = look.spec(width as u32, height as u32, scale, &self.hidden);
         if self.view == View::Grid {
             spec["panels"] = json!(self.grid_specs(cx));
         }
@@ -2269,7 +2277,7 @@ impl Viewer {
     }
 
     fn save_comparison(&mut self, cx: &mut Context<Self>) {
-        let spec = self.look(cx).spec(1, 1, 1.);
+        let spec = self.look(cx).spec(1, 1, 1., &[]);
         self.save_as("comparison.csv", cx, move |this, path, cx| {
             let with = json!({ "spec": spec, "path": path.to_string_lossy() });
             this.ask_soon("save_comparison", with, cx, |this, r, _| {
@@ -2545,6 +2553,8 @@ fn unpack(mut value: Value) -> anyhow::Result<Unpacked> {
             dark: false,
             squeezed: value["squeezed"].as_bool(),
             about: value["about"].as_str().map(String::from),
+            hiding: serde_json::from_value::<Option<_>>(value["hiding"].take())?
+                .unwrap_or_default(),
             key: String::new(),
         },
         options: serde_json::from_value(value["options"].take())?,
@@ -4552,6 +4562,9 @@ impl Viewer {
                     .into_any_element(),
             );
         }
+        if shelf == Shelf::Plot {
+            parts.extend(self.hidden_genes(cx));
+        }
         let changed = self.changes(true).is_some_and(|t| !t.is_empty());
         // What is drawn stands out from what it is drawn by.
         let name = clip(&name, if changed { 26 } else { 32 });
@@ -5854,7 +5867,7 @@ impl Viewer {
                             .truncate()
                             .text_size(px(10.))
                             .text_color(theme::faint())
-                            .child(match (self.view, &self.chosen) {
+                            .child([self.says_hidden().unwrap_or_default(), match (self.view, &self.chosen) {
                                 (View::Volcano, Some(chosen)) => format!(
                                     "right: higher in {} · left: higher in {} · p-values count every cell as a sample",
                                     clip(chosen, 20),
@@ -5878,7 +5891,7 @@ impl Viewer {
                                 _ => "point at a mark to read it · scroll to zoom · drag to move \
                                       · double-click to reset"
                                     .into(),
-                            }),
+                            }].concat()),
                     )
             })
             .children(self.busy.as_ref().map(|b| self.working(b, cx)))
@@ -6053,6 +6066,7 @@ impl Viewer {
                 .or(self.refused.as_ref().map(|r| &r.1))
                 .map(|e| e.to_string()),
             picture: self.picture.as_ref().map(|p| p.key.clone()),
+            hides: self.says_hidden(),
             hover: self.hover.as_ref().map(|h| h.0.clone()),
             code: self.busy.as_ref().map_or(&self.code, |b| &b.code).clone(),
             params: self.params.clone(),
@@ -6157,6 +6171,8 @@ pub struct Seen {
     pub zoom: f32,
     pub error: Option<String>,
     pub picture: Option<String>,
+    /// What is said of the genes hidden in it.
+    pub hides: Option<String>,
     pub hover: Option<Tip>,
     pub code: Option<String>,
     pub params: Params,

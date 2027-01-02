@@ -738,6 +738,22 @@ impl View {
             )
     }
 
+    /// Whether it chooses the genes it draws or names itself, where the user chose none.
+    pub fn picks_genes(self) -> bool {
+        matches!(
+            self,
+            View::Highest
+                | View::Markers
+                | View::Volcano
+                | View::Conditions
+                | View::Dots
+                | View::Heatmap
+                | View::Matrix
+                | View::Stacked
+                | View::Tracks
+        )
+    }
+
     /// Whether it splits the cells by a column.
     pub fn takes_group(self) -> bool {
         !self.on_cells()
@@ -1143,13 +1159,31 @@ pub struct Look {
     pub tune: Map<String, Value>,
 }
 
+/// What can be hidden in a plot that chooses its genes itself.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Hiding {
+    /// Genes seldom of interest that the data have.
+    pub kinds: Vec<GeneKind>,
+    /// The genes the plot has, and those it would have but for being hidden.
+    pub drawn: Vec<String>,
+    pub left: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct GeneKind {
+    pub name: String,
+    pub genes: Vec<String>,
+}
+
 /// The tests that rank the genes of a group, as Cytoplex and the user call them.
 pub const TESTS: [(&str, &str); 2] = [("wilcoxon", "Wilcoxon"), ("t-test", "t-test")];
 
 impl Look {
     /// The request, with only what this view reads: a change to anything else then
     /// leaves the plot, and the engine's copy of it, as they are.
-    pub fn spec(&self, width: u32, height: u32, scale: f32) -> Value {
+    ///
+    /// `hidden` are the genes left out wherever a plot chooses its genes itself.
+    pub fn spec(&self, width: u32, height: u32, scale: f32, hidden: &[String]) -> Value {
         let mut spec = json!({
             "view": self.view.key(),
             "dark": self.dark,
@@ -1166,6 +1200,10 @@ impl Look {
         }
         if !self.tune.is_empty() {
             put("tune", json!(self.tune));
+        }
+        let chosen = self.view.takes_genes() && !self.genes.is_empty();
+        if self.view.picks_genes() && !chosen && !hidden.is_empty() {
+            put("hidden", json!(hidden));
         }
         match self.view {
             view if view.on_cells() => {
@@ -1855,19 +1893,29 @@ mod tests {
             dark: false,
             tune: Map::new(),
         };
-        assert!(look.spec(10, 10, 1.).get("tune").is_none());
-        let spec = look.spec(10, 10, 1.);
+        assert!(look.spec(10, 10, 1., &[]).get("tune").is_none());
+        let spec = look.spec(10, 10, 1., &[]);
         assert!(spec.get("by").is_none());
         assert_eq!(spec["genes"], json!(["LYZ"]));
         assert_eq!(spec["ramp"], json!("brewer:Blues"));
         assert!(spec.get("palette").is_none());
         look.view = View::Embedding;
-        assert_eq!(look.spec(10, 10, 1.)["by"], json!("LYZ"));
+        assert_eq!(look.spec(10, 10, 1., &[])["by"], json!("LYZ"));
         look.view = View::Blend;
-        let spec = look.spec(10, 10, 1.);
+        let spec = look.spec(10, 10, 1., &[]);
         assert_eq!(spec["embedding"], json!("X_umap"));
         assert_eq!(spec["genes"], json!(["LYZ"]));
         assert!(spec.get("group").is_none() && spec.get("by").is_none());
+
+        // Genes are hidden only where the plot chooses them, and never those the user chose.
+        let hidden = ["LYZ".to_string()];
+        let mut hides = |view, genes: &[&str]| {
+            look.view = view;
+            look.genes = genes.iter().map(|g| g.to_string()).collect();
+            look.spec(10, 10, 1., &hidden).get("hidden").is_some()
+        };
+        assert!(hides(View::Highest, &["LYZ"]) && hides(View::Dots, &[]));
+        assert!(!hides(View::Dots, &["LYZ"]) && !hides(View::Embedding, &[]));
     }
 
     #[test]

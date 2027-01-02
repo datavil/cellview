@@ -723,6 +723,7 @@ impl Workspace {
             "analysis": self.analysis.read(cx).session(),
             "analysing": self.analysing,
             "params": known.info.as_ref().map(|_| &known.params),
+            "hidden": *known.hidden,
             "window": self.frame,
         });
         if now == self.saved {
@@ -806,6 +807,9 @@ impl Workspace {
                 // Those of the last analysis are there already. These may have been changed since.
                 if let Ok(params) = serde_json::from_value(look["params"].clone()) {
                     self.set.update(cx, |set, cx| set.set_params(params, cx));
+                }
+                if let Ok(hidden) = serde_json::from_value::<Vec<String>>(look["hidden"].clone()) {
+                    self.set.update(cx, |set, cx| set.hide(&hidden, true, cx));
                 }
             }
             None => {
@@ -2411,6 +2415,52 @@ mod tests {
             assert_eq!(seen(&view, cx).tune["y_to"], meant);
         }
         until(&view, cx, "the axis", |_| true);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
+    fn genes_are_hidden_from_plots_and_stay_so_with_the_file(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("hidden");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (data, other) = (folder.join("cells.h5ad"), folder.join("other.h5ad"));
+        for to in [&data, &other] {
+            std::fs::copy("samples/pbmc3k.h5ad", to).unwrap();
+        }
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        click(cx, "tab-0");
+        click(cx, "view-highest");
+        let plain = until(&view, cx, "the plot", |s| s.view == View::Highest);
+        assert!(cx.debug_bounds("hidden-genes").is_some());
+        assert_eq!(plain.hides, None);
+
+        // A kind with one press, and a gene of the plot with another.
+        click(cx, "hide-kind-1");
+        let now = until(&view, cx, "no ribosomal", |s| s.picture != plain.picture);
+        assert!(now.hides.unwrap().contains("genes hidden"));
+        click(cx, "hide-B2M");
+        let both = until(&view, cx, "no B2M", |s| s.picture != now.picture);
+        assert!(cx.debug_bounds("unhide-B2M").is_some());
+
+        // It is kept with the file, and another file has none of it.
+        view.update(cx, |w, cx| w.open_paths(vec![other], cx));
+        let fresh = until(&view, cx, "the other", |s| s.passing.is_some());
+        assert!(!fresh.picture.unwrap_or_default().contains("hidden"));
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        let again = until(&view, cx, "the first", |s| s.hides.is_some());
+        assert_eq!(again.hides, both.hides);
+
+        // Brought back, the plot is the one it was.
+        click(cx, "unhide-B2M");
+        until(&view, cx, "B2M", |s| s.picture != again.picture);
+        click(cx, "hide-kind-1");
+        let back = until(&view, cx, "all of them", |s| s.hides.is_none());
+        assert!(!back.picture.unwrap().contains("hidden"));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

@@ -168,6 +168,11 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   The quality control plots have their colours there too; the highest expressed genes also take a palette.
   What is on or off, such as the outline of the cells, contours, points or a box, also has an icon over the plot.
   They are on five small tabs, Plot, Scales, Labels, Style and Code; a dot marks those you changed.
+- **Hide genes** that say little, under Hidden genes in the Adjust panel of a plot that chooses its genes itself: the
+  highest expressed, the plots of markers and the names of a volcano. Mitochondrial and ribosomal genes, MALAT1 and NEAT1
+  go by kind, any other gene by a press on its name, and a press brings them back. The next in rank take their
+  place, and the line over the plot says how many are hidden. Only plots change: shares stay those of all counts, tests
+  and tables keep every gene, and genes you chose are always drawn. It is kept with the file and is in its script.
 - **Size.** A plot fills the view, or has the size you give it: drag its lower right corner, or
   type a width and a height in the panel. Saved pictures and the script have that size.
 - **Type the rest.** Under “Code” in that panel, write any argument of the plot

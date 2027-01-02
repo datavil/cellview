@@ -20,6 +20,9 @@
 - **Progress says what is being done**: the step of the analysis by its name in the panel, and how long it has taken.
   Where the work is counted, as in a download, it has a percentage, and the time left once the speed has settled.
   The analysis has no percentage any more: it stood at 97% for most of a run.
+- **Hide genes from plots**: mitochondrial and ribosomal genes, MALAT1 and NEAT1, or any gene in the plot, with a press
+  under Hidden genes in the Adjust panel. The next genes in rank take their place in the highest expressed, the plots of
+  markers and the names of a volcano. Genes you chose stay, and no number of the analysis changes.
 - **More to adjust in the quality control plots**: the fill, outline, smoothing, box and quartile lines of cell quality;
   the palette, or one fill, and the boxes and outliers of the highest expressed genes; the two colours of the variable
   genes; the colour, line and numbers of the PCA elbow.

@@ -1362,6 +1362,126 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
                 other = self.engine.ask("plot", spec=spec(view, genes=["CST3"], **{option: key}))
                 self.assertNotEqual(plain, other["png"])
 
+    def test_genes_are_hidden_from_plots_and_from_nothing_else(self):
+        import anndata
+        import numpy as np
+
+        # Those of a kind are suggested as the data have them. A kinase is no ribosomal gene.
+        plain = self.engine.ask("plot", spec=spec("highest"))
+        kinds = {kind["name"]: kind["genes"] for kind in plain["hiding"][0]["kinds"]}
+        self.assertEqual(list(kinds), ["Mitochondrial", "Ribosomal", "MALAT1, NEAT1"])
+        self.assertTrue(all(gene.startswith("MT-") for gene in kinds["Mitochondrial"]))
+        self.assertLessEqual({"RPS6", "RPL13A", "RPLP0", "RPSA", "RPS4Y1", "RPL36AL"}, set(kinds["Ribosomal"]))
+        self.assertFalse({"RPS6KA1", "RPS6KB2", "RPS19BP1", "MRPL20"} & set(kinds["Ribosomal"]))
+
+        # The next in rank take their place, with the shares of all counts that they had.
+        hidden = [gene for genes in kinds.values() for gene in genes]
+        counts = anndata.read_h5ad(SAMPLE)
+        names = counts.var_names.to_numpy()
+        shares = 100 * counts.X.toarray() / counts.X.sum(1).A1[:, None]
+        order = names[np.argsort(-shares.mean(0), kind="stable")].tolist()
+        drawn = self.engine.ask("plot", spec=spec("highest", hidden=hidden))
+        told = drawn["hiding"][0]
+        kept = [gene for gene in order if gene not in hidden][:20]
+        self.assertEqual(told["drawn"], kept)
+        self.assertEqual(told["left"], [g for g in order[:order.index(kept[-1])] if g in hidden])
+        self.assertEqual(plain["hiding"][0]["drawn"], order[:20])
+        self.assertEqual(plain["hiding"][0]["left"], [])
+        box = next(layer for layer in drawn["tooltips"] if len(layer["targets"]["x"]) == 20)
+        said = {line["label"]: line for line in box["lines"]}
+        medians = {float(v) for v in said["Median"]["values"]}
+        for median in np.median(shares[:, [names.tolist().index(g) for g in kept]], axis=0):
+            self.assertLess(min(abs(v - median) for v in medians), 0.01)
+
+        # Plots of markers go on with the next, and no number of the analysis is another.
+        before = self.engine.ask("markers", column="leiden")
+        for view in ("markers", "dotplot", "heatmap", "matrix", "stacked", "tracks", "volcano"):
+            with self.subTest(view=view):
+                first = self.engine.ask("plot", spec=spec(view))
+                chosen = first["hiding"][0]["drawn"]
+                out = [chosen[0], chosen[-1]]
+                then = self.engine.ask("plot", spec=spec(view, hidden=out))
+                told = then["hiding"][0]
+                self.assertEqual(set(told["left"]), set(out))
+                self.assertFalse(set(told["drawn"]) & set(out))
+                self.assertLessEqual(set(chosen) - set(out), set(told["drawn"]))
+                self.assertGreater(len(set(told["drawn"]) - set(chosen)), 0)
+                self.assertNotEqual(first["png"], then["png"])
+        self.assertEqual(self.engine.ask("markers", column="leiden"), before)
+        # The points of a volcano plot stay where they are, also of genes without a name.
+        gene = self.engine.ask("plot", spec=spec("volcano"))["hiding"][0]["drawn"][0]
+        layers = [self.engine.ask("plot", spec=spec("volcano", hidden=some))["tooltips"][0]["targets"]
+                  for some in ([], [gene])]
+        self.assertEqual(*layers)
+        # With all that could be named hidden it is drawn without names.
+        every = spec("volcano", tune={"logfoldchange_threshold": 8.0, "top_n": 60}, hidden=[])
+        while more := self.engine.ask("plot", spec=every)["hiding"][0]["drawn"]:
+            every["hidden"] = every["hidden"] + more
+        self.assertTrue(every["hidden"])
+
+        # Genes that were chosen are drawn whatever is hidden, and a grid says it for each plot.
+        given = spec("dotplot", genes=["CST3", "NKG7"])
+        both = self.engine.ask("plot", spec={**given, "hidden": ["CST3"]})
+        self.assertEqual(both["png"], self.engine.ask("plot", spec=given)["png"])
+        self.assertEqual(both["hiding"], [None])
+        grid = self.engine.ask("plot", spec=spec("grid", panels=[
+            spec("highest", hidden=["MALAT1"]), spec("embedding")]))
+        self.assertEqual(grid["hiding"][0]["left"], ["MALAT1"])
+        self.assertIsNone(grid["hiding"][1])
+
+    def test_genes_of_a_mouse_are_hidden_by_their_names(self):
+        import anndata
+
+        data = anndata.read_h5ad(SAMPLE)[:300].copy()
+        data.var["gene_symbols"] = [
+            g.lower() if g.startswith("MT-") else g.capitalize() for g in data.var_names]
+        data.var_names = [f"ENSMUSG{i:011}" for i in range(data.n_vars)]
+        path = Path(self.folder.name) / "mouse-hidden.h5ad"
+        data.write_h5ad(path)
+        self.engine.ask("open", data="mh", path=str(path))
+        told = self.engine.ask("plot", data="mh", spec=spec("highest"))["hiding"][0]
+        kinds = {kind["name"]: kind["genes"] for kind in told["kinds"]}
+        self.assertEqual(list(kinds), ["Mitochondrial", "Ribosomal", "Malat1, Neat1"])
+        self.assertIn("Rpl13a", kinds["Ribosomal"])
+        self.assertEqual(told["drawn"][0], "Malat1")
+        told = self.engine.ask("plot", data="mh", spec=spec(
+            "highest", hidden=["Malat1", *kinds["Ribosomal"]]))["hiding"][0]
+        self.assertEqual(len(told["drawn"]), 20)
+        self.assertFalse({"Malat1", *kinds["Ribosomal"]} & set(told["drawn"]))
+
+    def test_the_script_hides_the_same_genes(self):
+        folder = Path(self.folder.name) / "hidden"
+        folder.mkdir()
+        want, head, lines = [], "", []
+        for view in ("highest", "markers", "dotplot", "volcano"):
+            first = self.engine.ask("plot", spec=spec(view))["hiding"][0]["drawn"]
+            of = spec(view, hidden=first[:3])
+            want.append(sorted(self.engine.ask("plot", spec=of)["hiding"][0]["drawn"]))
+            self.engine.ask("save_script", spec=of, path=str(folder / "one.py"))
+            text = (folder / "one.py").read_text()
+            # The analysis is the same in each, and is made once. The functions are those of each.
+            start = text.index("atlas = cp.scan(")
+            at = text.index("# Left out of the plots only")
+            self.assertEqual(text.count("def named("), int(view != "volcano"))
+            lines.append(text[:start] + ("" if head else text[start:at]) + text[at:])
+            head = head or text[start:at]
+            lines.append({
+                "highest": 'found = plot.props()["data"]["variable"].unique()',
+                "volcano": 'found = names_of(plot).props()["data"]["variable"]',
+                "dotplot": "found = [g for some in genes.values() for g in some]",
+                "markers": 'names = ranking.uns["rank_genes_groups"]["names"]\n'
+                           "found = {g for group in names.dtype.names for g in names[group][:10]}",
+            }[view] + "\nprint(json.dumps(sorted(found)))")
+        (folder / "all.py").write_text("import json\n" + "\n".join(lines))
+        run = subprocess.run([sys.executable, "all.py"], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        got = [json.loads(line) for line in run.stdout.splitlines() if line.startswith("[")]
+        # The script has the cells after filtering, where the order of the highest can differ.
+        self.assertEqual(got[1:], want[1:])
+        self.assertEqual(len(got[0]), 20)
+        self.engine.ask("save_script", spec=of, path=str(folder / "one.ipynb"))
+        self.assertIn("## Hidden genes", (folder / "one.ipynb").read_text())
+
     def test_the_highest_expressed_take_any_palette_however_many_they_are(self):
         # This one has fewer colours than there are genes, and refuses more.
         drawn = [self.engine.ask("plot", spec=spec("highest", palette=p, tune={"n": 60}))["png"]

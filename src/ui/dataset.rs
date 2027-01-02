@@ -146,6 +146,8 @@ pub struct Known {
     /// How it would run, and what the data are made of.
     pub plan: Option<Arc<Plan>>,
     pub sketch: Option<Arc<Sketch>>,
+    /// Genes left out of the plots that choose theirs, and of nothing else.
+    pub hidden: Arc<Vec<String>>,
     /// Whether the genes were put in order for these data.
     pub ranked: bool,
 }
@@ -639,6 +641,17 @@ impl Dataset {
             self.known.params = params;
             self.look_ahead(cx);
         }
+        cx.notify();
+    }
+
+    /// Hides genes from the plots that choose theirs, or brings them back.
+    pub fn hide(&mut self, genes: &[String], hide: bool, cx: &mut Context<Self>) {
+        let mut hidden = self.known.hidden.to_vec();
+        hidden.retain(|gene| !genes.contains(gene));
+        if hide {
+            hidden.extend_from_slice(genes);
+        }
+        self.known.hidden = Arc::new(hidden);
         cx.notify();
     }
 

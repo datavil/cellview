@@ -157,7 +157,7 @@ impl Viewer {
                 let own = (look.own_palette.clone(), look.own_ramp.clone());
                 look.palette = look.palette.map(|_| own.0.unwrap_or(s.palette.clone()));
                 look.ramp = look.ramp.map(|_| own.1.unwrap_or(s.ramp.clone()));
-                look.spec(0, 0, 1.)
+                look.spec(0, 0, 1., &self.hidden)
             })
             .collect()
     }

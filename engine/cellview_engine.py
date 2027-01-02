@@ -34,6 +34,7 @@ import re
 import shutil
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import traceback
@@ -144,6 +145,11 @@ TSNE = "X_tsne"
 # How long to wait, in seconds, for another window to let go of a file. One that was just closed
 # may still be drawing a plot.
 WAIT = 3
+# Genes that are often among the first of a plot and seldom of interest, by what their names are. The
+# ribosomal ones are those of the ribosome itself: RPS6KA1, by its name near them, is a kinase.
+SELDOM_WANTED = (("Mitochondrial", r"(MT|mt|Mt)-.+"),
+                 ("Ribosomal", r"(?i:RP[SL](A|P\d|\d+[AXYL]{0,2}\d*))"),
+                 (None, r"(?i:MALAT1|NEAT1)"))
 # More groups than this are not a grouping anyone reads from a legend.
 MAX_GROUPS = 100
 
@@ -589,6 +595,9 @@ class Dataset:
         self.themes: dict[str, dict] = {}
         # How large the points of each are, as many cells get smaller ones.
         self.points: dict[str, float | None] = {}
+        # The genes a plot chose itself, and those it left out as they are hidden.
+        self.chose: dict[str, tuple[list[str], list[str]]] = {}
+        self.by_share: list[str] | None = None
         # What `sound` found, by the plot.
         self.sounded: OrderedDict[str, tuple[dict, dict]] = OrderedDict()
         self.ranked: dict[tuple, object] = {}
@@ -1195,6 +1204,7 @@ class Dataset:
         self.sounded.clear()
         self.themes.clear()
         self.points.clear()
+        self.chose.clear()
         self.ranked.clear()
         self.told_of.clear()
         self.columns_seen.clear()
@@ -3064,6 +3074,60 @@ class Dataset:
             self.ranked[key] = rank(self.read_from(tune), group, test, self.tested(group))
         return self.ranked[key]
 
+    def seldom_wanted(self) -> list[dict]:
+        """The genes to suggest for hiding, by kind, of those that are in the data."""
+        out = []
+        for name, form in SELDOM_WANTED:
+            if genes := [gene for gene in self.genes if re.fullmatch(form, gene)]:
+                if name is None:
+                    genes.sort()
+                out.append({"name": name or ", ".join(genes), "genes": genes})
+        return out
+
+    def hiding(self, key: str) -> dict | None:
+        """What can be hidden in a plot that chooses its genes itself, the genes it has, and those it
+        would have but for being hidden."""
+        if key not in self.chose:
+            return None
+        drawn, left = self.chose[key]
+        return {"kinds": self.seldom_wanted(), "drawn": drawn, "left": left}
+
+    def _note_genes(self, spec: dict, orders: list[list[str]], most: int) -> None:
+        """Remembers the genes a plot has: the first `most` of each of the orders it takes them from."""
+        hidden = set(spec.get("hidden") or [])
+        drawn, left = {}, {}
+        for order in orders:
+            kept = 0
+            for gene in order:
+                if kept == most:
+                    break
+                kept += gene not in hidden
+                (left if gene in hidden else drawn)[gene] = None
+        self.chose[self.key_of(spec)] = (list(drawn), list(left))
+
+    def _most_expressed(self) -> list[str]:
+        """The genes by their share of the counts. Kept, as only another file changes it."""
+        if self.by_share is None:
+            self.by_share = by_share(self.raw.with_default_layer(self.counts))
+        return self.by_share
+
+    def _named_in(self, spec: dict, draw, more: dict):
+        """A volcano plot, with names only at genes that are not hidden."""
+        hidden, most = spec.get("hidden") or [], more.pop("top_n", 10) or 0
+        plot = draw(top_n=most + len(hidden) if most else 0, **more)
+        at = names_of(plot)
+        orders = [] if at is None else [
+            part["variable"].to_list() for part in at.props()["data"].partition_by("significance")]
+        self._note_genes(spec, orders, most)
+        return name_next(plot, hidden, most) if hidden and most else plot
+
+    def _ranked_for(self, spec: dict, most: int):
+        """The ranking a plot of markers is made from, without the genes that are hidden."""
+        ranking, hidden = self.ranking(spec), spec.get("hidden") or []
+        names = ranking.uns["rank_genes_groups"]["names"]
+        self._note_genes(spec, [names[group][:most + len(hidden)] for group in names.dtype.names], most)
+        return without(ranking, hidden) if hidden else ranking
+
     def markers(self, column: str, method: str = TEST, count: int = 25) -> list[dict]:
         key = (column, method, count)
         if key not in self.ranked:
@@ -3114,7 +3178,7 @@ class Dataset:
         else:
             key = self.key_of(sound)
             said = {"options": self.options(spec, theme=self.themes[key], point=self.points[key], trouble=trouble),
-                    "squeezed": squeezed(spec["view"], plot)}
+                    "squeezed": squeezed(spec["view"], plot), "hiding": [self.hiding(key)]}
         said["options"] = [tuning.size_options(width, height), *said["options"]]
         drawn = to_png_with_tooltips(plot, scale=scale)
         layers = drawn.tooltips.get("layers", [])
@@ -3420,6 +3484,7 @@ class Dataset:
             "panels": [
                 [tuning.place_options(), *listed(one)] for one, _ in panels
             ],
+            "hiding": [self.hiding(self.key_of(self.sound(one)[0])) for one, _ in panels],
         }
 
     def grid_figure(self, spec: dict):
@@ -3848,6 +3913,7 @@ class Dataset:
             oldest = self.plots.popitem(last=False)[0]
             self.themes.pop(oldest, None)
             self.points.pop(oldest, None)
+            self.chose.pop(oldest, None)
         return plot
 
     def build(self, spec: dict):
@@ -3871,9 +3937,13 @@ class Dataset:
         if view == "highest":
             if self.counts is None:
                 raise Problem("This plot needs raw counts, and this file has none.")
-            plot = cl.highest_expressed_genes(self.raw.with_default_layer(self.counts), **{
-                "tooltips": layer_tooltips().line("Gene|@variable"), **more})
-            hues = box_colors(spec, more.get("n", 20))
+            order, hidden, most = self._most_expressed(), spec.get("hidden") or [], more.pop("n", 20)
+            self._note_genes(spec, [order], most)
+            counted = self.raw.with_default_layer(self.counts)
+            more = {"tooltips": layer_tooltips().line("Gene|@variable"), **more}
+            plot = (highest_but(counted, order, hidden, most, **more) if hidden
+                    else cl.highest_expressed_genes(counted, most, **more))
+            hues = box_colors(spec, most)
             return plot + scale_fill_manual(hues) if hues else plot
         if view == "embedding":
             return self.cells_figure(spec, by)
@@ -3935,12 +4005,15 @@ class Dataset:
             return draw_shares(shares(atlas, sample, group, split), sample, group, **more) + colors
         if view == "volcano":
             chosen, against = self.compared(spec)
-            return cl.volcano(atlas, chosen, group_by=group, **against, **more)
+            draw = functools.partial(cl.volcano, atlas, chosen, group_by=group, **against)
+            return self._named_in(spec, draw, more)
         if view == "conditions":
             treated = self.between_of(spec)["treated"]
-            return draw_between(self.compared_samples(spec), treated, **more)
+            return self._named_in(spec, functools.partial(
+                draw_between, self.compared_samples(spec), treated), more)
         if view == "markers":
-            return cl.markers(self.ranking(spec), **{"n_genes": 10, **more})
+            more = {"n_genes": 10, **more}
+            return cl.markers(self._ranked_for(spec, more["n_genes"]), **more)
 
         draw = {
             "dotplot": cl.dotplot,
@@ -3955,7 +4028,7 @@ class Dataset:
             plot = draw(atlas, genes, group, **more)
         else:
             which = {"n_genes": 3, **{k: more.pop(k) for k in WHICH if k in more}}
-            plot = draw(atlas, best(self.ranking(spec), **which), group, **more)
+            plot = draw(atlas, best(self._ranked_for(spec, which["n_genes"]), **which), group, **more)
         if view in ("heatmap", "tracks"):
             # The bars that tell the groups apart.
             plot += scale_color_manual(hues)
@@ -4317,6 +4390,22 @@ class Dataset:
                     named, between, draw_between):
                 out += ["", *inspect.getsource(one).splitlines(), ""]
             out.append("")
+        # Genes that were chosen are drawn whatever is hidden.
+        hiding = [p for p in plots if p.get("hidden") and not (p["view"] in tuning.TABLES and p.get("genes"))]
+        hidden = hiding[0]["hidden"] if hiding else None
+        if hidden:
+            views, needs = {p["view"] for p in hiding}, []
+            if "highest" in views:
+                needs += [by_share, highest_but]
+                if "def named(table, atlas):" not in out:
+                    needs.insert(0, named)
+            if views & {"markers", *tuning.TABLES}:
+                needs.append(without)
+            if views & {"volcano", "conditions"}:
+                needs += [names_of, name_next]
+            for one in needs:
+                out += ["", *inspect.getsource(one).splitlines(), ""]
+            out.append("")
         if any(self._under(p, self.tuned(p)) for p in plots):
             for one in (tissue_layer, beneath):
                 out += ["", *inspect.getsource(one).splitlines(), ""]
@@ -4366,6 +4455,11 @@ class Dataset:
         for key, table in (tables or {}).items():
             some = [a["name"] for a in self.active if a["key"] == key and a["column"]]
             out.append(self._activity_step(key, some, table))
+        if hidden:
+            heads.append((len(out), "Hidden genes"))
+            names = textwrap.wrap(", ".join(map(quoted, hidden)), 100, break_long_words=False, break_on_hyphens=False)
+            out += ["# Left out of the plots only, and of no number of the analysis.",
+                    "hidden = [", *(f"    {line}" for line in names), "]"]
         if spec["view"] == "grid":
             plot = self.script_grid(spec)
         else:
@@ -4436,6 +4530,14 @@ class Dataset:
         def more(**usual) -> str:
             return "".join(f", {k}={v!r}" for k, v in {**usual, **told}.items())
 
+        def named_next(draw) -> list[str]:
+            """A volcano plot, where genes are hidden with more names than asked for, to have the next."""
+            most = tuning.arguments(spec["view"], tune).get("top_n", 10)
+            if not (spec.get("hidden") and most):
+                return [draw()]
+            told["top_n"] = most + len(spec["hidden"])
+            return [draw(), f"plot = name_next(plot, hidden, {most})"]
+
         if tune.get("values"):
             layer = tune.pop("values")
             left = {**spec, "tune": tune}
@@ -4500,10 +4602,12 @@ class Dataset:
         if view == "highest":
             hues = box_colors(spec, tuning.arguments(view, tune).get("n", 20))
             fills = f" + ggrust.scale_fill_manual({hues!r})" if hues else ""
-            if self.params is None:
-                return [f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}){more()}){fills}"]
-            return ["# Of the cells after filtering; the window shows them before it.",
-                    f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}){more()}){fills}"]
+            counted = f"atlas.with_default_layer({self.counts!r})"
+            line = f"plot = cl.highest_expressed_genes({counted}{more()}){fills}"
+            if spec.get("hidden"):
+                line = f"plot = highest_but({counted}, by_share({counted}), hidden{more()}){fills}"
+            return [line] if self.params is None else [
+                "# Of the cells after filtering; the window shows them before it.", line]
         if view == "scatter":
             genes_in, counts, mito = METRICS
             return ["# The cells after filtering; the window shows them before it.",
@@ -4548,12 +4652,13 @@ class Dataset:
         if view == "volcano":
             chosen, against = self.compared(spec)
             told_against = "".join(f", {k}={v!r}" for k, v in against.items())
-            return [f"plot = cl.volcano(atlas, {chosen!r}, group_by={group!r}{told_against}{more()})"]
+            return named_next(lambda: f"plot = cl.volcano(atlas, {chosen!r}, group_by={group!r}{told_against}{more()})")
         if view == "conditions":
             asked = self.between_of(spec)
             asked = "".join(f"\n    {k}={v!r}," for k, v in asked.items())
+            treated = self.between_of(spec)["treated"]
             return [f"table = between(\n    atlas,{asked}\n)",
-                    f"plot = draw_between(table, {self.between_of(spec)['treated']!r}{more()})"]
+                    *named_next(lambda: f"plot = draw_between(table, {treated!r}{more()})")]
         if view == "markers":
             return [self.script_ranking(spec), f"plot = cl.markers(ranking{more(n_genes=10)})"]
         draw = {"dotplot": "dotplot", "heatmap": "heatmap", "matrix": "matrixplot",
@@ -4570,7 +4675,8 @@ class Dataset:
     def script_ranking(self, spec: dict) -> str:
         groups = self.tested(spec["group"])
         groups = f", {groups!r}" if groups else ""
-        return f"ranking = rank(atlas, {spec['group']!r}, {spec.get('test') or TEST!r}{groups})"
+        ranking = f"rank(atlas, {spec['group']!r}, {spec.get('test') or TEST!r}{groups})"
+        return f"ranking = without({ranking}, hidden)" if spec.get("hidden") else f"ranking = {ranking}"
 
 
 # What of a plot of markers says which genes those are, not how they are drawn.
@@ -4617,6 +4723,60 @@ def best(ranking, **which) -> dict[str, list[str]]:
         out[group] = [gene for gene in genes if gene not in seen]
         seen.update(genes)
     return out
+
+
+def by_share(atlas) -> list[str]:
+    """The genes, those with the highest mean share of the counts of a cell first."""
+    import polars as pl
+    from cytoplex import qc
+
+    shares = atlas.normalize_total(100, into="share")
+    table = shares.with_features(share=qc.feature_mean_counts(layer="share")).features.to_polars()
+    table = named(table.select(pl.col("feature_id").cast(pl.String), "share"), atlas)
+    return table.sort("share", descending=True, maintain_order=True)["name"].to_list()
+
+
+def highest_but(atlas, order: list[str], hidden: list[str], n: int = 20, **more):
+    """The highest expressed genes but for the hidden, with the next in order in their place. The
+    shares are still of all counts."""
+    import cellestial as cl
+    import polars as pl
+
+    kept = [gene for gene in order if gene not in set(hidden)][:n]
+    # As many as it takes for the last of them to be there.
+    plot = cl.highest_expressed_genes(atlas, order.index(kept[-1]) + 1, **more)
+    plot.props()["data"] = plot.props()["data"].filter(pl.col("variable").is_in(kept))
+    return plot
+
+
+def without(ranking, hidden: list[str]):
+    """A ranking of markers without some genes. What was found of the others stays as it is."""
+    import anndata
+    import numpy as np
+
+    found = dict(ranking.uns["rank_genes_groups"])
+    groups = found["names"].dtype.names
+    kept = {group: ~np.isin(found["names"][group].astype(str), hidden) for group in groups}
+    for field in ("names", "scores"):
+        found[field] = np.rec.fromarrays(
+            [found[field][group][kept[group]] for group in groups], dtype=found[field].dtype)
+    return anndata.AnnData(uns={"rank_genes_groups": found})
+
+
+def names_of(plot):
+    """The layer of a volcano plot with the names of the first genes, if it has any."""
+    return next((layer for layer in plot.layers if layer.props().get("geom") == "text_repel"), None)
+
+
+def name_next(plot, hidden: list[str], most: int):
+    """A volcano plot without the names of the hidden genes, and with so many others at each side."""
+    import polars as pl
+
+    layer = names_of(plot)
+    if layer is not None:
+        kept = layer.props()["data"].filter(~pl.col("variable").is_in(hidden))
+        layer.props()["data"] = kept.group_by("significance", maintain_order=True).head(most)
+    return plot
 
 
 def between(atlas, layer: str, group: str, name: str, sample: str, condition: str,
