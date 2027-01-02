@@ -2555,6 +2555,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn names_are_written_by_the_button_and_by_the_panel(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("names");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        std::fs::copy("samples/pbmc3k.h5ad", &data).unwrap();
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        view.update(cx, |w, cx| {
+            settings::change(cx, |s| s.labels = false);
+            w.open_paths(vec![data.clone()], cx)
+        });
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 2);
+        click(cx, "tab-0");
+        let map = |s: &Seen| s.view == View::Embedding && s.picture.is_some();
+        let plain = until(&view, cx, "the map", map).picture;
+        click(cx, "labels");
+        let named = until(&view, cx, "the names", |s| s.picture != plain).picture;
+
+        // Left out in the panel, they come back by one press of the button, and go by the next.
+        set(cx, "option-names");
+        let now = until(&view, cx, "no names", |s| s.picture != named);
+        assert_eq!(now.tune["names"], false);
+        click(cx, "labels");
+        let now = until(&view, cx, "the names again", |s| s.picture == named);
+        assert!(now.tune.get("names").is_none());
+        click(cx, "labels");
+        until(&view, cx, "no names", |s| s.picture == plain);
+
+        // The plot is as large as the view also with them.
+        click(cx, "labels");
+        until(&view, cx, "the names", |s| s.picture == named);
+        let before = cx.debug_bounds("stage").unwrap().size;
+        cx.simulate_resize(gpui::size(px(1400.), px(1000.)));
+        let now = until(&view, cx, "a wider plot", |s| s.picture != named);
+        assert_eq!((now.error, now.zoom), (None, 1.));
+        let after = cx.debug_bounds("stage").unwrap().size;
+        assert!(after.width > before.width && after.height < before.height);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        until(&view, cx, "the plot as it was", |s| s.picture == named);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn spots_of_a_tissue_get_neither_names_nor_cell_types(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

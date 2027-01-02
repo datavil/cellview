@@ -81,6 +81,8 @@ const OVER: [(&str, &str); 12] = [
 ];
 /// Why spots of a tissue get no cell types.
 const SPOTS: &str = "Each spot holds several cells";
+/// The option of the panel that leaves the names out of one plot.
+const NAMES: &str = "names";
 /// How wide the list beside the analysis is, with the plots it is judged by.
 /// How wide the panel is that adjusts the plot.
 const SIDEBAR: f32 = 300.;
@@ -2825,15 +2827,13 @@ impl Viewer {
     fn look_items(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let (labels, arrows) = {
             let s = cx.global::<Settings>();
-            (s.labels, s.arrows)
+            (self.has_names(cx), s.arrows)
         };
         let mut first = Vec::new();
         if self.names_cells() {
             first.push(
                 item("menu-labels", "Group names on the cells", labels)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change_settings(cx, |s| s.labels = !labels)
-                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.turn_names(cx)))
                     .into_any_element(),
             );
         }
@@ -2865,6 +2865,22 @@ impl Viewer {
     fn names_cells(&self) -> bool {
         let in_tissue = self.embedding.as_deref().is_some_and(is_tissue);
         self.view == View::Embedding && !in_tissue && self.by_kind() == Some(Kind::Groups)
+    }
+
+    /// Whether they are. The panel can leave them out of this plot alone.
+    fn has_names(&self, cx: &App) -> bool {
+        let tune = self.tunes.get(&self.view);
+        cx.global::<Settings>().labels && tune.and_then(|t| t.get(NAMES)) != Some(&json!(false))
+    }
+
+    /// Writes them, also where the panel had left them out, or no longer does.
+    fn turn_names(&mut self, cx: &mut Context<Self>) {
+        let on = !self.has_names(cx);
+        if let Some(tune) = self.tunes.get_mut(&self.view).filter(|_| on) {
+            tune.remove(NAMES);
+        }
+        self.tunes.retain(|_, tune| !tune.is_empty());
+        self.change_settings(cx, |s| s.labels = on);
     }
 
     /// The palettes the plot shown can be drawn in. The menu stays while they are tried.
@@ -5128,8 +5144,7 @@ impl Viewer {
                 .on_mouse_down(MouseButton::Left, swallow)
                 .child(crate::icons::icon(icon, 14., color))
         };
-        let now = cx.global::<Settings>();
-        let (labels, arrows) = (now.labels, now.arrows);
+        let (labels, arrows) = (self.has_names(cx), cx.global::<Settings>().arrows);
         let mut out = Vec::new();
         // In 3D there are only points, which know no pointer and no names.
         let deep = self.seen_from().is_some();
@@ -5142,9 +5157,7 @@ impl Viewer {
                     "Names on cells".into(),
                     "Write the group names".into(),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.change_settings(cx, |s| s.labels = !labels)
-                }))
+                .on_click(cx.listener(|this, _, _, cx| this.turn_names(cx)))
                 .into_any_element(),
             );
         }
