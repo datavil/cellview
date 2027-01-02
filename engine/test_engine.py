@@ -70,11 +70,11 @@ class Engine:
 
 class Storage:
     """A server of one file as that of CELLxGENE is: with a tag, a checksum made of those of its parts, and
-    the rest of the file to whom has some of it. It can be `cut_at` some byte of an answer."""
+    the rest of the file to whom has some of it. It can be `cut_at` some byte of an answer, and `wait` before one."""
 
     def __init__(self, data):
         self.data, self.right, self.tag, self.tag_of_head = data, data, '"one"', None
-        self.cut_at, self.asked = None, []
+        self.cut_at, self.asked, self.wait = None, [], 0
         storage = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -99,6 +99,7 @@ class Storage:
             def do_GET(self):  # noqa: N802
                 wanted, body = self.headers.get("Range"), storage.data
                 storage.asked.append(wanted)
+                time.sleep(storage.wait)
                 if wanted and self.headers.get("If-Range") == storage.tag:
                     start = int(wanted.removeprefix("bytes=").rstrip("-"))
                     body = body[start:]
@@ -2898,6 +2899,40 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         with self.assertRaisesRegex(public.Failed, "cannot be reached"):
             get(now=True)
         self.assertEqual((room / "list.json").read_bytes(), before)
+        self.assertEqual([p.name for p in room.iterdir()], ["list.json"])
+
+    def test_the_list_of_public_datasets_is_waited_for(self):
+        sys.path.insert(0, str(HERE))
+        import cellview_public as public
+
+        room = Path(self.folder.name) / "slow" / "cellxgene"
+        server = Storage(json.dumps([
+            {"dataset_version_id": "aaaaaaaa-1", "title": "Slow", "published_at": "2026", "assets": [
+                {"filetype": "H5AD", "filesize": 9, "url": public.FILES + "a"}]}]).encode())
+        self.addCleanup(server.stop)
+        said, waiting = [], "Waiting for CELLxGENE to send its list"
+
+        class Stopped(Exception):
+            pass
+
+        def stop(text, fraction=None):
+            if said.append(text) or len(said) > 1:
+                raise Stopped
+
+        # It can take longer than anything else that is asked, and can be given up at any time.
+        server.wait = 1.2
+        began = time.monotonic()
+        with self.assertRaises(Stopped):
+            public.refresh(room, stop, url=server.url)
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertEqual(said, [waiting] * 2)
+        said.clear()
+        self.assertTrue(public.refresh(room, lambda *told: said.append(told), url=server.url))
+        self.assertEqual(said[0], (waiting,))
+        self.assertEqual(said[-1], ("Getting the list of datasets", 1))
+        with unittest.mock.patch.object(public, "PATIENCE", 0.5):
+            with self.assertRaisesRegex(public.Failed, "did not answer within 0.5 seconds"):
+                public.refresh(room, lambda *_: None, now=True, url=server.url)
         self.assertEqual([p.name for p in room.iterdir()], ["list.json"])
 
     def test_a_public_dataset_is_analysed_as_its_h5ad_is(self):

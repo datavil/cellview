@@ -14,6 +14,8 @@
   back.
 - **Suggest cell types** is grey for spots of a tissue, and says why, instead of failing once a tissue is chosen.
 - The spatial plot has its name and an icon of its own.
+- **CELLxGENE no longer times out**: its server often takes up to half a minute to send the list of datasets, which is
+  now waited for. The sheet says so meanwhile, and where no newer list can be had, the button Update tries again.
 - **Progress says what is being done**: the step of the analysis by its name in the panel, and how long it has taken.
   Where the work is counted, as in a download, it has a percentage, and the time left once the speed has settled.
   The analysis has no percentage any more: it stood at 97% for most of a run.

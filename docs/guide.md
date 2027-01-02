@@ -21,8 +21,8 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   opens it. The window waits meanwhile, and others can be used. A download that was stopped or cut off can be resumed or
   deleted, and nothing is opened that is not whole. It needs twice the size of the file on the disk until it is
   converted. One with RNA velocities stays an h5ad, as those belong to the map it came with. The methods text names the
-  dataset and cites its paper, and the saved script downloads the same version. The list is fetched again once a day, and the one
-  from before does without a connection. Datasets are kept in `~/.cellview/cellxgene`: one not opened for 60 days is
+  dataset and cites its paper, and the saved script downloads the same version. The list is fetched again once a day, which can take
+  half a minute, and the one from before does meanwhile and without a connection. Datasets are kept in `~/.cellview/cellxgene`: one not opened for 60 days is
   deleted, but never one you analysed, and a download that was given up goes after 7 days.
 - **Names the file beside the logo**, with its cells and genes. The pointer on a number says how many
   there were before filtering, and on the name where the file is.

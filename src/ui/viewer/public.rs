@@ -66,6 +66,8 @@ pub(super) struct Public {
     room: u64,
     /// The request that fetches the list, and that which downloads, with how far they are.
     listing: Option<u64>,
+    /// Whether it could not be fetched when it was last asked for.
+    unlisted: bool,
     request: Option<u64>,
     progress: Progress,
     error: Option<SharedString>,
@@ -223,6 +225,7 @@ impl Viewer {
                 free: None,
                 room: 1,
                 listing: None,
+                unlisted: false,
                 request: None,
                 progress: Progress::new(""),
                 error: None,
@@ -267,6 +270,8 @@ impl Viewer {
         let data = sheet.data;
         let (request, mut answers) = engine::shared().ask(data, "datasets", json!({}));
         (sheet.listing, sheet.error) = (Some(request), None);
+        sheet.unlisted = false;
+        sheet.progress = Progress::new("Asking CELLxGENE for its list");
         cx.spawn(async move |this, cx| {
             while let Some(answer) = answers.next().await {
                 let _ = this.update(cx, |this, cx| {
@@ -290,7 +295,7 @@ impl Viewer {
                             sheet.listing = None;
                             // The list from before does until then.
                             if sheet.request.is_none() {
-                                sheet.error = Some(error.into());
+                                (sheet.unlisted, sheet.error) = (true, Some(error.into()));
                             }
                         }
                     }
@@ -430,12 +435,22 @@ impl Viewer {
             .child("CELLxGENE");
         let updated = match sheet.age {
             _ if working => None,
-            _ if sheet.listing.is_some() && !sheet.list.is_empty() => Some("Updating".to_string()),
+            _ if sheet.listing.is_some() && !sheet.list.is_empty() => {
+                // The sheet is not drawn all the time meanwhile, but each time the engine says something.
+                let far = Some(sheet.progress.said()).filter(|far| !far.is_empty());
+                let said = ["Updating the list".to_string()].into_iter().chain(far);
+                Some(said.collect::<Vec<_>>().join(" · "))
+            }
             None => None,
             Some(0) => Some("Updated today".into()),
             Some(1) => Some("Updated yesterday".into()),
             Some(days) => Some(format!("Updated {days} days ago")),
         };
+        // There is a list, but not the latest. Without any, this is the button below.
+        let again = (sheet.unlisted && !working && !sheet.list.is_empty()).then(|| {
+            secondary("public-renew", "Update", "Get the list again")
+                .on_click(cx.listener(|this, _, _, cx| this.renew_public(cx)))
+        });
         let typed = sheet.input.read(cx).text().to_string();
         let progress = || {
             (sheet.progress.lines())
@@ -533,7 +548,9 @@ impl Viewer {
                         .flex()
                         .items_center()
                         .child(title)
-                        .children(updated.map(small)),
+                        .gap(px(10.))
+                        .children(updated.map(small))
+                        .children(again),
                 )
                 .when(!working && !sheet.list.is_empty(), |d| d.child(field))
                 .child(body)

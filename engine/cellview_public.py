@@ -35,6 +35,9 @@ FRESH, GIVEN_UP = 86400, 7 * 86400
 PART = 8 << 20
 # A file that is to be converted is there twice for a while. The new one is mostly smaller.
 ROOM = 2
+# How many seconds the list may take to begin. CELLxGENE makes it anew for each that asks, which was
+# seen to take from 10 to 30.
+PATIENCE = 120
 # What a connection that is lost comes as.
 LOST = (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError, http.client.HTTPException)
 
@@ -52,7 +55,7 @@ def refresh(room: Path, report, now: bool = False, url: str = LIST) -> bool:
     if not now and kept.is_file() and time.time() - kept.stat().st_mtime < FRESH:
         return False
     try:
-        with _open(url) as answer:
+        with _awaited(url, report) as answer:
             total, came = int(answer.headers.get("Content-Length") or 0), bytearray()
             while block := answer.read(1 << 18):
                 came += block
@@ -60,13 +63,39 @@ def refresh(room: Path, report, now: bool = False, url: str = LIST) -> bool:
         if total and len(came) != total:
             raise ConnectionError("the list did not come whole")
         datasets = [one for each in json.loads(came) if (one := _slim(each))]
+    except TimeoutError as error:
+        raise Failed(f"CELLxGENE did not answer within {PATIENCE} seconds.") from error
     except (OSError, ValueError, http.client.HTTPException) as error:
-        raise Failed(f"CELLxGENE cannot be reached. ({getattr(error, 'reason', error)})") from error
+        why = getattr(error, "reason", error)
+        raise Failed("CELLxGENE cannot be reached. Check the connection to the internet. "
+                     f"({getattr(why, 'strerror', None) or why})") from error
     if not datasets:
         raise Failed("CELLxGENE sent a list without datasets.")
     datasets.sort(key=lambda one: one["published"], reverse=True)
     _put(json.dumps(datasets, ensure_ascii=False), kept)
     return True
+
+
+def _awaited(url: str, report):
+    """Opens the list, and says meanwhile that it is waited for. `report` can end that, as it does when a
+    dataset is to be downloaded."""
+    came = []
+
+    def ask() -> None:
+        try:
+            came.append(_open(url, patience=PATIENCE))
+        except Exception as error:  # noqa: BLE001 (it is raised where it is waited for)
+            came.append(error)
+
+    # It does not keep the engine from ending.
+    asking = threading.Thread(target=ask, daemon=True)
+    asking.start()
+    while asking.is_alive():
+        report("Waiting for CELLxGENE to send its list")
+        asking.join(0.5)
+    if isinstance(came[0], Exception):
+        raise came[0]
+    return came[0]
 
 
 def _slim(each: dict) -> dict | None:
@@ -347,7 +376,8 @@ def _put(text: str, target: Path) -> None:
     os.replace(part, target)
 
 
-def _open(url: str, method: str = "GET", **headers: str):
+def _open(url: str, method: str = "GET", patience: float = 30, **headers: str):
     headers = {"User-Agent": "cellview", "x-amz-checksum-mode": "ENABLED",
                **headers}
-    return urllib.request.urlopen(urllib.request.Request(url, headers=headers, method=method), timeout=30)  # noqa: S310
+    asked = urllib.request.Request(url, headers=headers, method=method)
+    return urllib.request.urlopen(asked, timeout=patience)  # noqa: S310
