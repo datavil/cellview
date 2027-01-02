@@ -775,7 +775,7 @@ impl View {
         match self {
             View::Embedding => (by == Some(Kind::Groups), by == Some(Kind::Numbers)),
             View::Heatmap => (true, true),
-            View::Sizes | View::Shares | View::Tracks | View::Pair => (true, false),
+            View::Sizes | View::Shares | View::Tracks | View::Pair | View::Highest => (true, false),
             View::Density
             | View::Genes
             | View::Scatter

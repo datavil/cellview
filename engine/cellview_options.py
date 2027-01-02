@@ -16,6 +16,8 @@ import functools
 import re
 
 ACCENT, INK = "#e4572e", "#1f1f1f"
+# The variable genes, and the others.
+CHOSEN = {"varied_color": ACCENT, "other_color": "#bfbfbf"}
 
 # The axes that are numbers. Of an embedding they mean nothing, and are left alone.
 AXES = {
@@ -198,6 +200,9 @@ def layer_details(view: str, facts: dict) -> list[dict]:
         *under("group_lines", *stroke("group_lines", *bars)),
         *under("group_bars", number("group_bars_size", "Thickness", 6, 1, 20, 1)),
         *under("threshold_lines", *stroke("threshold", "#3f3f3f", 0.4, "dashed")),
+        *under("label",
+               number("label_size", "Size", 4.0, 1.0, 12.0, 0.5),
+               number("label_every", "One in", 5, 1, 20, 1)),
         *under("top_n",
                number("label_size", "Size", 4.0, 1.0, 12.0, 0.5),
                color("label_color", "Colour", INK)),
@@ -249,6 +254,7 @@ ABOUT = {
     "At": "Sides with ticks",
     "Bins": "Number of bars",
     "Bold": "Heavier letters",
+    "Box width": "Width of each box",
     "Box inside": "Median and quartiles in each violin",
     "Caption": "Small text under the plot",
     "Cells a sample needs": "Fewest cells in a sample",
@@ -289,6 +295,7 @@ ABOUT = {
     "Groups": "Stacked, overlaid or side by side",
     "Halo colour": "Colour of the edge around the names",
     "Halo width": "Edge around the names",
+    "Highly variable": "Colour of the variable genes",
     "Joined by a line": "Line through the genes of a group",
     "Layers to add": "Extra Python layers",
     "Legend": "Place of the legend",
@@ -296,6 +303,7 @@ ABOUT = {
     "Levels": "Number of contour lines",
     "Line": "Solid, dashed or dotted",
     "Line at X": "Straight line at a value",
+    "Line thickness": "Thickness of the line",
     "Line up the panels": "Align the axes of the plots",
     "Lines between": "Lines between groups",
     "Mark the mean": "Mean of each group",
@@ -306,14 +314,21 @@ ABOUT = {
     "Names on cells": "Group names on the map",
     "Notches": "Uncertainty of the median",
     "Number them": "Number of each component",
+    "One fill for all": "Replaces the palette",
+    "One in": "Components from one number to the next",
     "One scale for all": "Same axis for every group",
     "Only above": "Hide cells below a value",
     "Opacity": "Lower to see through",
+    "Other genes": "Colour of the other genes",
+    "Outlier opacity": "Lower to see through",
+    "Outlier size": "Size of the cells beyond the whiskers",
     "Outline": "Colour of the edge",
     "Outline the cells": "Dark rim around the cells",
     "Overlap": "How far the ridges overlap",
     "P-value": "Highest adjusted p-value to mark",
     "Paired by sample": "Same donors in both conditions",
+    "Point and line colour": "Colour of the curve",
+    "Point opacity": "Lower to see through",
     "Point size": "Size of each cell",
     "Points": "Every cell as a point",
     "Quartile lines": "Lines at the median and quartiles",
@@ -519,6 +534,9 @@ def options(view: str, facts: dict) -> list[dict]:
             choice("linetype", "Line", (("solid", "Solid"), ("dashed", "Dashed"),
                                         ("dotted", "Dotted")), "dashed"),
             number("size", "Point size", 4.0, 0.5, 12.0, 0.5),
+            number("line_size", "Line thickness", 1.0, 0.1, 6.0, 0.1),
+            color("geom_color", "Point and line colour", INK),
+            number("alpha", "Point opacity", 1.0, 0.05, 1.0, 0.05),
         ],
         "violin": [
             switch("points", "Points", True),
@@ -612,6 +630,12 @@ def options(view: str, facts: dict) -> list[dict]:
         ],
         "quality": [
             switch("points", "Points", True),
+            switch("box", "Box inside"),
+            switch("quantile_lines", "Quartile lines"),
+            color("geom_fill", "Fill", None),
+            color("geom_color", "Outline", None),
+            number("adjust", "Smoothing", 1.0, 0.1, 5.0, 0.1),
+            switch("trim", "Cut at the ends", True),
         ],
         "scatter": [
             size, alpha,
@@ -631,8 +655,20 @@ def options(view: str, facts: dict) -> list[dict]:
             switch("rug", "Ticks at the edges"),
             *([split] if columns else []),
         ],
-        "variable": [size, alpha],
-        "highest": [number("n", "Genes", 20, 2, 60, 1)],
+        "variable": [
+            size, alpha,
+            color("varied_color", "Highly variable", CHOSEN["varied_color"]),
+            color("other_color", "Other genes", CHOSEN["other_color"]),
+        ],
+        "highest": [
+            number("n", "Genes", 20, 2, 60, 1),
+            color("fill", "One fill for all", None),
+            color("geom_color", "Outline", INK),
+            number("width", "Box width", 0.75, 0.05, 1.0, 0.05),
+            alpha,
+            number("outlier_size", "Outlier size", 0.2, 0.1, 6.0, 0.1),
+            number("outlier_alpha", "Outlier opacity", 0.5, 0.05, 1.0, 0.05),
+        ],
     }["volcano" if view == "conditions" else view]
     if view in TABLES and not genes:
         layers = [number("n_genes", "Genes a group", 3, 1, 20, 1), *layers,
@@ -840,6 +876,7 @@ ARGUMENTS = {
     "key_labels", "logfoldchange_threshold", "pvalue_threshold", "threshold_lines", "top_n",
     "label_size", "label_color", "text_size", "group_lines_color", "group_lines_size",
     "group_bars_size", "threshold_color", "threshold_size", "threshold_linetype", "rank_color", "line", "share_axis", "n",
+    "geom_fill", "geom_color", "fill", "line_size", "label_every", "outlier_size", "outlier_alpha",
 }
 
 

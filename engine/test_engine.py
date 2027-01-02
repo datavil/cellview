@@ -1354,13 +1354,19 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
             ("ridge", "palette"), ("histogram", "palette"), ("sizes", "palette"),
             ("tracks", "palette"), ("heatmap", "palette"), ("heatmap", "ramp"),
             ("dotplot", "ramp"), ("matrix", "ramp"), ("stacked", "ramp"), ("density", "ramp"),
-            ("genes", "ramp"), ("scatter", "ramp"),
+            ("genes", "ramp"), ("scatter", "ramp"), ("highest", "palette"),
         ):
             key = {"palette": "brewer:Dark2", "ramp": "viridis:plasma"}[option]
             with self.subTest(view=view, option=option):
                 plain = self.engine.ask("plot", spec=spec(view, genes=["CST3"]))["png"]
                 other = self.engine.ask("plot", spec=spec(view, genes=["CST3"], **{option: key}))
                 self.assertNotEqual(plain, other["png"])
+
+    def test_the_highest_expressed_take_any_palette_however_many_they_are(self):
+        # This one has fewer colours than there are genes, and refuses more.
+        drawn = [self.engine.ask("plot", spec=spec("highest", palette=p, tune={"n": 60}))["png"]
+                 for p in ("cellestial", "dusk:distinct", "brewer:Set2")]
+        self.assertEqual(len(set(drawn)), 3)
 
     def test_a_palette_shorter_than_the_groups_is_still_used(self):
         def colors(palette):

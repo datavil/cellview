@@ -141,8 +141,6 @@ VARIABLE = (("variances_norm", True), ("highly_variable_rank", False),
             ("residual_variances", True), ("dispersions", True))
 # The t-SNE of the cells, under the name scanpy gives it.
 TSNE = "X_tsne"
-# The colours of the genes that were chosen as highly variable, and of the others.
-CHOSEN = {"true": "#e4572e", "false": "#bfbfbf"}
 # How long to wait, in seconds, for another window to let go of a file. One that was just closed
 # may still be drawing a plot.
 WAIT = 3
@@ -3873,8 +3871,10 @@ class Dataset:
         if view == "highest":
             if self.counts is None:
                 raise Problem("This plot needs raw counts, and this file has none.")
-            return cl.highest_expressed_genes(self.raw.with_default_layer(self.counts), **{
+            plot = cl.highest_expressed_genes(self.raw.with_default_layer(self.counts), **{
                 "tooltips": layer_tooltips().line("Gene|@variable"), **more})
+            hues = box_colors(spec, more.get("n", 20))
+            return plot + scale_fill_manual(hues) if hues else plot
         if view == "embedding":
             return self.cells_figure(spec, by)
         if view == "density":
@@ -4043,7 +4043,8 @@ class Dataset:
         plot = cl.xyplot(self.shown, "means", column, mapping=aes(color="highly_variable"), axis=1, **{
             "tooltips": layer_tooltips().line("Gene|@Variable"),
             **tuning.arguments("variable", self.tuned(spec))})
-        plot += scale_color_manual(CHOSEN, breaks=list(CHOSEN), labels=["Highly variable", "Other genes"])
+        hues = chosen_colors(self.tuned(spec))
+        plot += scale_color_manual(hues, breaks=list(hues), labels=["Highly variable", "Other genes"])
         plot += labs(x="Mean expression", y=name, color="")
         return plot + scale_x_log10() if counted else plot
 
@@ -4489,17 +4490,20 @@ class Dataset:
             return [f"plot = cl.elbow(atlas{more()})"]
         if view == "variable":
             column, name, counted = self._varies_by()
+            hues = chosen_colors(tune)
             return [f"plot = cl.xyplot(atlas, 'means', {column!r}, "
                     f"mapping=ggrust.aes(color='highly_variable'), axis=1{more()})",
-                    f"plot += ggrust.scale_color_manual({CHOSEN!r}, breaks={list(CHOSEN)!r}, "
+                    f"plot += ggrust.scale_color_manual({hues!r}, breaks={list(hues)!r}, "
                     "labels=['Highly variable', 'Other genes'])",
                     f"plot += ggrust.labs(x='Mean expression', y={name!r}, color='')",
                     *(["plot += ggrust.scale_x_log10()"] if counted else [])]
         if view == "highest":
+            hues = box_colors(spec, tuning.arguments(view, tune).get("n", 20))
+            fills = f" + ggrust.scale_fill_manual({hues!r})" if hues else ""
             if self.params is None:
-                return [f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}){more()})"]
+                return [f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}){more()}){fills}"]
             return ["# Of the cells after filtering; the window shows them before it.",
-                    f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}){more()})"]
+                    f"plot = cl.highest_expressed_genes(atlas.with_default_layer({self.counts!r}){more()}){fills}"]
         if view == "scatter":
             genes_in, counts, mito = METRICS
             return ["# The cells after filtering; the window shows them before it.",
@@ -4911,6 +4915,21 @@ def palettes() -> dict:
         kind = "groups" if grouped else "numbers"
         out[kind].append({"key": key, "name": title, "family": heading, "colors": colors})
     return out
+
+
+def chosen_colors(tune: dict) -> dict[str, str]:
+    """The colours of the variable genes and of the others."""
+    now = {**tuning.CHOSEN, **tune}
+    return {"true": now["varied_color"], "false": now["other_color"]}
+
+
+def box_colors(spec: dict, count: int) -> list[str] | None:
+    """The colours of the chosen palette for so many genes, or None to leave them as they are. As those
+    of groups, they come round again where there are more."""
+    if not known(spec.get("palette"), "groups"):
+        return None
+    colors = colors_of(spec["palette"], min(count, MANY))
+    return [colors[i % len(colors)] for i in range(count)]
 
 
 def known(key: str | None, kind: str) -> bool:
