@@ -18,8 +18,8 @@ use serde_json::{json, Map, Value};
 
 use crate::data::{
     drawn_key, embedding_label, is_tissue, palette_key, search, suggest, thousands, Column, Group,
-    Hit, Info, Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Plan, Section, Shelf, Sketch,
-    Suggested, Tip, Tips, View, FLAVORS, KINDS, METRICS, TESTS,
+    Hit, Info, Kind, Knob, Look, MarkerSet, NotebookCell, Opt, OptKind, Params, Plan, Section,
+    Shelf, Sketch, Suggested, Tip, Tips, View, FLAVORS, KINDS, METRICS, TESTS,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
@@ -285,6 +285,7 @@ pub struct Viewer {
     passing: Option<usize>,
     ranked: bool,
     code: Option<String>,
+    notebook: Arc<Vec<NotebookCell>>,
     plan: Option<Arc<Plan>>,
     sketch: Option<Arc<Sketch>>,
     /// Whether these data were not looked at yet.
@@ -503,6 +504,7 @@ impl Viewer {
             passing: None,
             ranked: false,
             code: None,
+            notebook: Arc::default(),
             plan: None,
             sketch: None,
             fresh: true,
@@ -658,6 +660,7 @@ impl Viewer {
             passing: self.passing,
             ranked: self.ranked,
             code: self.code,
+            notebook: self.notebook,
             plan: self.plan,
             sketch: self.sketch,
         } = known;
@@ -2277,11 +2280,13 @@ impl Viewer {
         true
     }
 
-    pub fn save_script(&mut self, cx: &mut Context<Self>) {
+    /// The analysis as `analysis.py` or as the notebook `analysis.ipynb`: the engine writes what the
+    /// ending says.
+    pub fn save_script(&mut self, name: &'static str, cx: &mut Context<Self>) {
         if self.nothing_to_save(cx) {
             return;
         }
-        self.save_as("analysis.py", cx, |this, path, cx| {
+        self.save_as(name, cx, |this, path, cx| {
             let with = json!({ "spec": this.plot_to(&path, cx), "path": path.to_string_lossy() });
             this.ask_soon("save_script", with, cx, |this, r, _| this.saved(path, r));
         });
@@ -2352,7 +2357,7 @@ impl Viewer {
                         None
                     }
                     "cells" | "clusters" | "questions" | "methods" | "compare" | "code"
-                    | "plan" | "data" => {
+                    | "notebook" | "plan" | "data" => {
                         this.reading = behind::Page::from_key(&what);
                         None
                     }
@@ -2991,7 +2996,11 @@ impl Viewer {
             .child(heading("CODE"))
             .child(
                 item("save-script", "Python script…", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_script(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.save_script("analysis.py", cx))),
+            )
+            .child(
+                item("save-notebook", "Jupyter notebook…", false)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_script("analysis.ipynb", cx))),
             )
     }
 }

@@ -64,7 +64,7 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   names, drawn groups, scores and splits. The analysis is kept for it until you run another.
   Variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
   by Euclidean or cosine distance, to match an analysis made elsewhere. “Reset” puts all settings back, once you changed any.
-  The Cytoplex code is under “Code” in the Analysis tab, below the plots, and shown while it runs. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
+  The Cytoplex code is under “Code” in the Analysis tab, below the plots, and shown while it runs. “Notebook” has the same code in cells, one for each step. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
 - **Methods**, below “Code” in the Analysis tab: what the analysis shown did, in words for a paper, with its cutoffs,
   how many cells and genes were left, the settings of each step, what was made since (splits, scores, trajectory, activity)
   and the works to cite. It goes by what was run and not by settings changed since, and lists what only you can add.
@@ -187,7 +187,10 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   mm, cm or inches, the resolution, light or dark colours, a transparent background and the quality of a JPEG,
   beside a picture of what will be written. Text and points keep their size when the plot gets smaller.
 - **Saves** the data (h5ad, cpx), the markers (CSV), and the
-  whole analysis as a Python script that runs without cellview.
+  whole analysis as a Python script or a Jupyter notebook that runs without cellview. The notebook has the
+  code of the script in cells, one for each step under its name, and no outputs until you run it. A table
+  saved beside either, such as the cells you selected, is needed to run it. To read the steps as cells in
+  the window, choose Notebook under Report.
 
 The files you open are never changed. Close the window whenever you like: at the next start it
 is where it was, with its tabs, plots and settings, and every file you open again has those it

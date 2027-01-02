@@ -48,6 +48,7 @@ actions!(
         SaveData,
         SaveMarkers,
         SaveScript,
+        SaveNotebook,
         About,
         ReadGuide,
         ReportProblem,
@@ -179,6 +180,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Save Data…", SaveData),
                 MenuItem::action("Save Marker Genes…", SaveMarkers),
                 MenuItem::action("Save Python Script…", SaveScript),
+                MenuItem::action("Save Jupyter Notebook…", SaveNotebook),
                 MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
             ],
@@ -1448,7 +1450,12 @@ impl Render for Workspace {
                         this.active().update(cx, |tab, cx| tab.copy_plot(cx))
                     }))
                     .on_action(cx.listener(|this, _: &SaveScript, _, cx| {
-                        this.active().update(cx, |tab, cx| tab.save_script(cx))
+                        this.active()
+                            .update(cx, |tab, cx| tab.save_script("analysis.py", cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &SaveNotebook, _, cx| {
+                        this.active()
+                            .update(cx, |tab, cx| tab.save_script("analysis.ipynb", cx))
                     }))
                     .on_action(cx.listener(|this, _: &Downstream, window, cx| {
                         this.analyse_in_front(window, cx);
@@ -1544,8 +1551,9 @@ mod tests {
     #[track_caller]
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
         // What can be read about the analysis is in a menu.
-        const REPORT: [&str; 5] = [
+        const REPORT: [&str; 6] = [
             "view-code",
+            "view-notebook",
             "view-plan",
             "view-data",
             "view-methods",
@@ -1840,6 +1848,7 @@ mod tests {
             "view-X_pca",
             "view-quality",
             "view-code",
+            "view-notebook",
             "view-X_umap",
         ] {
             click(cx, id);
@@ -2063,6 +2072,9 @@ mod tests {
         click(cx, "copy-code");
         let copied = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text());
         assert_eq!(copied, told.code);
+        // The same is there as a notebook.
+        click(cx, "view-notebook");
+        assert!(cx.debug_bounds("cell-0").is_some() && cx.debug_bounds("cell-5").is_some());
         // So do the plan, and what the data are made of.
         click(cx, "view-plan");
         click(cx, "copy-plan");
@@ -3247,6 +3259,7 @@ mod tests {
             ("format-png", "plot.v2", "plot.v2.png"),
             ("format-svg", "sample1.5", "sample1.5.svg"),
             ("save-script", "again.v2", "again.v2.py"),
+            ("save-notebook", "again.v2", "again.v2.ipynb"),
             ("save-h5ad", "again.v2", "again.v2.h5ad"),
             ("save-cpx", "sample1.5", "sample1.5.cpx"),
             // What the save can write as well is left as typed.

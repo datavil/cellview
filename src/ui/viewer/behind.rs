@@ -1,4 +1,4 @@
-//! What is behind the plots of the analysis: the code its settings write, how Cytoplex would
+//! What is behind the plots of the analysis: the code its settings write, also as a notebook, how Cytoplex would
 //! run it, what the data are made of, what was done in words for a paper, and the run before. Each is read in a window of its own over the stage.
 //! The steps that choose the cells and the clusters are pages too, drawn by `cells` and `clusters`.
 //! They are opened from the panel, as the questions of `questions` are, and not from the menu of the others.
@@ -12,6 +12,7 @@ pub(super) enum Page {
     Clusters,
     Questions,
     Code,
+    Notebook,
     Plan,
     Data,
     Methods,
@@ -19,11 +20,12 @@ pub(super) enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
         Page::Cells,
         Page::Clusters,
         Page::Questions,
         Page::Code,
+        Page::Notebook,
         Page::Plan,
         Page::Data,
         Page::Methods,
@@ -41,6 +43,7 @@ impl Page {
             Page::Clusters => "clusters",
             Page::Questions => "questions",
             Page::Code => "code",
+            Page::Notebook => "notebook",
             Page::Plan => "plan",
             Page::Data => "data",
             Page::Methods => "methods",
@@ -58,6 +61,7 @@ impl Page {
             Page::Clusters => "Clustering",
             Page::Questions => "Downstream analysis",
             Page::Code => "Code",
+            Page::Notebook => "Notebook",
             Page::Plan => "Plan",
             Page::Data => "Data",
             Page::Methods => "Methods",
@@ -71,6 +75,7 @@ impl Page {
             Page::Clusters => "How finely to split the cells",
             Page::Questions => "What can follow the clusters",
             Page::Code => "What the settings run, in Python",
+            Page::Notebook => "The same code, a cell for each step",
             Page::Plan => "How Cytoplex would run it, first to last",
             Page::Data => "What the data are made of now",
             Page::Methods => "Methods section for a paper",
@@ -100,6 +105,7 @@ impl Viewer {
                 .is_some_and(|i| i.analysed && i.has_graph && !i.embeddings.is_empty()),
             Page::Questions => self.info.is_some(),
             Page::Code => self.code.is_some(),
+            Page::Notebook => !self.notebook.is_empty(),
             Page::Plan => self.plan.is_some(),
             Page::Data => self.sketch.is_some(),
             Page::Methods => self.info.as_ref().is_some_and(|i| i.analysed),
@@ -189,6 +195,7 @@ impl Viewer {
                     Some(copy("copy-code", "Copy the code", code)),
                 )
             }
+            Page::Notebook => (notebook_page(&self.notebook).into_any_element(), None),
             Page::Plan => {
                 let plan = self.plan.as_deref();
                 let text = plan.map_or("", |p| &p.text);
@@ -272,6 +279,55 @@ impl Viewer {
             )
             .into_any_element()
     }
+}
+
+/// The steps as Jupyter shows cells: the name of each over its code, and beside that the place of
+/// its number, empty as long as it was not run there.
+fn notebook_page(cells: &[NotebookCell]) -> gpui::Div {
+    const SIZE: f32 = 12.;
+    const ASIDE: f32 = 46.;
+    let cells = cells.iter().enumerate().map(|(i, cell)| {
+        let number = div()
+            .flex_none()
+            .w(px(ASIDE))
+            .pt(px(10.))
+            .font_family(theme::MONO)
+            .text_size(px(11.))
+            .line_height(px(SIZE * 1.65))
+            .text_color(theme::faint())
+            .child("[ ]:");
+        let code = div()
+            .flex_1()
+            .min_w_0()
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::sunken())
+            .child(crate::ui::code::block("cell-code", &cell.code, SIZE, false));
+        div()
+            .id(("cell", i))
+            .debug_selector(move || format!("cell-{i}"))
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .child(
+                div()
+                    .pl(px(ASIDE))
+                    .text_size(px(14.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme::ink())
+                    .child(cell.name.clone()),
+            )
+            .child(div().flex().child(number).child(code))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(18.))
+        .max_w(px(860.))
+        .children(cells)
 }
 
 /// The stages of a plan from the first to the last, each in a box with the steps that run

@@ -57,6 +57,8 @@ Every file says at its head what it is for. Beyond that:
   what is known, in `follow`, and must never set those fields itself.
 - The analysis is run from its code: `steps` in the engine writes it, `_planned` executes it,
   and the window and the saved script show the same text. Change a step there and nowhere else.
+- The notebook is the script in cells: `cellview_notebook.py` only divides its lines. A new step needs its name in
+  `HEADINGS` there, and a new part of `_script` a line in `heads`.
 - An engine answer can be late: `ask` drops those about a file no longer open. Compare
   again when an answer depends on anything else that can change meanwhile.
 - A file is open in one window at a time, as two would undo each other's work. `bring_forward` in
@@ -220,7 +222,7 @@ Without `CELLVIEW_PYTHON` the tests that need the engine are skipped; CI sets
 `CELLVIEW_NEED_ENGINE`, which makes that a failure.
 
 Look at the window too. A debug build opens a menu for a screenshot with
-`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `subset`, `subsets`, `combine:<folder>`, `combine:<folder>!`, `cellxgene:<words>`, `cellxgene:<words>!`, `methods`, `compare`, `flavor`, `by`, `grid`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
+`CELLVIEW_SHOW=save` (or `cells`, `clusters`, `questions`, `subset`, `subsets`, `combine:<folder>`, `combine:<folder>!`, `cellxgene:<words>`, `cellxgene:<words>!`, `methods`, `notebook`, `compare`, `flavor`, `by`, `grid`, `hover`, `code`, `plan`, `data`, `run`, `find:cd3`, `adjust:Labels`, `adding:line`, `adding:line!`, `genes`, `add`, `empty`, `layout`, `pick`, `full`, `doublets`, `batch`, `test`, `tissues`, `scores`, `split`, `trajectory`, `active`, `export`, `plot`, `types:Immune_All_Low`, `zoom:8`, `panel:1`; all are in
 `show_off`), and `HOME=<empty folder>` runs it as a new user has it. That installs the engine's
 packages again unless `CELLVIEW_PYTHON` is set. Capture only its window, brought to the front first:
 a covered one stops repainting. `python assets/logo.py` draws the icons.

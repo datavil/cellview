@@ -804,6 +804,13 @@ impl Methods {
     }
 }
 
+/// A cell of the analysis as a notebook: the name of a step, and its code.
+#[derive(Clone, Debug, Deserialize)]
+pub struct NotebookCell {
+    pub name: String,
+    pub code: String,
+}
+
 /// How an analysis would run, as Cytoplex plans it. Without stages there is a reason.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]

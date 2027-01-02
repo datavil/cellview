@@ -4131,6 +4131,93 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertEqual(json.loads(run.stdout.splitlines()[-1]), sorted(g["cells"] for g in groups))
         self.assertTrue((folder / "plot.png").is_file())
 
+    def notebook_of(self, data, to, **of):
+        """A notebook saved, checked to be one of nbformat 4.5 with the code of the script, as the names and
+        the code of its cells."""
+        self.engine.ask("save_script", data, spec=spec("embedding", **of), path=str(to))
+        made = json.loads(to.read_text("utf-8"))
+        self.assertEqual(set(made), {"cells", "metadata", "nbformat", "nbformat_minor"})
+        self.assertEqual((made["nbformat"], made["nbformat_minor"]), (4, 5))
+        self.assertEqual(made["metadata"]["kernelspec"]["name"], "python3")
+        ids = [cell["id"] for cell in made["cells"]]
+        self.assertEqual(len(set(ids)), len(ids))
+        names, code = [], []
+        for cell in made["cells"]:
+            self.assertRegex(cell["id"], r"^[a-zA-Z0-9-_]{1,64}$")
+            self.assertTrue(all(isinstance(line, str) for line in cell["source"]))
+            keys = {"cell_type", "id", "metadata", "source"}
+            if cell["cell_type"] == "code":
+                keys |= {"outputs", "execution_count"}
+                self.assertEqual((cell["outputs"], cell["execution_count"]), ([], None))
+                code.append("".join(cell["source"]))
+            else:
+                self.assertEqual(cell["cell_type"], "markdown")
+                names.append("".join(cell["source"]))
+            self.assertEqual(set(cell), keys)
+        self.assertEqual(code[-1], "plot")
+        # Without where one cell goes on from the plan of the last, it is the script.
+        script = to.with_suffix(".py")
+        self.engine.ask("save_script", data, spec=spec("embedding", **of), path=str(script))
+        joined = re.sub(r"(?m)^plan = plan(\..*)$", r"plan = (\n    plan\n    \1\n)", "\n".join(code[:-1]))
+        joined = joined.replace("\n)\nplan = (\n    plan\n", "\n")
+        # A table of its own is beside each, and the second to be saved leaves that of the first alone.
+        written = script.read_text("utf-8").replace("-selection-2.csv", "-selection.csv")
+        lines = [line for line in written.split("\n") if line]
+        self.assertEqual([line for line in joined.split("\n") if line], lines)
+        self.assertEqual(len(names), len(code) + 1)
+        return [name.removeprefix("## ") for name in names[1:]], code
+
+    def test_the_saved_notebook_gives_the_same_clusters(self):
+        folder = Path(self.folder.name) / "notebook"
+        folder.mkdir()
+        names, code = self.notebook_of("1", folder / "a.ipynb")
+        steps = ["Filtering", "Filtering genes", "Normalisation", "Feature selection", "Dimensionality reduction",
+                 "Neighbours and UMAP", "Clustering"]
+        self.assertEqual(names, ["Setup", "Opening the data", *steps, "Running the steps", "Drawing the plot",
+                                 "The plot"])
+        # Each by itself, one after the other, as Jupyter does.
+        (folder / "cells.json").write_text(json.dumps(code))
+        (folder / "run.py").write_text(
+            "import json\nnames = {}\nfor cell in json.load(open('cells.json')):\n    exec(cell, names)\n"
+            "assert '<svg' in names['plot']._repr_html_()\n"
+            "names['atlas'].select('leiden').write_csv('clusters.csv')\n")
+        run = subprocess.run([sys.executable, "run.py"], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        import anndata
+        import polars as pl
+
+        made = pl.read_csv(folder / "clusters.csv", schema_overrides={"leiden": pl.String})
+        self.engine.ask("save_data", path=str(folder / "shown.h5ad"))
+        shown = anndata.read_h5ad(folder / "shown.h5ad").obs["leiden"].astype(str)
+        self.assertGreater(len(set(shown)), 5)
+        self.assertEqual(dict(zip(made["cell_id"], made["leiden"], strict=True)), shown.to_dict())
+
+    def test_a_notebook_has_all_that_was_done(self):
+        _, info = self.made_of_sample("cells", lambda data: None)
+        ask = functools.partial(self.engine.ask, data="cells")
+        params = {**info["params"], "doublets": 6, "remove_doublets": True, "min_cells": 3}
+        shown = ask("passing", params=params)["notebook"]
+        steps = ["Filtering", "Doublet detection", "Filtering genes", "Normalisation", "Feature selection",
+                 "Dimensionality reduction", "Neighbours and UMAP", "Clustering"]
+        self.assertEqual([cell["name"] for cell in shown], steps)
+        self.assertIn("predicted_doublet", shown[1]["code"])
+        ask("analyse", params=params)
+        finer = ask("passing", params={**params, "resolution": 2})["notebook"]
+        self.assertEqual([cell["name"] for cell in finer], ["Clustering"])
+        ask("add_tsne")
+        ask("score", name="T cells", genes=["CD3D", "CD3E", "IL32"])
+        ask("name", column="leiden", names={"0": "Größte \"Gruppe\""})
+        ask("keep_cells", name="Mine", cells=["AAACATACAACCAC-1"])
+        to = Path(self.folder.name) / "all.ipynb"
+        names, code = self.notebook_of("cells", to)
+        self.assertEqual(names, ["Setup", "Opening the data", *steps, "Running the steps", "t-SNE", "Names of groups",
+                                 "Selected cells", "Scores", "Drawing the plot", "The plot"])
+        # What the window shows is what is saved.
+        self.assertEqual(code[2:2 + len(steps)], [cell["code"] for cell in shown])
+        # The cells drawn around are in a file beside it, which it names.
+        self.assertTrue(to.with_name("all-selection.csv").is_file())
+        self.assertIn("all-selection.csv", code[names.index("Selected cells")])
+
     def test_the_script_of_every_plot_runs(self):
         folder = Path(self.folder.name) / "plots"
         folder.mkdir()

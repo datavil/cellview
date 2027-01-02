@@ -212,6 +212,7 @@ pub fn open_window(path: Option<PathBuf>, first: bool, cx: &mut App) {
                         "methods",
                         "compare",
                         "code",
+                        "notebook",
                         "plan",
                         "data",
                         "doublets",

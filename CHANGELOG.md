@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Jupyter notebook**: Save has the whole analysis as a notebook too, with a cell for each step under its name. It is
+  the code of the Python script, runs without cellview and ends with the plot. Notebook under Report shows the steps so.
 - **Split maps keep every panel** when a group is lit: one with none of the group shows its cells in grey,
   instead of being left out. The grey of a panel is now that of its own cells only.
 - **Files have an icon in Finder**: cpx and h5ad files show cellview's mark on a sheet of paper, clear in a list too. An

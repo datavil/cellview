@@ -45,6 +45,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parent))
 import cellview_combine as combining  # noqa: E402
 import cellview_methods as methods  # noqa: E402
+import cellview_notebook as notebooks  # noqa: E402
 import cellview_options as tuning  # noqa: E402
 import cellview_public as public  # noqa: E402
 import cellview_samples as samples  # noqa: E402
@@ -4169,7 +4170,10 @@ class Dataset:
         if self.subset is not None:
             cells = beside(Path(path), "cells")
             shutil.copyfile(self.home / "cells.csv", cells)
-        text = self.script(spec, listed, tables, cells)
+        if Path(path).suffix.lower() == ".ipynb":
+            text = self.notebook(spec, listed, tables, cells)
+        else:
+            text = self.script(spec, listed, tables, cells)
         if listed is not None:
             pl.DataFrame({
                 "cell_id": self.shown.cell_ids(),
@@ -4229,14 +4233,31 @@ class Dataset:
 
     def script(self, spec: dict, listed: Path | None = None, tables: dict[str, Path] | None = None,
                cells: Path | None = None) -> str:
-        """What the window did, as Python to run without it. The cells that were drawn around
-        are read from the file they are `listed` in, what tells the activity of pathways and
-        regulators from the `tables`, and which cells a subset has from `cells`."""
+        """What the window did, as Python to run without it."""
+        return "\n".join(self._script(spec, listed, tables, cells)[0])
+
+    def notebook(self, spec: dict, listed: Path | None = None, tables: dict[str, Path] | None = None,
+                 cells: Path | None = None) -> str:
+        """The same as a Jupyter notebook, which has the plot in it too once it is run."""
+        import cellestial
+        import cytoplex
+
+        parts = notebooks.of_script(*self._script(spec, listed, tables, cells))
+        needs = f"cytoplex=={cytoplex.__version__} cellestial=={cellestial.__version__}"
+        made = notebooks.notebook(self.path.stem, needs, [*parts, {"name": "The plot", "code": "plot"}])
+        return json.dumps(made, ensure_ascii=False, indent=1) + "\n"
+
+    def _script(self, spec: dict, listed: Path | None, tables: dict[str, Path] | None,
+                cells: Path | None) -> tuple[list[str], list[tuple[int, str | None]]]:
+        """The lines of the script, and where in them each part begins, by its name. The cells that
+        were drawn around are read from the file they are `listed` in, what tells the activity of
+        pathways and regulators from the `tables`, and which cells a subset has from `cells`."""
         self.refuse_faults(spec)
         plots = [p for p, _ in self.panels_of(spec)] if spec["view"] == "grid" else [spec]
         typed = any((p.get("tune") or {}).get(k) for p in plots for k in ("kwargs", "layers"))
         # First, so that no name of theirs stands before one of the script.
         out = list(tuning.IMPORTS) if typed else []
+        heads: list[tuple[int, str | None]] = [(0, "Setup")]
         out += ["import cellestial as cl", "import cytoplex as cp", "import ggrust",
                "import polars as pl"]
         out += ["from cytoplex import cell_col, feature_col, qc", ""]
@@ -4258,6 +4279,7 @@ class Dataset:
             for one in (tissue_layer, beneath):
                 out += ["", *inspect.getsource(one).splitlines(), ""]
             out.append("")
+        heads.append((len(out), "Opening the data"))
         if self.combined:
             out += [*self.combined["code"], ""]
         out += self.reading(self.path.stem)
@@ -4268,14 +4290,21 @@ class Dataset:
                     'atlas = atlas.take_cells(subset["cell_id"].to_list())']
         if self.params is not None:
             store = quoted(self.path.stem + "-analysis.cpx")
-            out += ["", *self.steps({**DEFAULTS, **self.params})]
+            out.append("")
+            # The steps, which have names of their own.
+            heads.append((len(out), None))
+            out += self.steps({**DEFAULTS, **self.params})
+            heads.append((len(out), "Running the steps"))
             out += [f"plan.sink_zarr({store}, overwrite=True)", f"atlas = cp.scan({store})"]
             if self.made_tsne():
+                heads.append((len(out), "t-SNE"))
                 out.append("atlas = atlas" + self._tsne_step())
         if self.layer:
             out.append(f"atlas = atlas.with_default_layer({quoted(self.layer)})")
+        heads.append((len(out), "Names of groups"))
         out += [one["code"] for one in self.named.values()]
         if listed is not None:
+            heads.append((len(out), "Selected cells"))
             groups = self.column(self.picked_in).dtype.categories.to_list()
             out += [
                 f"picked = pl.read_csv({quoted(str(listed))}, schema_overrides={{",
@@ -4283,11 +4312,15 @@ class Dataset:
                 "})",
                 'atlas = atlas.join_cells(picked, on="cell_id")',
             ]
+        heads.append((len(out), "Split groups"))
         out += [split["code"] for split in self.split.values()]
         if self.ordered:
+            heads.append((len(out), "Trajectory"))
             out += [f"# From the cell in the middle of {quoted(self.ordered['group'])}."
                     if self.ordered["group"] else "# From one cell on.", self.ordered["code"]]
+        heads.append((len(out), "Scores"))
         out += [score["code"] for score in self.scored if "code" in score]
+        heads.append((len(out), "Activity of pathways and regulators"))
         for key, table in (tables or {}).items():
             some = [a["name"] for a in self.active if a["key"] == key and a["column"]]
             out.append(self._activity_step(key, some, table))
@@ -4298,9 +4331,10 @@ class Dataset:
         # Plots that keep their shape do so at the size they have in the window.
         if {*tuning.SIDES, "keep_shape"} & (spec.get("tune") or {}).keys():
             plot.append(f"plot += ggrust.ggsize({int(spec['width'])}, {int(spec['height'])})")
+        heads.append((len(out), "Drawing the plot"))
         out += ["", *plot,
                 'cl.save(plot, "plot.png")', ""]
-        return "\n".join(out)
+        return out, heads
 
     def _groups_things(self, name: str | None) -> bool:
         return any(c["name"] == name and c["kind"] == "groups" for c in self.columns())
@@ -5059,8 +5093,10 @@ def perform(request: dict, worker: Worker, report) -> dict:
     if op == "passing":
         params = request["params"]
         cells = data.passing(params) if data.counts is not None else None
+        code = data.code(params)
         return {
-            "cells": cells, "code": data.code(params), "plan": data.outline(params),
+            "cells": cells, "code": code, "plan": data.outline(params),
+            "notebook": notebooks.of_steps(code.split("\n")) if code else [],
             "sketch": data.sketch(),
         }
     if op == "compare":

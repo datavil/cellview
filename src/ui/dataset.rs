@@ -14,7 +14,7 @@ use gpui::{
 };
 use serde_json::{json, Value};
 
-use crate::data::{Info, Params, Plan, Sketch, Suggested};
+use crate::data::{Info, NotebookCell, Params, Plan, Sketch, Suggested};
 use crate::engine::{self, Answer};
 use crate::settings;
 
@@ -140,6 +140,8 @@ pub struct Known {
     pub passing: Option<usize>,
     /// The Python the analysis would run with the settings as they are.
     pub code: Option<String>,
+    /// The same as the cells of a notebook.
+    pub notebook: Arc<Vec<NotebookCell>>,
     /// How it would run, and what the data are made of.
     pub plan: Option<Arc<Plan>>,
     pub sketch: Option<Arc<Sketch>>,
@@ -652,6 +654,8 @@ impl Dataset {
                 this.known.sketch = serde_json::from_value(value["sketch"].take()).ok();
                 this.known.passing = value["cells"].as_u64().map(|n| n as usize);
                 this.known.code = value["code"].as_str().map(String::from);
+                this.known.notebook =
+                    serde_json::from_value(value["notebook"].take()).unwrap_or_default();
             }
         });
     }
