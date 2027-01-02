@@ -114,6 +114,9 @@ Every file says at its head what it is for. Beyond that:
   In the engine it is a folder in `subsets` beside the analysis, with `cells.csv` and all else a file has: `home` is that
   folder, and `root` that of the file, with its lock and copies. `_only_subset` takes the other cells out of `raw`, so
   nothing after it has to know. It starts from the counts, with the settings of what it was made of but for the cutoffs.
+- X and `.raw` of a file are two sides (`sides`), where .raw has what X has not. That of .raw is the folder `raw` beside
+  the analysis, with all a file has there, its subsets too: `base` is the folder of the side shown, and `root` that of the
+  file. Which was shown last is in `side` there. To the window it is a part of the origin (`at_side`), before the subset.
 - Several samples are made into one store by `cellview_combine.py`, from the code it writes, which a saved script has
   too. It is in `combined` beside the cache, with `combined.json` on what it was made of, and is opened as any file. The
   table for it is `combining.rs`. Only raw counts are joined.

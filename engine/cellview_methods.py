@@ -84,6 +84,7 @@ def written(data, p: dict) -> dict:
     text = Text()
     _downloaded(text, data)
     _combined(text, data)
+    _side(text, data)
     _subset(text, data)
     if data.counts is not None:
         _quality(text, data, p)
@@ -128,6 +129,13 @@ def _combined(text: Text, data) -> None:
         f"({empty:,} barcodes)." if empty else None,
         f"Only the {data.combined['genes']:,} genes found in every sample were kept."
         if data.combined["genes"] < data.combined["most"] else None)
+
+
+def _side(text: Text, data) -> None:
+    """Whether X or .raw was analysed, where the file has both and the user chose."""
+    if data.sides:
+        x, raw = (f"{one['kind']} of {one['genes']:,} genes" for one in data.sides)
+        text.add(f"The file has {x} in X and {raw} in .raw. Those in {'.raw' if data.from_raw else 'X'} were used.")
 
 
 def _subset(text: Text, data) -> None:

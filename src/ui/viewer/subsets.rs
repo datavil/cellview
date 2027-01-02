@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::data::Subset;
-use crate::ui::dataset::{at_subset, file_of};
+use crate::ui::dataset::{at_side, at_subset};
 
 /// How wide the menu and the card are, and how high the card can get.
 const MENU: f32 = 252.;
@@ -36,7 +36,16 @@ impl Viewer {
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
         let Some(origin) = &self.origin else { return };
-        let origin = at_subset(file_of(origin), which);
+        self.open_part(at_subset(origin, which), cx, then);
+    }
+
+    /// Opens another part of the file, whose name stays meanwhile.
+    fn open_part(
+        &mut self,
+        origin: String,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         (self.open, self.making) = (None, None);
         self.turning = self.info.clone();
         let then = Self::then(cx, then);
@@ -45,6 +54,67 @@ impl Viewer {
             self.error = Some(why.into());
         }
         cx.notify();
+    }
+
+    /// The line under the name of the file with X and .raw, to turn from one to the other. Most
+    /// files have none, as there is nothing to choose.
+    pub(super) fn side_line(
+        &self,
+        info: &Info,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if info.sides.is_empty() {
+            return None;
+        }
+        let sides = info.sides.iter().map(|side| {
+            let (name, id) = match side.key.as_str() {
+                "X" => ("X", "side-x"),
+                _ => (".raw", "side-raw"),
+            };
+            let (key, shown) = (side.key.clone(), side.shown);
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .px(px(7.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .map(|d| match shown {
+                    true => d.bg(theme::surface()).text_color(theme::ink()),
+                    false => d
+                        .text_color(theme::muted())
+                        .hover(|s| s.text_color(theme::ink())),
+                })
+                .tooltip(named_tip(
+                    format!("{} genes", thousands(side.genes)),
+                    side.kind.clone(),
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(origin) = this.origin.clone().filter(|_| !shown) else {
+                        return;
+                    };
+                    this.open_part(at_side(&origin, &key), cx, |_, _| {})
+                }))
+                .child(name)
+        });
+        let sides: Vec<_> = sides.collect();
+        Some(
+            div()
+                .flex()
+                .my(px(3.))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(1.))
+                        .p(px(1.5))
+                        .rounded(px(5.))
+                        .bg(theme::sunken())
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .children(sides),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The line under the name of the file that says which of its cells these are, with the menu
@@ -253,7 +323,7 @@ impl Viewer {
     fn drop_subset(&mut self, id: String, cx: &mut Context<Self>) {
         self.dropping = None;
         if let Some(origin) = &self.origin {
-            settings::forget_look(&at_subset(file_of(origin), Some(&id)));
+            settings::forget_look(&at_subset(origin, Some(&id)));
         }
         self.change_subset("drop_subset", json!({ "subset": id }), cx);
     }

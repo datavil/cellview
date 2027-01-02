@@ -349,7 +349,9 @@ def tidy() -> None:
     limit = time.time() - KEEP_DAYS * 86400
     for folder in CACHE.iterdir():
         used = folder / "used"
-        if (folder / "analysis.json").is_file() or any(folder.glob("subsets/*/subset.json")):
+        # What was made of .raw is in a folder of its own.
+        if any((side / "analysis.json").is_file() or any(side.glob("subsets/*/subset.json"))
+               for side in (folder, folder / "raw")):
             continue
         if used.is_file() and used.stat().st_mtime < limit:
             shutil.rmtree(folder, ignore_errors=True)
@@ -551,19 +553,21 @@ class Dataset:
     using: dict[Path, object] = {}
 
     def __init__(self, path: str, report, closed=lambda: False, subset: str | None = None,
-                 place: Path | None = None) -> None:
+                 place: Path | None = None, side: str | None = None) -> None:
         self.path = Path(path).expanduser()
         if not self.path.exists():
             raise Problem(f"There is no file at {self.path}")
-        # What is made of the file is in `root`, and what of the cells shown in `home`.
-        self.root = self.home = place or cache_of(self.path)
+        # What is made of the file is in `root`, what of its .raw, if that is shown, in the folder raw
+        # there, which is `base` then, and what of the cells shown in `home`.
+        self.root = self.base = self.home = place or cache_of(self.path)
+        self.apart = place is not None
         self.home.mkdir(parents=True, exist_ok=True)
         (self.home / "used").touch()
         self._hold(report)
         Dataset.using[self.root] = closed
         self.subset = subset
-        if subset is not None and self._subset_state(subset) is not None:
-            self.home = self.root / "subsets" / subset
+        # Which of X and .raw was asked for, or else was shown last.
+        self.side = side or self._last_side()
         try:
             self._open(report)
         except BaseException:
@@ -648,6 +652,8 @@ class Dataset:
         self.only_genes = False
         # Whether all genes of .raw are read in place of X.
         self.from_raw = False
+        # X and .raw, where the user can turn from one to the other.
+        self.sides: list[dict] = []
 
         # The samples it was made of, where it was here.
         self.combined = combining.told_of(self.path, COMBINED)
@@ -667,6 +673,8 @@ class Dataset:
         self.start = None
         self._name_layers()
         self._read_raw(report)
+        if self.subset is not None and self._subset_state(self.subset) is not None:
+            self.home = self.base / "subsets" / self.subset
         self.counts = self._first("counts", COUNTED)
         # The counts the analysis shown started from, which may be others than one would now.
         self.began = self.counts
@@ -677,7 +685,7 @@ class Dataset:
         self.notes[:0] = [n for n in (self.downloaded or {}).get("notes", ()) if n not in self.notes]
         self.raw, self.numbered = self._number_groups(self.raw)
         self.cells_in_file = self.raw.count_cells()
-        if self.subset is not None and self.home == self.root:
+        if self.subset is not None and self.home == self.base:
             self.subset = None
             self.notes.append("That subset was deleted, or the file has changed since. All cells are shown.")
         self.raw = self._only_subset(self.raw)
@@ -817,7 +825,8 @@ class Dataset:
 
     def _read_raw(self, report) -> None:
         """Read .raw as a layer where it is of the same genes and has what the layers have not, or
-        in place of X where nothing can be made of that. Of any else it is said what is there."""
+        in place of X where nothing can be made of that. Any else the user can turn to, if there is
+        something to be made of it."""
         import cytoplex as cp
         from cytoplex.errors import CytoplexError
 
@@ -845,6 +854,7 @@ class Dataset:
                 self.notes.append(f"The {KINDS[kind]} in .raw are read as well, as the layer raw.")
                 return
         serves = self._first("counts") or self._start_layer()
+        offered = kind != "scaled" and (wanted or genes != here) and not self.apart
         if kind in ("counts", "log") and genes >= here and not serves:
             had = dict(self.__dict__)
             try:
@@ -852,18 +862,51 @@ class Dataset:
                 return
             except Exception as error:  # noqa: BLE001 (what can be read is shown, as before)
                 self.__dict__.update(had)
+                offered = False
                 print(f".raw could not be converted: {error}", file=sys.stderr)
+        if offered:
+            self._offer_raw(genes, kind, report)
+            return
         of = "as many genes" if genes == here else f"{genes:,} genes, beside the {here:,} read here"
-        note = f"The file also has a .raw, which is not shown: {KINDS[kind]} of {of}."
-        if wanted or genes != here:
-            note += " To work with those, save adata.raw.to_adata() as a file and open that."
-        self.notes.append(note)
+        self.notes.append(f"The file also has a .raw, which is not shown: {KINDS[kind]} of {of}.")
 
-    def _take_raw(self, report) -> None:
-        """Show all genes of .raw in place of an X that is scaled or the like, from a copy."""
+    def _last_side(self) -> str:
+        try:
+            return (self.root / "side").read_text("utf-8")
+        except OSError:
+            return "X"
+
+    def _offer_raw(self, genes: int, kind: str, report) -> None:
+        """Let the user turn from X to .raw and back, and show the one chosen. What is made of .raw has
+        a folder of its own, with all a file has there, so neither is mixed with the other."""
+        own = self.kinds[self.scan_arguments.get("layer", "counts")]
+        x = {"key": "X", "genes": self.raw.count_features(), "kind": KINDS[own]}
+        if self.side == "raw":
+            had = dict(self.__dict__)
+            try:
+                self.base = self.home = self.root / "raw"
+                self.base.mkdir(exist_ok=True)
+                self._take_raw(report, chosen=True)
+            except Cancelled:
+                raise
+            except Exception as error:  # noqa: BLE001 (X can be shown, as before)
+                self.__dict__.update(had)
+                # A subset of .raw is none of X.
+                self.side, self.subset = "X", None
+                print(f".raw could not be converted: {error}", file=sys.stderr)
+                self.notes.append("The .raw could not be read. X is shown.")
+        self.sides = [{**x, "shown": not self.from_raw},
+                      {"key": "raw", "genes": genes, "kind": KINDS[kind], "shown": self.from_raw}]
+        part = self.root / "side.part"
+        part.write_text("raw" if self.from_raw else "X", "utf-8")
+        os.replace(part, self.root / "side")
+
+    def _take_raw(self, report, chosen: bool = False) -> None:
+        """Show all genes of .raw in place of X, from a copy: of an X that is scaled or the like, or as
+        the user has `chosen`."""
         import cytoplex as cp
 
-        copy = self.root / "raw.h5ad"
+        copy = self.base / "raw.h5ad"
         if not copy.is_file():
             report("Converting the file")
             part = copy.with_suffix(".part.h5ad")
@@ -871,7 +914,7 @@ class Dataset:
                 warnings.simplefilter("ignore")
                 exec(raw_step(self.path, str(part)), {})  # noqa: S102 (written here, from quoted names)
             # Another was made of X.
-            (self.root / "start.h5ad").unlink(missing_ok=True)
+            (self.base / "start.h5ad").unlink(missing_ok=True)
             os.replace(part, copy)
         atlas = cp.scan(copy, on_duplicate_ids="suffix")
         before, own = self.raw.schema(), self.scan_arguments.get("layer", "counts")
@@ -887,13 +930,18 @@ class Dataset:
                 return {c["name"] for c in schema[part]["columns"]}
             return {one["name"] for one in schema[part]}
 
-        self.notes.append(f"All {after['n_features']:,} genes of .raw are shown, {KINDS[next(iter(self.kinds.values()))]}, "
-                          f"in place of the {before['n_features']:,} of X, which has {kind}.")
-        lost = [f"{what} {', '.join(sorted(gone))}" for part, what in (
-            ("layers", "the layers"), ("features", "the columns of genes"), ("cells", "the columns of cells"),
-            ("embeddings", "the loadings"), ("graphs", "the graphs"),
+        if not chosen:
+            self.notes.append(f"All {after['n_features']:,} genes of .raw are shown, "
+                              f"{KINDS[next(iter(self.kinds.values()))]}, in place of the "
+                              f"{before['n_features']:,} of X, which has {kind}.")
+        lost = [short if chosen else f"{what} {', '.join(sorted(gone))}" for part, what, short in (
+            ("layers", "the layers", "layers"), ("features", "the columns of genes", "gene columns"),
+            ("cells", "the columns of cells", "cell columns"), ("embeddings", "the loadings", "loadings"),
+            ("graphs", "the graphs", "graphs"),
         ) if (gone := names(before, part) - names(after, part) - ({own} if part == "layers" else set()))]
-        if lost:
+        if lost and chosen:
+            self.notes.append(f"Only in X: {', '.join(lost)}.")
+        elif lost:
             self.notes.append(f"What goes with X alone is left out: {'; '.join(lost)}.")
 
     def _note_kinds(self) -> None:
@@ -952,7 +1000,7 @@ class Dataset:
         if found and self.start is None:
             import h5py
 
-            copy = self.root / "start.h5ad"
+            copy = self.base / "start.h5ad"
             if not copy.is_file():
                 part = copy.with_suffix(".part.h5ad")
                 shutil.copyfile(self.source, part)
@@ -969,12 +1017,12 @@ class Dataset:
 
     def _subset_state(self, which: str) -> dict | None:
         try:
-            return json.loads((self.root / "subsets" / which / "subset.json").read_text("utf-8"))
+            return json.loads((self.base / "subsets" / which / "subset.json").read_text("utf-8"))
         except (OSError, ValueError):
             return None
 
     def _write_subset(self, which: str, state: dict) -> None:
-        place = self.root / "subsets" / which / "subset.json"
+        place = self.base / "subsets" / which / "subset.json"
         place.with_suffix(".part").write_text(json.dumps(state, indent=2), "utf-8")
         os.replace(place.with_suffix(".part"), place)
 
@@ -988,7 +1036,7 @@ class Dataset:
 
     def subsets(self) -> list[dict]:
         """The subsets of this file, each after the one it was made of."""
-        states = {folder.name: state for folder in sorted((self.root / "subsets").glob("*"))
+        states = {folder.name: state for folder in sorted((self.base / "subsets").glob("*"))
                   if (state := self._subset_state(folder.name)) is not None}
         out = []
 
@@ -1018,8 +1066,8 @@ class Dataset:
         params = {**DEFAULTS, **(self.params or {}), **dict.fromkeys(CUTOFFS), "batch": batch,
                   **{key: DEFAULTS[key] for key in ("doublets", "remove_doublets", "doublet_batch")}}
         which = str(time.time_ns())
-        (self.root / "subsets" / which).mkdir(parents=True)
-        cells.write_csv(self.root / "subsets" / which / "cells.csv")
+        (self.base / "subsets" / which).mkdir(parents=True)
+        cells.write_csv(self.base / "subsets" / which / "cells.csv")
         self._write_subset(which, {"name": self._own_name(name.strip() or ", ".join(groups)), "of": self.subset,
                                    "column": column, "groups": groups, "cells": len(cells), "params": params})
         return {**self.info(), "made": which}
@@ -1051,7 +1099,7 @@ class Dataset:
         for one in self.subsets():
             if one["of"] == which:
                 self._write_subset(one["id"], {**self._the_subset(one["id"]), "of": state["of"]})
-        shutil.rmtree(self.root / "subsets" / which, ignore_errors=True)
+        shutil.rmtree(self.base / "subsets" / which, ignore_errors=True)
         return self.info()
 
     def _first(self, kind: str, prefer=()) -> str | None:
@@ -2005,6 +2053,7 @@ class Dataset:
             "cells_in_file": self.cells_in_file,
             "subset": self.subset,
             "subsets": self.subsets(),
+            "sides": self.sides,
             "genes_read": self.raw.count_features(),
             # The most variable first, as they are suggested.
             "genes": self.by_variance or self.genes,
@@ -4315,7 +4364,8 @@ class Dataset:
         else:
             if self.from_raw:
                 copy = stem + "-all-genes.h5ad"
-                out += ["# X has only some genes, or values nothing can be made of. All are in .raw.",
+                out += ["# All genes of .raw, in place of X." if self.sides else
+                        "# X has only some genes, or values nothing can be made of. All are in .raw.",
                         raw_step(self.path, copy)]
                 source = quoted(copy)
             elif self.source != self.path:
@@ -4333,6 +4383,8 @@ class Dataset:
                     f"data.write_h5ad({copy})",
                 ]
                 source = copy
+            if self.sides and not self.from_raw:
+                out.insert(0, f"# X of the file is read, and not its .raw of {self.sides[1]['genes']:,} genes.")
             left = self.velocities() if self.params is not None else []
             if left:
                 copy = quoted(stem + "-start.h5ad")
@@ -5260,7 +5312,8 @@ def perform(request: dict, worker: Worker, report) -> dict:
                 samples.fetch(wanted["name"], wanted["sha"], Path(request["path"]), report)
             except samples.Failed as error:
                 raise Problem(str(error)) from error
-        worker.dataset = Dataset(request["path"], report, lambda: worker.closed, request.get("subset"))
+        worker.dataset = Dataset(request["path"], report, lambda: worker.closed, request.get("subset"),
+                                 side=request.get("side"))
         return worker.dataset.info()
     if op in ("datasets", "downloaded", "download", "drop_download"):
         try:

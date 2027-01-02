@@ -93,13 +93,34 @@ pub fn sample(origin: &str) -> Option<&'static Sample> {
 /// What stands between a file and the subset of its cells in what a window is about, so that each
 /// subset is remembered with its own tabs.
 const SUBSET: &str = "#subset=";
+/// The same for X or .raw of it, which is before the subset, as each has its own. The file alone is
+/// whichever was shown last.
+const SIDE: &str = "#side=";
 
-pub fn file_of(origin: &str) -> &str {
-    origin.rsplit_once(SUBSET).map_or(origin, |(file, _)| file)
+/// The file, which of X and .raw, and the subset of what a window is about.
+fn parts_of(origin: &str) -> (&str, Option<&str>, Option<&str>) {
+    let cut = |origin, at| match str::rsplit_once(origin, at) {
+        Some((before, which)) => (before, Some(which)),
+        None => (origin, None),
+    };
+    let (rest, subset) = cut(origin, SUBSET);
+    let (file, side) = cut(rest, SIDE);
+    (file, side, subset)
 }
 
-pub fn at_subset(file: &str, which: Option<&str>) -> String {
-    which.map_or(file.into(), |which| format!("{file}{SUBSET}{which}"))
+pub fn file_of(origin: &str) -> &str {
+    parts_of(origin).0
+}
+
+/// All cells of X or .raw of a file.
+pub fn at_side(origin: &str, side: &str) -> String {
+    format!("{}{SIDE}{side}", file_of(origin))
+}
+
+/// A subset, or all cells, of the same file and of the same of X and .raw.
+pub fn at_subset(origin: &str, which: Option<&str>) -> String {
+    let all = origin.rsplit_once(SUBSET).map_or(origin, |(all, _)| all);
+    which.map_or(all.into(), |which| format!("{all}{SUBSET}{which}"))
 }
 
 /// Why a request came to nothing.
@@ -427,20 +448,27 @@ impl Dataset {
         };
         let title = format!("Opening {}", origin_name(origin));
         let mut with = json!({ "path": path.to_string_lossy() });
-        if let Some((_, which)) = origin.rsplit_once(SUBSET) {
+        let (file, side, subset) = parts_of(origin);
+        if let Some(which) = subset {
             with["subset"] = json!(which);
+        }
+        // A subset without a side is one of X.
+        if let Some(side) = side.or(subset.map(|_| "X")) {
+            with["side"] = json!(side);
         }
         if let Some(sample) = sample {
             let (name, sha) = sample.remote;
             with["sample"] = json!({ "name": name, "sha": sha });
         }
-        let file = file_of(origin).to_string();
+        let file = file.to_string();
         let then = move |this: &mut Self, value, cx: &mut Context<Self>| {
             settings::remember(&file);
             this.take(value)?;
-            // One that is gone is not what is shown.
-            if this.known.info.as_ref().is_some_and(|i| i.subset.is_none()) {
-                this.known.origin = Some(file);
+            // By what is shown, as what was asked for can be gone. X goes by the file alone.
+            if let Some(info) = &this.known.info {
+                let raw = info.sides.iter().any(|s| s.shown && s.key != "X");
+                let all = if raw { at_side(&file, "raw") } else { file };
+                this.known.origin = Some(at_subset(&all, info.subset.as_deref()));
             }
             if this.known.info.as_ref().is_some_and(|i| i.has_counts) {
                 this.ask("suggest", json!({}), cx, |this, value| {
@@ -698,5 +726,23 @@ impl Dataset {
             }
         });
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_side_and_a_subset_are_told_from_the_file() {
+        let raw = at_side("/a/b.h5ad", "raw");
+        let some = at_subset(&raw, Some("7"));
+        assert_eq!(parts_of(&some), ("/a/b.h5ad", Some("raw"), Some("7")));
+        assert_eq!(at_subset(&some, None), raw);
+        assert_eq!(at_side(&some, "X"), "/a/b.h5ad#side=X");
+        // As they were before there were sides.
+        let old = "/a/b.h5ad#subset=7";
+        assert_eq!(parts_of(old), ("/a/b.h5ad", None, Some("7")));
+        assert_eq!(origin_name(&some), "b.h5ad");
     }
 }

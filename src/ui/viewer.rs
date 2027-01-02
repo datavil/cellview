@@ -3080,6 +3080,7 @@ impl Viewer {
                     ))
                     .child(info.title.clone()),
             )
+            .children(self.side_line(info, cx))
             .children(self.subset_line(info, cx))
             .child(
                 div()
@@ -6116,6 +6117,10 @@ impl Viewer {
                 Some(made.groups.iter().map(|g| g.name.clone()).collect())
             }),
             subsets: self.subsets_seen(),
+            side: self.info.as_ref().and_then(|i| {
+                let shown = i.sides.iter().find(|s| s.shown)?;
+                Some(shown.key.clone())
+            }),
             told: self.telling_seen(),
             unsplit: self.splitting.error.as_ref().map(|e| e.to_string()),
         }
@@ -6222,6 +6227,8 @@ pub struct Seen {
     pub told: (Vec<String>, Vec<String>),
     /// The subsets of the file, and the one shown.
     pub subsets: (Vec<String>, Option<String>),
+    /// Which of X and .raw is shown, where there is a choice.
+    pub side: Option<String>,
     /// Why a group was not split.
     pub unsplit: Option<String>,
 }

@@ -31,7 +31,11 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   counts, a note says so. Unspliced and ambiguous counts are never taken for the counts. Counts or
   log values kept in `.raw` are read if the genes are the same. Where X is scaled, as a processed
   scanpy file has it, all genes of `.raw` are shown in its place, with the maps, clusters and columns
-  of the cells, and a note says what is left out. Of any other `.raw` a note says what is there.
+  of the cells, and a note says what is left out.
+- **X or .raw**: a file opens on X. If its `.raw` has something else, such as the counts of all genes, press `.raw`
+  under the name of the file to work on that, and X to go back. Each has its own analysis, names, subsets and plots, so
+  neither changes the other, and the file opens again on the one you had last. The pointer on either says how many genes
+  it has and what its values are. The saved script and the methods say which was used.
 - **One window, one dataset.** The Analysis tab is always there, before the plots, with the cutoffs, the steps
   and the plots they are judged by. The tabs after it are for plots, each with its own genes,
   settings and grid; the one in front has its name, the others an icon. The analysis, the cutoffs and the names of groups are the same in all. Opening

@@ -25,6 +25,9 @@ pub struct Info {
     pub subset: Option<String>,
     #[serde(default)]
     pub subsets: Vec<Subset>,
+    /// X and .raw, where the file has both and one can be turned to the other.
+    #[serde(default)]
+    pub sides: Vec<Side>,
     /// Genes in the file.
     pub genes_read: usize,
     /// The most variable first, once the engine ranked them.
@@ -82,6 +85,17 @@ pub struct Info {
     /// The fewest genes of a cell to start from, less where only some were measured.
     pub least_genes: f64,
     pub notes: Vec<String>,
+}
+
+/// X or the .raw of a file, each of which has an analysis of its own.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Side {
+    /// As the engine is asked for it.
+    pub key: String,
+    pub genes: usize,
+    /// What its values are, in words.
+    pub kind: String,
+    pub shown: bool,
 }
 
 /// Some of the cells of a file, which have an analysis of their own.

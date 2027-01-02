@@ -253,14 +253,24 @@ class TestEngine(unittest.TestCase):
 
     def test_an_analysis_is_kept_however_old(self):
         with tempfile.TemporaryDirectory() as folder:
-            for name in ("opened", "analysed"):
+            kept = {"analysed": "analysis.json", "subset": "subsets/1/subset.json",
+                    "raw": "raw/analysis.json", "raw_subset": "raw/subsets/1/subset.json"}
+            made = {**kept, "opened": None, "raw_opened": "raw/raw.h5ad", "raw_now": "raw/raw.h5ad",
+                    "raw_analysed_now": "raw/analysis.json"}
+            for name, file in made.items():
                 (Path(folder) / name).mkdir()
                 (Path(folder) / name / "used").touch()
-                os.utime(Path(folder) / name / "used", (0, 0))
-            (Path(folder) / "analysed" / "analysis.json").write_text("{}")
+                if not name.endswith("now"):
+                    os.utime(Path(folder) / name / "used", (0, 0))
+                if file:
+                    (Path(folder) / name / file).parent.mkdir(parents=True, exist_ok=True)
+                    (Path(folder) / name / file).write_text("{}")
             engine = Engine(Path(folder))
             engine.close()
-            self.assertEqual([p.name for p in Path(folder).iterdir()], ["analysed"])
+            self.assertEqual({p.name for p in Path(folder).iterdir()}, {*kept, "raw_now", "raw_analysed_now"})
+            for name, file in made.items():
+                if file and name != "raw_opened":
+                    self.assertTrue((Path(folder) / name / file).is_file(), name)
 
     def test_the_file_is_described(self):
         self.assertEqual(self.opened["cells"], 2700)
@@ -3549,22 +3559,16 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         ran = subprocess.run([sys.executable, script.name], cwd=script.parent, capture_output=True, text=True)
         self.assertEqual(ran.returncode, 0, ran.stderr)
 
-        # Neither where X serves, nor where .raw does not.
-        def served(data):
-            data.raw = data
-            data.X = self.normalised(data.X).log1p()
-            return data[:, ::20].copy()
-
+        # Not where .raw does not serve, and there is nothing to turn to.
         def scaled(data):
             data = self.processed(data)
             data.raw = data
             return data[:, ::2].copy()
 
-        for name, change, layer, has in (("served", served, "log", "raw counts"),
-                                         ("scaled", scaled, "scaled", "scaled values")):
-            info = self.made_of_sample(name, change)[1]
-            self.assertIn({"name": "X", "kind": layer}, info["layers"])
-            self.assertIn(f"not shown: {has} of", " ".join(info["notes"]))
+        info = self.made_of_sample("scaled", scaled)[1]
+        self.assertIn({"name": "X", "kind": "scaled"}, info["layers"])
+        self.assertIn("not shown: scaled values of", " ".join(info["notes"]))
+        self.assertEqual(info["sides"], [])
 
         def counted(by_gene):
             def change(data):
@@ -3589,7 +3593,109 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         # Cytoplex reads none that is stored gene by gene.
         info = self.made_of_sample("by_gene", counted(True))[1]
         self.assertFalse(info["has_counts"])
-        self.assertIn("not shown: raw counts of as many genes", " ".join(info["notes"]))
+        self.assertEqual([(s["kind"], s["shown"]) for s in info["sides"]],
+                         [("log-normalised values", True), ("raw counts", False)])
+
+    @classmethod
+    def with_counts_in_raw(cls, data):
+        """As many keep it: counts of all genes in .raw, and logarithms of some in X."""
+        import numpy as np
+
+        data.raw = data
+        data.X = cls.normalised(data.X).log1p()
+        data = data[:, ::4].copy()
+        data.var["dispersions"] = 1.0
+        data.obs["louvain"] = [f"c{i % 5}" for i in range(data.n_obs)]
+        data.obsm["X_umap"] = np.random.default_rng(0).normal(size=(data.n_obs, 2)).astype(np.float32)
+        return data
+
+    def test_raw_is_turned_to_and_has_an_analysis_of_its_own(self):
+        import anndata
+        import cytoplex as cp
+        import numpy as np
+
+        path, info = self.made_of_sample("sides", self.with_counts_in_raw)
+        before = hashlib.sha256(path.read_bytes()).hexdigest()
+        ask = functools.partial(self.engine.ask, data="sides")
+
+        def shown(info):
+            return next(s["key"] for s in info["sides"] if s["shown"])
+
+        def clusters(atlas):
+            return dict(zip(atlas.cell_ids().to_list(), atlas.pull("leiden").cast(str).to_list(), strict=True))
+
+        # It opens on X, and only says what else there is.
+        self.assertEqual(info["sides"], [
+            {"key": "X", "genes": 8185, "kind": "log-normalised values", "shown": True},
+            {"key": "raw", "genes": 32738, "kind": "raw counts", "shown": False}])
+        self.assertEqual((info["genes_read"], info["has_counts"], info["notes"]), (8185, False, []))
+        x = ask("analyse", params={})
+        ask("name", column="leiden", names={"0": "Of X"})
+        group = ask("groups", column="leiden")["groups"][0]["name"]
+        of_x = ask("make_subset", name="X only", column="leiden", groups=[group])["made"]
+        folder = Path(self.folder.name) / "sides"
+        folder.mkdir()
+        ask("save_data", path=str(folder / "x.cpx"))
+        ask("save_script", path=str(folder / "x.py"), spec=spec("sizes", group="louvain"))
+        self.assertIn("# X of the file is read, and not its .raw of 32,738 genes.", (folder / "x.py").read_text("utf-8"))
+        said = "The file has log-normalised values of 8,185 genes in X and raw counts of 32,738 genes in .raw. Those in {} were used."
+        self.assertIn(said.format("X"), ask("methods")["paragraphs"])
+
+        # Nothing made of X is there, and the values are those anndata has.
+        raw = ask("open", path=str(path), side="raw")
+        self.assertEqual((shown(raw), raw["genes_read"], raw["has_counts"]), ("raw", 32738, True))
+        self.assertEqual((raw["analysed"], raw["names"], raw["subsets"], raw["drawn"]), (False, {}, [], []))
+        self.assertEqual(raw["notes"], ["Only in X: gene columns."])
+        self.assertEqual(raw["embeddings"], ["X_umap"])
+        ask("save_data", path=str(folder / "opened.cpx"))
+        right, atlas = anndata.read_h5ad(path).raw.to_adata(), cp.scan(folder / "opened.cpx")
+        self.assertEqual(list(atlas.cell_ids()), list(right.obs_names))
+        self.assertEqual(list(atlas.feature_ids()), list(right.var_names))
+        values = np.vstack([b.toarray() for b in atlas.layer("counts").to_batches(n_cells=512)])
+        np.testing.assert_array_equal(values, right.X.toarray())
+        # What comes of it is what comes of that saved as a file, as one was told to do before.
+        right.write_h5ad(folder / "right.h5ad")
+        self.engine.ask("open", data="right", path=str(folder / "right.h5ad"))
+        self.engine.ask("analyse", data="right", params=TUTORIAL)
+        self.engine.ask("save_data", data="right", path=str(folder / "right.cpx"))
+        done = ask("analyse", params=TUTORIAL)
+        ask("name", column="leiden", names={"1": "Of raw"})
+        ask("save_data", path=str(folder / "raw.cpx"))
+        found = clusters(cp.scan(folder / "raw.cpx"))
+        self.assertEqual(found, clusters(cp.scan(folder / "right.cpx")))
+        self.assertIn(said.format(".raw"), ask("methods")["paragraphs"])
+        ask("save_script", path=str(folder / "s.py"), spec=spec("sizes", group="leiden"))
+        self.assertIn(".raw.to_adata()", (folder / "s.py").read_text("utf-8"))
+        ran = subprocess.run([sys.executable, "s.py"], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(found, clusters(cp.scan(folder / "sides-analysis.cpx")))
+        names, code = self.notebook_of("sides", folder / "n.ipynb")
+        self.assertIn(".raw.to_adata()", code[names.index("Opening the data")])
+        group = ask("groups", column="leiden")["groups"][0]["name"]
+        of_raw = ask("make_subset", name="Raw only", column="leiden", groups=[group])["made"]
+        inner = ask("open", path=str(path), side="raw", subset=of_raw)
+        self.assertEqual((shown(inner), inner["subset"], inner["genes_read"]), ("raw", of_raw, 32738))
+
+        # One side is as it was left after the other, and the one shown last is opened.
+        for side, kept, name, subset in (("X", x, {"0": "Of X"}, "X only"), (None, x, {"0": "Of X"}, "X only"),
+                                         ("raw", done, {"1": "Of raw"}, "Raw only"),
+                                         (None, done, {"1": "Of raw"}, "Raw only")):
+            again = ask("open", path=str(path), side=side)
+            self.assertEqual(shown(again), shown(kept))
+            self.assertEqual((again["analysed"], again["params"], again["cells"]),
+                             (True, kept["params"], kept["cells"]))
+            self.assertEqual((again["names"], [s["name"] for s in again["subsets"]]), ({"leiden": name}, [subset]))
+        # A subset of X is none of .raw.
+        gone = ask("open", path=str(path), side="raw", subset=of_x)
+        self.assertEqual((gone["subset"], shown(gone)), (None, "raw"))
+        self.assertEqual(ask("open", path=str(path), side="X", subset=of_x)["subset"], of_x)
+        # Where .raw cannot be read, X is there as it was.
+        [copy] = [p for p in self.cache.glob("*/raw/raw.h5ad") if (p.parent / "subsets" / of_raw).is_dir()]
+        copy.write_bytes(b"nothing")
+        broken = ask("open", path=str(path), side="raw")
+        self.assertEqual((shown(broken), broken["analysed"], broken["names"]), ("X", True, {"leiden": {"0": "Of X"}}))
+        self.assertIn("The .raw could not be read. X is shown.", broken["notes"])
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), before)
 
     def test_numbers_that_name_clusters_or_samples_are_groups(self):
         def change(data):

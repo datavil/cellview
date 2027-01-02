@@ -4118,6 +4118,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// A file as others leave it: clusters, a map and the logarithms of some genes, with the counts
+    /// of all in .raw.
+    fn processed_file(data: &std::path::Path) {
+        let made = std::process::Command::new(std::env::var("CELLVIEW_PYTHON").unwrap())
+            .arg("-c")
+            .arg(
+                "import sys, anndata, numpy as np; \
+                 d = anndata.read_h5ad('samples/pbmc3k.h5ad')[:600].copy(); d.raw = d; \
+                 d = d[:, ::4].copy(); d.X = d.X.astype(np.float32).log1p(); \
+                 d.obs['louvain'] = ['abc'[i % 3] for i in range(600)]; \
+                 d.obsm['X_umap'] = np.random.default_rng(0).normal(size=(600, 2)); \
+                 d.write_h5ad(sys.argv[1])",
+            )
+            .arg(data)
+            .status();
+        assert!(made.unwrap().success());
+    }
+
+    #[gpui::test]
+    fn raw_is_turned_to_and_back(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("sides");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("cells.h5ad");
+        processed_file(&data);
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1180.), px(1300.)));
+        view.update(cx, |w, cx| w.open_paths(vec![data.clone()], cx));
+        let shown = |s: &Seen, side: &str| s.side.as_deref() == Some(side) && s.picture.is_some();
+        until(&view, cx, "the file", |s| shown(s, "X"));
+        click(cx, "tab-0");
+        let x = until(&view, cx, "its groups", |s| {
+            s.groups.len() == 3 && s.picture.is_some()
+        });
+
+        // Each side has the plots and the analysis that were made there.
+        click(cx, "side-raw");
+        until(&view, cx, ".raw", |s| shown(s, "raw"));
+        cx.simulate_keystrokes("secondary-r");
+        let raw = until(&view, cx, "the analysis", |s| {
+            s.by.as_deref() == Some("leiden") && s.picture.is_some()
+        });
+        assert_eq!((&raw.side, &raw.error), (&Some("raw".into()), &None));
+        let origin = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |w, cx| w.set.read(cx).known().origin.clone().unwrap())
+        };
+        assert!(origin(cx).ends_with("cells.h5ad#side=raw"));
+        click(cx, "side-x");
+        let back = until(&view, cx, "X again", |s| {
+            shown(s, "X") && s.groups.len() == 3
+        });
+        assert_eq!((&back.by, &back.groups), (&x.by, &x.groups));
+        assert!(origin(cx).ends_with("cells.h5ad"));
+        // A press on the one shown opens nothing.
+        click(cx, "side-x");
+        assert!(view.read_with(cx, |w, cx| w.set.read(cx).known().busy.is_none()));
+        click(cx, "side-raw");
+        let again = until(&view, cx, ".raw again", |s| {
+            shown(s, "raw") && !s.groups.is_empty()
+        });
+        assert_eq!((again.by, again.groups), (raw.by, raw.groups));
+
+        // The file alone is the side shown last.
+        view.update(cx, |w, cx| w.open_paths(vec![data], cx));
+        until(&view, cx, "the file", |s| {
+            shown(s, "raw") && !s.groups.is_empty()
+        });
+        assert!(origin(cx).ends_with("cells.h5ad#side=raw"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[gpui::test]
     fn a_subset_has_an_analysis_of_its_own(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
