@@ -223,6 +223,18 @@ STEPS = {
     "LEIDEN": "Find clusters",
 }
 
+# What is said while one of them runs: the step of the panel it belongs to. The others are of the first.
+DOING = {
+    "SCRUBLET": "Doublet detection",
+    "HIGHLY_VARIABLE_GENES": "Feature selection",
+    "PCA": "Dimensionality reduction",
+    "HARMONY": "Dimensionality reduction",
+    "NEIGHBORS": "Neighbours and UMAP",
+    "UMAP": "Neighbours and UMAP",
+    "LEIDEN": "Clustering",
+    "TSNE": "Computing the t-SNE",
+}
+
 
 class Problem(Exception):
     """Something to tell the user, in words written for them."""
@@ -2474,17 +2486,53 @@ class Dataset:
     def raw_genes(self):
         return self.raw.feature_ids()
 
-    def _run(self, plan, report, text: str) -> str:
+    @staticmethod
+    def _phases(plan) -> tuple[int, list[tuple[int, bool, str]]]:
+        """How many times a plan goes over the cells, and what it does meanwhile: after how many of
+        these times each thing begins, whether it is work in memory, and the steps of the panel it is.
+
+        Cytoplex counts the cells it has gone over, but not the work in memory between, which
+        takes most of the time. So the count tells what is being done, and not how much is left."""
+        nodes = plan.explain(format="json")["optimized"]["nodes"][::-1]
+        phases, times = [], 0
+        # What is read more than once is held in memory, which takes a time of its own.
+        held = sum(node["holds_input"] for node in nodes if node["name"] == "SCAN")
+        for node in nodes:
+            name = DOING.get(node["name"], "Filtering")
+            # Harmony reads the batch of each cell before it works in memory.
+            if again := node["statistics_passes"] + (node["name"] == "HARMONY"):
+                phases.append((times, False, name))
+                times += again + node["holds_input"] + held
+                held = 0
+            if node["blocks"] == "in_memory":
+                if phases and phases[-1][1]:
+                    if name not in phases[-1][2].split(", "):
+                        phases[-1] = (times, True, f"{phases[-1][2]}, {name}")
+                else:
+                    phases.append((times, True, name))
+        return times + 1, [*phases, (times, False, "Saving the result")]
+
+    def _run(self, plan, report, code: str) -> str:
         """Run a plan into a new store of the cache and show that from now on."""
         import cytoplex as cp
 
-        last = [0.0]
+        times, phases = self._phases(plan)
+        last, said = 0.0, phases[0][2]
+        report(said, code=code)
 
         def progress(done: int, total: int) -> None:
+            nonlocal last, said
+            cells, other = divmod(total, times)
+            doing = next(name for after, in_memory, name in reversed(phases)
+                         if done > after * cells or done == after * cells and (in_memory or not after))
+            if other:
+                # It goes over them another number of times than was thought.
+                doing = "Running the steps"
             now = time.monotonic()
-            if now - last[0] > 0.08:
-                last[0] = now
-                report(text, done / total if total else None)
+            # What is begun is always said, as nothing may be counted again until it is done.
+            if doing != said or now - last > 0.08:
+                last, said = now, doing
+                report(doing)
 
         store = f"analysis-{time.time_ns()}.cpx"
         plan.sink_zarr(self.home / store, progress=progress)
@@ -2518,12 +2566,8 @@ class Dataset:
         began = time.monotonic()
         peak = peak_memory()
         plan, p, code = self.plan(params)
-        doublets = "doublets, " if p["doublets"] is not None and self.counts is not None else ""
-        batch = "batch correction, " if p["batch"] else ""
-        text = f"Filtering, {doublets}normalising, PCA, {batch}neighbours, UMAP and clusters"
-        report(text, code="\n".join(code))
         try:
-            store = self._run(plan, report, text)
+            store = self._run(plan, report, "\n".join(code))
         except Exception as error:
             if "highly_variable_genes" not in str(error) or p["flavor"] == DEFAULTS["flavor"]:
                 raise
@@ -2545,9 +2589,7 @@ class Dataset:
 
     def cluster(self, resolution: float, report) -> dict:
         code = "plan = atlas" + self.leiden(resolution)
-        report("Finding clusters", code=code)
-        plan = self._planned([code], self.atlas)
-        store = self._run(plan, report, "Finding clusters")
+        store = self._run(self._planned([code], self.atlas), report, code)
         self._replace({**DEFAULTS, **(self.params or {}), "resolution": float(resolution)}, self.began)
         self._forget_names("leiden")
         # The graph is the same, so what was split of other columns stays.
@@ -2582,8 +2624,7 @@ class Dataset:
             raise Problem("Run the analysis first. A t-SNE is made of its components.")
         if TSNE not in self.maps():
             code = "plan = atlas" + self._tsne_step()
-            report("Computing the t-SNE", code=code)
-            store = self._run(self._planned([code], self.atlas), report, "Computing the t-SNE")
+            store = self._run(self._planned([code], self.atlas), report, code)
             self._settle()
             self._save(store)
         return self.info()
@@ -4094,7 +4135,7 @@ class Dataset:
                           "would be saved with the new one. Open the .h5ad they come from, run the "
                           "analysis there, and save that.")
         if target.suffix.lower() == ".h5ad":
-            self.shown.sink_h5ad(target, overwrite=True)
+            self.shown.sink_h5ad(target, overwrite=True, progress=progress)
         else:
             self.shown.sink_zarr(target, overwrite=True, progress=progress)
         return {"path": str(target)}

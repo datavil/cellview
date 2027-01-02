@@ -8,6 +8,7 @@ import contextlib
 import functools
 import hashlib
 import http.server
+import itertools
 import json
 import os
 import re
@@ -2579,6 +2580,17 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
             at += 12 + size
         return found
 
+    def steps_told(self):
+        """What the last request said it was doing, each thing once."""
+        return [text for text, _ in itertools.groupby(m["text"] for m in self.engine.progress)]
+
+    def assert_analysis_told(self, steps):
+        """Each step was said, in this order. Cytoplex tells its count every 20 ms, and these two can
+        be over before that with so few cells, so they may be missing."""
+        told = self.steps_told()
+        brief = {"Filtering", "Feature selection"} - set(told)
+        self.assertEqual(told, [step for step in steps if step not in brief])
+
     def test_the_code_of_an_analysis_is_told(self):
         copy = Path(self.folder.name) / "code.h5ad"
         copy.write_bytes(SAMPLE.read_bytes())
@@ -2587,6 +2599,12 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.engine.ask("analyse", data="code", params=params)
         ran = [m["code"] for m in self.engine.progress if "code" in m]
         self.assertEqual(ran, [shown])
+        # What is done is said by the names of the steps in the panel. How much of it is not, as
+        # most of the time is work that Cytoplex does not count.
+        self.assert_analysis_told([
+            "Checking the cells", "Filtering", "Feature selection", "Dimensionality reduction",
+            "Neighbours and UMAP, Clustering", "Saving the result"])
+        self.assertFalse([m for m in self.engine.progress if "progress" in m])
         for part in ("n_genes_by_counts\") >= 200", "n_top_genes=2000", "resolution=1.0"):
             self.assertIn(part, shown)
         # The saved script has the very same lines.
@@ -2599,6 +2617,7 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertEqual(shown, 'plan = atlas.leiden(into="leiden", resolution=1.5, seed=0)')
         self.engine.ask("cluster", data="code", resolution=1.5)
         self.assertEqual([m["code"] for m in self.engine.progress if "code" in m], [shown])
+        self.assertEqual(self.steps_told(), ["Clustering", "Saving the result"])
         other = self.engine.ask("passing", data="code", params={**finer, "n_neighbors": 20})
         self.assertIn("n_neighbors=20", other["code"])
 
@@ -3490,6 +3509,9 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertEqual((opened["doublets"], opened["batches"]), (None, []))
         # scanpy 1.12 calls 43 to 45 of these cells, or 32, by the seed.
         marked = self.engine.ask("analyse", data="dbl", params={"doublets": 5})
+        self.assert_analysis_told([
+            "Checking the cells", "Doublet detection", "Filtering", "Feature selection",
+            "Dimensionality reduction", "Neighbours and UMAP, Clustering", "Saving the result"])
         self.assertEqual(marked["cells"], 2700)
         self.assertTrue(30 <= marked["doublets"] <= 50, marked["doublets"])
         self.assertIn("predicted_doublet", [c["name"] for c in marked["columns"]])
@@ -3860,6 +3882,9 @@ print(json.dumps([[layer[a].to_list() for a in "xyz"], [plot.labels[a] for a in 
         self.assertIn('.neighbors("X_pca_harmony", n_neighbors=15)', shown)
         done = self.engine.ask("analyse", data="bat", params=params)
         self.assertEqual([m["code"] for m in self.engine.progress if "code" in m], [shown])
+        self.assertEqual(self.steps_told()[-3:], [
+            "Dimensionality reduction", "Dimensionality reduction, Neighbours and UMAP, Clustering",
+            "Saving the result"])
         self.assertIn("X_pca_harmony", done["embeddings"])
         self.assertEqual(done["params"]["batch"], "donor")
         self.engine.ask("plot", data="bat", spec=spec("embedding", embedding="X_pca_harmony"))

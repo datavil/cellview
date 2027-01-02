@@ -14,7 +14,6 @@ import datetime
 import errno
 import http.client
 import json
-import math
 import os
 import re
 import shutil
@@ -201,15 +200,13 @@ def _fetch(one: dict, coming: Path, note: Path, report) -> None:
                 if not have and answer.headers.get("ETag") != now["etag"]:
                     raise Failed("CELLxGENE has another file for this dataset now. Try again.")
                 with open(coming, "ab" if have else "wb") as out:
-                    began, first, said = time.monotonic(), have, 0.0
+                    said = 0.0
                     while block := answer.read(1 << 18):
                         out.write(block)
                         have += len(block)
                         if (moment := time.monotonic()) - said > 0.2:
                             said = moment
-                            left = (size - have) * (moment - began) / max(have - first, 1)
-                            report(f"Downloading {_of(have, size)}{_left(left) if moment - began > 3 else ''}",
-                                   have / size)
+                            report(f"Downloading {_of(have, size)}", have / size)
                     out.flush()
                     os.fsync(out.fileno())
     except urllib.error.HTTPError as error:
@@ -329,10 +326,6 @@ def _large(size: float) -> str:
 def _of(have: int, size: int) -> str:
     unit, by = ("GB", 1e9) if size >= 1e9 else ("MB", 1e6)
     return f"{have / by:.{1 if unit == 'GB' else 0}f} of {_large(size)}"
-
-
-def _left(seconds: float) -> str:
-    return f" · {math.ceil(seconds / 60)} min left" if seconds > 60 else " · under 1 min left"
 
 
 def _said(value) -> str:

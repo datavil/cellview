@@ -42,8 +42,7 @@ pub(super) struct Combining {
     data: u64,
     /// The number of the request that combines them, and how far it is.
     request: Option<u64>,
-    text: SharedString,
-    fraction: Option<f32>,
+    progress: Progress,
     error: Option<SharedString>,
 }
 
@@ -68,8 +67,7 @@ impl Viewer {
             columns: Vec::new(),
             data: engine::new_dataset(),
             request: None,
-            text: SharedString::default(),
-            fraction: None,
+            progress: Progress::new(""),
             error: None,
         });
         if table.request.is_some() {
@@ -288,7 +286,7 @@ impl Viewer {
             // It answers for itself once it has stopped, and the table stays as it was.
             if let Some(request) = table.request {
                 engine::shared().cancel(table.data, request);
-                (table.text, table.fraction) = ("Stopping".into(), None);
+                table.progress = Progress::new("Stopping");
                 return cx.notify();
             }
         }
@@ -316,7 +314,7 @@ impl Viewer {
         let data = table.data;
         let (request, mut answers) = engine::shared().ask(data, "combine", with);
         (table.request, table.error) = (Some(request), None);
-        (table.text, table.fraction) = ("Reading the samples".into(), None);
+        table.progress = Progress::new("Reading the samples");
         cx.spawn(async move |this, cx| {
             while let Some(answer) = answers.next().await {
                 let _ = this.update(cx, |this, cx| {
@@ -325,8 +323,8 @@ impl Viewer {
                     };
                     match answer {
                         Answer::Progress { text, fraction, .. } => {
-                            if table.text != "Stopping" {
-                                (table.text, table.fraction) = (text.into(), fraction);
+                            if table.progress.text != "Stopping" {
+                                table.progress.take(text, fraction);
                             }
                         }
                         Answer::Done(value) => {
@@ -419,38 +417,10 @@ impl Viewer {
             false => "Counting cells".into(),
             true => format!("{} cells", thousands(cells)),
         };
-        let percent = table.fraction.map(|f| format!("{:.0}%", f * 100.));
         let progress = working.then(|| {
-            div()
+            (table.progress.lines())
                 .debug_selector(|| "combine-progress".into())
                 .pt(px(6.))
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(progress_bar(table.fraction))
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .text_size(px(12.))
-                        .text_color(theme::ink())
-                        // It breathes, so that a long step is not taken for a stop.
-                        .child(div().child(table.text.clone()).with_animation(
-                            "breathe",
-                            Animation::new(Duration::from_millis(1600)).repeat(),
-                            |el, delta| {
-                                let wave = (delta * std::f32::consts::TAU).cos();
-                                el.opacity(0.7 + 0.3 * wave)
-                            },
-                        ))
-                        .children(percent.map(|p| {
-                            div()
-                                .font_family(theme::MONO)
-                                .text_size(px(11.5))
-                                .text_color(theme::muted())
-                                .child(p)
-                        })),
-                )
         });
         let ready = table.lines.len() > 1 && !working;
         let sheet = div()

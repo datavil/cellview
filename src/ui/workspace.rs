@@ -1101,13 +1101,15 @@ impl Workspace {
     /// has its name, as it is the one people look for.
     fn analysis_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let front = self.analysing;
-        let activity = self.analysis.read(cx).activity();
+        let analysis = self.analysis.read(cx);
+        let activity = analysis.activity();
+        let says = (analysis.doing()).unwrap_or("Steps of the analysis".into());
         let color = if front { theme::ink() } else { theme::muted() };
         tab_shape(front)
             .id("analysis")
             .debug_selector(|| "analysis".into())
             .px(px(12.))
-            .tooltip(tip("Steps of the analysis"))
+            .tooltip(tip(says))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -1130,7 +1132,7 @@ impl Workspace {
     fn tab(&self, i: usize, tab: &Entity<Viewer>, cx: &mut Context<Self>) -> impl IntoElement {
         let viewer = tab.read(cx);
         let title = viewer.title(cx);
-        let activity = viewer.activity();
+        let (activity, doing) = (viewer.activity(), viewer.doing());
         let front = i == self.active && !self.analysing;
         let group: SharedString = format!("tab-{i}").into();
 
@@ -1141,9 +1143,9 @@ impl Workspace {
             .max_w(px(300.))
             .when(front, |d| d.pl(px(12.)).pr(px(6.)))
             // As wide as its name when open, and a small picture of the plot when not.
-            .when(!front, |d| {
-                let title = title.clone();
-                d.px(px(10.)).tooltip(tip(title))
+            .when(!front, |d| d.px(px(10.)))
+            .when(!front || doing.is_some(), |d| {
+                d.tooltip(tip(doing.unwrap_or(title.clone())))
             })
             // Dragged along the bar to reorder; dropped on another tab, it
             // takes that tab's place.
@@ -3026,6 +3028,14 @@ mod tests {
         assert_eq!((now.cells, now.error), (Some(2700), None));
 
         cx.simulate_keystrokes("secondary-r");
+        // While it runs, the step is named as the panel has it.
+        let named = "Neighbours and UMAP, Clustering";
+        let start = std::time::Instant::now();
+        while seen(&view, cx).doing.as_deref() != Some(named) {
+            assert!(start.elapsed() < Duration::from_secs(25), "never {named}");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
         // Finer clusters, without the rest of it again.
         click(cx, "step-clustering");

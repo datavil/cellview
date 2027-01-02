@@ -32,6 +32,7 @@ use crate::ui::parts::{
     card, chip, clip, divide, group, hang, heading, item, keys, label, menu, named_tip, pill,
     primary, secondary, spaced, swallow, swatch, tab, tip, toggle,
 };
+use crate::ui::progress::Progress;
 
 mod active;
 mod adding;
@@ -107,39 +108,6 @@ const LARGEST: f32 = 4096.;
 const CLOSEST: f32 = 12.;
 /// How many genes a plot of many is given.
 const MANY_GENES: usize = 40;
-
-/// How far some work is, or that it goes on where that is not known.
-fn progress_bar(fraction: Option<f32>) -> impl IntoElement {
-    div()
-        .relative()
-        .h(px(4.))
-        .w_full()
-        .rounded_full()
-        .bg(theme::sunken())
-        .overflow_hidden()
-        .child(match fraction {
-            Some(f) => div()
-                .h_full()
-                .w(relative(f.clamp(0.005, 1.0)))
-                .rounded_full()
-                .bg(theme::ink())
-                .into_any_element(),
-            None => div()
-                .id("indeterminate")
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .w(relative(0.28))
-                .rounded_full()
-                .bg(theme::ink())
-                .with_animation(
-                    "travel",
-                    Animation::new(Duration::from_millis(1600)).repeat(),
-                    |el, delta| el.left(relative(-0.28 + delta * 1.28)),
-                )
-                .into_any_element(),
-        })
-}
 
 /// A plot as it was drawn.
 struct Picture {
@@ -760,7 +728,15 @@ impl Viewer {
 
     /// Whether something runs, and how far it is where that is known.
     pub fn activity(&self) -> Option<Option<f32>> {
-        self.busy.as_ref().map(|b| b.fraction)
+        self.busy.as_ref().map(|b| b.progress.fraction)
+    }
+
+    /// What is being done, for the tip of the tab.
+    pub fn doing(&self) -> Option<SharedString> {
+        let busy = self.busy.as_ref()?;
+        let text = &busy.progress.text;
+        let said = if text.is_empty() { &busy.title } else { text };
+        Some(clip(said, 40).into())
     }
 
     /// Whether there are data to do something with, and nothing being done.
@@ -5470,8 +5446,7 @@ impl Viewer {
     }
 
     fn working(&self, busy: &Busy, cx: &mut Context<Self>) -> impl IntoElement {
-        let percent = busy.fraction.map(|f| format!("{:.0}%", f * 100.0));
-        let log: Vec<String> = busy.log.iter().rev().take(6).rev().cloned().collect();
+        let log: Vec<SharedString> = busy.log.iter().rev().take(6).rev().cloned().collect();
         div()
             .absolute()
             .inset_0()
@@ -5498,15 +5473,9 @@ impl Viewer {
                                     .text_color(theme::ink())
                                     .child(busy.title.clone()),
                             )
-                            .children(percent.map(|p| {
-                                div()
-                                    .font_family(theme::MONO)
-                                    .text_size(px(11.5))
-                                    .text_color(theme::muted())
-                                    .child(p)
-                            })),
+                            .child(busy.progress.far()),
                     )
-                    .child(progress_bar(busy.fraction))
+                    .child(busy.progress.bar())
                     .child(
                         div()
                             .flex()
@@ -5519,7 +5488,7 @@ impl Viewer {
                                     .font_family(theme::MONO)
                                     .text_size(px(10.5))
                                     .text_color(theme::muted())
-                                    .child(clip(&busy.text, 58)),
+                                    .child(clip(&busy.progress.text, 58)),
                             )
                             .child(
                                 div()
@@ -6062,6 +6031,7 @@ impl Viewer {
     /// What the tests look at, in one line.
     pub fn seen(&self) -> Seen {
         Seen {
+            doing: self.doing().map(Into::into),
             panel: self.chosen_panel(),
             cells: self.info.as_ref().map(|i| i.cells),
             view: self.view,
@@ -6160,6 +6130,8 @@ impl Viewer {
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct Seen {
+    /// What is being done.
+    pub doing: Option<String>,
     /// The plot of the grid that is selected.
     pub panel: Option<usize>,
     pub cells: Option<usize>,

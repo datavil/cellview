@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use crate::data::{Info, NotebookCell, Params, Plan, Sketch, Suggested};
 use crate::engine::{self, Answer};
 use crate::settings;
+use crate::ui::progress::Progress;
 
 /// The sample, by the name it is remembered by, and as it is in the program.
 pub const SAMPLE: &str = "sample:pbmc3k";
@@ -112,9 +113,9 @@ pub struct Failure {
 #[derive(Clone)]
 pub struct Busy {
     pub title: SharedString,
-    pub text: String,
-    pub fraction: Option<f32>,
-    pub log: Vec<String>,
+    pub progress: Progress,
+    /// What was done before that.
+    pub log: Vec<SharedString>,
     /// The Python being run, where it is an analysis.
     pub code: Option<String>,
     /// The engine's number for it, to stop it by.
@@ -300,8 +301,7 @@ impl Dataset {
         let (request, mut answers) = engine::shared().ask(data, op, with);
         self.known.busy = Some(Busy {
             title: title.into(),
-            text: String::new(),
-            fraction: None,
+            progress: Progress::new(""),
             log: Vec::new(),
             code: None,
             request,
@@ -317,11 +317,11 @@ impl Dataset {
                         let _ = this.update(cx, |this, cx| {
                             let ours = |b: &&mut Busy| b.request == request;
                             if let Some(busy) = this.known.busy.as_mut().filter(ours) {
-                                if busy.text != text && !busy.text.is_empty() {
-                                    busy.log.push(std::mem::take(&mut busy.text));
+                                let before = busy.progress.text.clone();
+                                if before != text && !before.is_empty() {
+                                    busy.log.push(before);
                                 }
-                                busy.text = text;
-                                busy.fraction = fraction;
+                                busy.progress.take(text, fraction);
                                 busy.code = code.or(busy.code.take());
                                 cx.notify();
                             }

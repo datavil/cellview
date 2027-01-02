@@ -67,8 +67,7 @@ pub(super) struct Public {
     /// The request that fetches the list, and that which downloads, with how far they are.
     listing: Option<u64>,
     request: Option<u64>,
-    text: SharedString,
-    fraction: Option<f32>,
+    progress: Progress,
     error: Option<SharedString>,
 }
 
@@ -225,8 +224,7 @@ impl Viewer {
                 room: 1,
                 listing: None,
                 request: None,
-                text: SharedString::default(),
-                fraction: None,
+                progress: Progress::new(""),
                 error: None,
             });
             self.read_public(cx);
@@ -279,7 +277,7 @@ impl Viewer {
                         // A download that was begun meanwhile says how far it is itself.
                         Answer::Progress { .. } if sheet.request.is_some() => {}
                         Answer::Progress { text, fraction, .. } => {
-                            (sheet.text, sheet.fraction) = (text.into(), fraction);
+                            sheet.progress.take(text, fraction);
                         }
                         Answer::Done(mut value) => {
                             sheet.listing = None;
@@ -366,7 +364,7 @@ impl Viewer {
         let with = json!({ "version": version });
         let (request, mut answers) = engine::shared().ask(data, "download", with);
         (sheet.request, sheet.error) = (Some(request), None);
-        (sheet.text, sheet.fraction) = ("Asking CELLxGENE for it".into(), None);
+        sheet.progress = Progress::new("Asking CELLxGENE for it");
         cx.spawn(async move |this, cx| {
             while let Some(answer) = answers.next().await {
                 let _ = this.update(cx, |this, cx| {
@@ -375,8 +373,8 @@ impl Viewer {
                     };
                     match answer {
                         Answer::Progress { text, fraction, .. } => {
-                            if sheet.text != "Stopping" {
-                                (sheet.text, sheet.fraction) = (text.into(), fraction);
+                            if sheet.progress.text != "Stopping" {
+                                sheet.progress.take(text, fraction);
                             }
                         }
                         Answer::Done(value) => {
@@ -404,7 +402,7 @@ impl Viewer {
             // It answers for itself once it has stopped.
             if let Some(request) = sheet.request {
                 engine::shared().cancel(sheet.data, request);
-                (sheet.text, sheet.fraction) = ("Stopping".into(), None);
+                sheet.progress = Progress::new("Stopping");
                 return cx.notify();
             }
         }
@@ -439,12 +437,17 @@ impl Viewer {
             Some(days) => Some(format!("Updated {days} days ago")),
         };
         let typed = sheet.input.read(cx).text().to_string();
+        let progress = || {
+            (sheet.progress.lines())
+                .debug_selector(|| "public-progress".into())
+                .pt(px(10.))
+        };
         let body = if working {
             let line = sheet.dataset().map(|one| line(one, &typed, false, true));
-            div().children(line).child(self.public_progress(sheet))
+            div().children(line).child(progress())
         } else if sheet.list.is_empty() {
             match sheet.listing {
-                Some(_) => div().child(self.public_progress(sheet)),
+                Some(_) => div().child(progress()),
                 None => div(),
             }
         } else {
@@ -633,32 +636,6 @@ impl Viewer {
                     .child(head("Size", SIZE)),
             )
             .child(rows)
-    }
-
-    fn public_progress(&self, sheet: &Public) -> impl IntoElement {
-        let percent = sheet.fraction.map(|f| format!("{:.0}%", f * 100.));
-        div()
-            .debug_selector(|| "public-progress".into())
-            .pt(px(10.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(progress_bar(sheet.fraction))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .text_size(px(12.))
-                    .text_color(theme::ink())
-                    .child(sheet.text.clone())
-                    .children(percent.map(|p| {
-                        div()
-                            .font_family(theme::MONO)
-                            .text_size(px(11.5))
-                            .text_color(theme::muted())
-                            .child(p)
-                    })),
-            )
     }
 
     #[cfg(debug_assertions)]
