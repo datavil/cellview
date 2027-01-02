@@ -4,6 +4,8 @@
 
 - **Split maps keep every panel** when a group is lit: one with none of the group shows its cells in grey,
   instead of being left out. The grey of a panel is now that of its own cells only.
+- **Files have an icon in Finder**: cpx and h5ad files show cellview's mark on a sheet of paper, clear in a list too. An
+  h5ad that another app opens by default can show the icon of that app.
 
 ## 0.2.0
 
