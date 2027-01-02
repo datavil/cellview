@@ -194,7 +194,13 @@ impl Viewer {
                 .child(text)
         };
         if let Some(why) = &self.choosing.error {
-            return page.child(quiet(why.clone())).into_any_element();
+            return page
+                .child(
+                    trouble(why.clone())
+                        .text_size(px(12.))
+                        .text_color(theme::muted()),
+                )
+                .into_any_element();
         }
         let Some((_, measures)) = self.choosing.measures.clone() else {
             return page

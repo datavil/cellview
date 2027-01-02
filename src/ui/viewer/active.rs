@@ -137,7 +137,6 @@ impl Viewer {
     }
 
     pub(super) fn active_part(&self, info: &Arc<Info>, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let small = || div().text_size(px(10.5)).text_color(theme::muted());
         let body = div().flex().flex_col().gap(px(8.));
         let names: Vec<_> = info.networks.iter().map(|n| n.name.clone()).collect();
         let which = self.activity.which;
@@ -165,12 +164,7 @@ impl Viewer {
         body.child(kind)
             .children(network.map(|n| self.active_found(n, info, cx)))
             .children(self.active_columns(info, cx))
-            .children(
-                self.activity
-                    .error
-                    .clone()
-                    .map(|why| small().text_color(theme::danger()).child(why)),
-            )
+            .children(self.activity.error.clone().map(trouble))
             .into_any_element()
     }
 
@@ -221,9 +215,7 @@ impl Viewer {
                             )),
                         ),
                 ),
-            State::Failed(why) => body
-                .child(find(cx))
-                .child(small().text_color(theme::danger()).child(why.clone())),
+            State::Failed(why) => body.child(find(cx)).child(trouble(why.clone())),
             State::Found { of, groups, says } if *of == self.sizes() => {
                 let group = self.active_group();
                 let names: Vec<_> = of.iter().map(|(name, _)| name.clone()).collect();

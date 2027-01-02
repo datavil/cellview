@@ -470,7 +470,7 @@ impl Viewer {
                 )
             })
             .children(progress)
-            .children(error.map(|e| small(e.to_string()).text_color(theme::danger())))
+            .children(error.map(trouble))
             .child(
                 row()
                     .pt(px(6.))

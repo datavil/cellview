@@ -64,7 +64,16 @@ impl Viewer {
         };
         let methods = match self.methods_now() {
             None => return (row(page.child(small().child("Writing it"))), None),
-            Some(Err(why)) => return (row(page.child(div().child(why.clone()))), None),
+            Some(Err(why)) => {
+                return (
+                    row(page.child(
+                        trouble(why.clone())
+                            .text_size(px(13.))
+                            .text_color(theme::text()),
+                    )),
+                    None,
+                )
+            }
             Some(Ok(methods)) => methods,
         };
         let head = |text: &'static str| {

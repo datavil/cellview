@@ -150,7 +150,7 @@ impl Viewer {
         };
         let body = div().flex().flex_col().gap(px(6.));
         let wrong = self.splitting.error.clone();
-        let wrong = wrong.map(|why| small(why).text_color(theme::danger()));
+        let wrong = wrong.map(trouble);
         let wrong = wrong.or(self.splitting.note.clone().map(small));
         if !self.splitting.open {
             return wrong.map(|why| body.child(why));

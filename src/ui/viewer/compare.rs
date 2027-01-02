@@ -96,7 +96,10 @@ impl Viewer {
     pub(super) fn compare_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let found = match self.compared() {
             None => return quiet("Comparing the two runs").into_any_element(),
-            Some(Err(why)) => return quiet(why.clone()).into_any_element(),
+            Some(Err(why)) => {
+                let why = trouble(why.clone()).text_size(px(12.));
+                return why.text_color(theme::muted()).into_any_element();
+            }
             Some(Ok(found)) => found,
         };
         let title = |text: &str| {

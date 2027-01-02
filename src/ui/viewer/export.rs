@@ -642,11 +642,9 @@ impl Viewer {
             .rounded(px(8.))
             .bg(theme::sunken())
             .child(match why {
-                Some(why) => div()
+                Some(why) => trouble(why)
                     .p(px(20.))
                     .text_size(px(11.))
-                    .text_color(theme::danger())
-                    .child(why)
                     .into_any_element(),
                 None => div()
                     .w(px((choice.width * fit) as f32))

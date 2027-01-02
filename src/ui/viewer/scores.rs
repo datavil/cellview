@@ -146,12 +146,7 @@ impl Viewer {
                 .child(field("score-set", &this.scoring.genes))
                 .child(field("score-name", &this.scoring.name))
                 .child(actions)
-                .children(
-                    this.scoring
-                        .error
-                        .clone()
-                        .map(|why| small().text_color(theme::danger()).child(why)),
-                )
+                .children(this.scoring.error.clone().map(trouble))
                 .into_any_element()
             },
         )

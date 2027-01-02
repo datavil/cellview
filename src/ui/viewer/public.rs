@@ -554,12 +554,7 @@ impl Viewer {
                 )
                 .when(!working && !sheet.list.is_empty(), |d| d.child(field))
                 .child(body)
-                .children(
-                    sheet
-                        .error
-                        .clone()
-                        .map(|e| small(e.to_string()).text_color(theme::danger())),
-                )
+                .children(sheet.error.clone().map(trouble))
                 .child(
                     div()
                         .flex()

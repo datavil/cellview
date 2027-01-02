@@ -1,8 +1,10 @@
 //! The pieces the window is made of: pills, menus, cards and rows.
 
+use std::time::Duration;
+
 use gpui::{
-    deferred, div, prelude::*, px, App, Context, MouseButton, MouseDownEvent, Render, SharedString,
-    Stateful, Window,
+    deferred, div, prelude::*, px, App, ClipboardItem, Context, MouseButton, MouseDownEvent,
+    Render, SharedString, Stateful, Window,
 };
 
 use crate::theme;
@@ -315,6 +317,59 @@ pub fn secondary(
         .hover(|s| s.bg(theme::sunken()).text_color(theme::text()))
         .tooltip(tip(says.into()))
         .child(text.into())
+}
+
+/// What went wrong, with a button that copies all of it. Every error is shown by this.
+pub fn trouble(why: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .text_size(px(10.5))
+        .text_color(theme::danger())
+        .child(Trouble(why.into()))
+}
+
+#[derive(IntoElement)]
+struct Trouble(SharedString);
+
+impl RenderOnce for Trouble {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = SharedString::from(format!("copy-{}", self.0));
+        // Whether it was copied just now.
+        let copied = window.use_keyed_state(id.clone(), cx, |_, _| false);
+        let done = *copied.read(cx);
+        let why = self.0.to_string();
+        div()
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .child(div().min_w_0().child(self.0))
+            .child(
+                div()
+                    .id(id)
+                    .debug_selector(move || if done { "copied" } else { "copy-error" }.into())
+                    .flex_none()
+                    .text_color(theme::muted())
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(theme::ink()))
+                    .tooltip(tip("Copy the error"))
+                    .on_mouse_down(MouseButton::Left, swallow)
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(why.clone()));
+                        copied.update(cx, |copied, cx| {
+                            *copied = true;
+                            cx.notify();
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(2)).await;
+                                let _ = this.update(cx, |copied, cx| {
+                                    *copied = false;
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        });
+                    })
+                    .child(if done { "Copied" } else { "Copy" }),
+            )
+    }
 }
 
 /// A gene, to press.

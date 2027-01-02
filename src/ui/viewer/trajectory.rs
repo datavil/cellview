@@ -70,7 +70,6 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let made = info.trajectory.clone();
-        let small = || div().text_size(px(10.5)).text_color(theme::muted());
         let body = div().flex().flex_col().gap(px(8.));
         let start = self.start();
         let names: Vec<_> = self.groups.iter().map(|g| g.name.clone()).collect();
@@ -119,12 +118,7 @@ impl Viewer {
         body.child(choice)
             .child(actions)
             .children(made.map(|made| self.order_found(&made, cx)))
-            .children(
-                self.ordering
-                    .error
-                    .clone()
-                    .map(|why| small().text_color(theme::danger()).child(why)),
-            )
+            .children(self.ordering.error.clone().map(trouble))
             .into_any_element()
     }
 

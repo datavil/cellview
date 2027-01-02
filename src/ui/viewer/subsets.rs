@@ -449,12 +449,7 @@ impl Viewer {
                 ))
                 .text_color(theme::danger())
             }))
-            .children(
-                making
-                    .error
-                    .clone()
-                    .map(|e| small(e.to_string()).text_color(theme::danger())),
-            )
+            .children(making.error.clone().map(trouble))
             .child(
                 div()
                     .flex()

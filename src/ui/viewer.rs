@@ -30,7 +30,7 @@ use crate::ui::dataset::{
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::parts::{
     card, chip, clip, divide, group, hang, heading, item, keys, label, menu, named_tip, pill,
-    primary, secondary, spaced, swallow, swatch, tab, tip, toggle,
+    primary, secondary, spaced, swallow, swatch, tab, tip, toggle, trouble,
 };
 use crate::ui::progress::Progress;
 
@@ -3325,10 +3325,9 @@ impl Viewer {
                 .gap(px(4.))
                 .text_size(px(11.))
                 .children(self.error.clone().map(|e| {
-                    div()
+                    trouble(e)
+                        .text_size(px(11.))
                         .debug_selector(|| "error".into())
-                        .text_color(theme::danger())
-                        .child(e)
                 }))
                 .children(self.saved.clone().map(|path| {
                     let name = origin_name(&path.to_string_lossy());
@@ -3583,12 +3582,7 @@ impl Viewer {
                                 .child("These groups were drawn on a map made from the same genes, so p-values between them look better than they are."),
                         )
                     })
-                    .children(this.markers_error.clone().map(|e| {
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(theme::danger())
-                            .child(e)
-                    }))
+                    .children(this.markers_error.clone().map(trouble))
                     .into_any_element()
             },
         )
@@ -3717,7 +3711,7 @@ impl Viewer {
             other => {
                 asks = asks.child(self.tissue_choices(None, cx));
                 if let Typing::Failed(why) = other {
-                    about = Some(small(why.clone()).text_color(theme::danger()));
+                    about = Some(trouble(why.clone()));
                 }
             }
         }
@@ -4887,7 +4881,7 @@ impl Viewer {
                     .into_any_element()
             }
         };
-        let trouble = o.trouble.clone().filter(|_| text.is_some());
+        let wrong = o.trouble.clone().filter(|_| text.is_some());
         div()
             .flex()
             .flex_col()
@@ -4927,13 +4921,9 @@ impl Viewer {
             )
             .children(self.added(o, cx))
             .child(field)
-            .children(trouble.map(|why| {
+            .children(wrong.map(|why| {
                 let id = format!("trouble-{}", o.key);
-                div()
-                    .debug_selector(move || id)
-                    .text_size(px(10.5))
-                    .text_color(theme::danger())
-                    .child(why)
+                trouble(why).debug_selector(move || id)
             }))
     }
 
@@ -5805,7 +5795,15 @@ impl Viewer {
                             .debug_selector(|| "refused".into())
                             .absolute()
                             .inset_0()
-                            .child(Self::message(vec![why]))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                trouble(why)
+                                    .max_w(px(440.))
+                                    .text_size(px(12.))
+                                    .text_color(theme::text()),
+                            )
                     },
                 ))
             })

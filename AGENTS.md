@@ -47,6 +47,8 @@ Every file says at its head what it is for. Beyond that:
 - What can be pressed says what it does while the pointer rests on it (`tip` in `parts.rs`): one phrase on
   one line, at most 40 letters, with no reasons or background. What is only a picture has its name over it (`named_tip`). That of a plot's option is in `ABOUT` of
   `cellview_options.py`.
+- An error is shown by `trouble` in `parts.rs`, which has the button to copy it. Work that takes a while is a `Progress`
+  (`progress.rs`): it says what is done, and a time left only when that was measured.
 - A `RenderImage` that is replaced, or comes too late, goes through `window.drop_image`, or
   memory climbs with every plot (`stale` in `viewer.rs`).
 - Files are written beside their place and moved there when whole.

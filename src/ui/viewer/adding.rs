@@ -406,7 +406,7 @@ impl Viewer {
                 adding
                     .error
                     .clone()
-                    .map(|why| faint().text_color(theme::danger()).child(why)),
+                    .map(|why| trouble(why).px(px(10.)).py(px(6.))),
             )
             .child(faint().child(hint));
         Some(

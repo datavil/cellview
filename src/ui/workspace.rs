@@ -2145,6 +2145,9 @@ mod tests {
                 // No gene is chosen yet, and it says so.
                 assert!(now.error.unwrap().contains("Search for a gene"));
                 assert!(cx.debug_bounds("refused").is_some());
+                click(cx, "copy-error");
+                let copied = cx.read_from_clipboard().and_then(|item| item.text());
+                assert_eq!(copied, seen(&view, cx).error);
                 continue;
             }
             assert_eq!(now.error, None, "{id}");
@@ -4181,6 +4184,12 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert!(seen(&view, cx).error.unwrap().contains("There is no"));
         assert!(cx.debug_bounds("error").is_some());
+        // All of it is copied with one press, which shows for a moment.
+        assert!(cx.debug_bounds("copied").is_none());
+        click(cx, "copy-error");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied, seen(&view, cx).error);
+        assert!(cx.debug_bounds("copied").is_some());
         if !crate::engine::tests::ready() {
             return;
         }

@@ -150,7 +150,7 @@ impl Viewer {
                     }
                 })),
         );
-        let trouble = o.trouble.clone().filter(|_| !told.is_empty());
+        let wrong = o.trouble.clone().filter(|_| !told.is_empty());
         div()
             .flex()
             .flex_col()
@@ -179,13 +179,7 @@ impl Viewer {
             .when(!chips.is_empty(), |d| {
                 d.child(div().flex().flex_wrap().gap(px(4.)).children(chips))
             })
-            .children(trouble.map(|why| {
-                div()
-                    .debug_selector(|| "trouble-tip_also".into())
-                    .text_size(px(10.5))
-                    .text_color(theme::danger())
-                    .child(why)
-            }))
+            .children(wrong.map(|why| trouble(why).debug_selector(|| "trouble-tip_also".into())))
     }
 
     fn telling_card(&self, telling: &Telling, cx: &mut Context<Self>) -> gpui::Div {
