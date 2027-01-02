@@ -1,7 +1,7 @@
 //! The bar under the view, which stays on one row. Where it has too little room it leaves out what is
 //! chosen, which the menus have, and then the icons of the plots, which become a menu.
 
-use super::grid::{map_icon, JUDGED_BY, MAKES};
+use super::grid::{map_icon, JUDGED_BY, LIES, MAKES};
 use super::*;
 
 /// How much of itself the bar has room for.
@@ -180,6 +180,7 @@ impl Viewer {
                 name: embedding_label(&name),
                 says: match name.contains("pca") {
                     _ if make => MAKES,
+                    _ if is_tissue(&name) => LIES,
                     true => "Main axes of variation",
                     false => "Similar cells close together",
                 },

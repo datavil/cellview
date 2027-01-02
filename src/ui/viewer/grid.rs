@@ -955,7 +955,7 @@ impl Viewer {
                 };
                 let maps = maps.into_iter().map(|(name, there)| {
                     let icon = map_icon(&name);
-                    let make = Self::is_to_make(info, &name);
+                    let (make, lies) = (Self::is_to_make(info, &name), is_tissue(&name));
                     let title = clip(&embedding_label(&name), 18);
                     entry(
                         &name.clone(),
@@ -967,6 +967,8 @@ impl Viewer {
                     )
                     .tooltip(tip(if make {
                         MAKES
+                    } else if lies {
+                        LIES
                     } else if there {
                         View::Embedding.tip()
                     } else {
@@ -1192,13 +1194,35 @@ impl Viewer {
     }
 }
 
+/// What is said of the map of where the cells lie.
+pub(super) const LIES: &str = "Where the cells lie in the tissue";
+
 /// The picture of a map of the cells, by its name.
 pub(super) fn map_icon(name: &str) -> &'static str {
-    if name.contains("pca") {
+    if is_tissue(name) {
+        "spatial"
+    } else if name.contains("pca") {
         "pca"
     } else if name.contains("tsne") {
         "tsne"
     } else {
         "embedding"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_map_has_an_icon_of_its_kind() {
+        for (name, icon) in [
+            ("X_umap", "embedding"),
+            ("X_pca", "pca"),
+            ("X_tsne", "tsne"),
+            ("spatial", "spatial"),
+        ] {
+            assert_eq!(map_icon(name), icon);
+        }
     }
 }

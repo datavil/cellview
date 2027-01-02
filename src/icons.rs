@@ -56,6 +56,7 @@ icons!(
     "shape",
     "shares",
     "sizes",
+    "spatial",
     "stacked",
     "test",
     "tracks",
@@ -94,6 +95,9 @@ mod tests {
     fn every_plot_has_an_icon() {
         for view in View::all().chain([View::Grid]) {
             assert!(super::bytes(view.key()).is_some(), "{}", view.key());
+        }
+        for map in ["pca", "tsne", "spatial"] {
+            assert!(super::bytes(map).is_some(), "{map}");
         }
     }
 }

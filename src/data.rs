@@ -855,6 +855,11 @@ pub fn drawn_key(view: View, embedding: Option<&str>) -> String {
     }
 }
 
+/// Whether a map is that of where the cells lie in a tissue, by the names the engine has in `TISSUE`.
+pub fn is_tissue(embedding: &str) -> bool {
+    ["spatial", "x_spatial"].contains(&embedding.to_lowercase().as_str())
+}
+
 /// `X_umap` as UMAP; names nobody would know are left as they are.
 pub fn embedding_label(name: &str) -> String {
     match name.strip_prefix("X_").unwrap_or(name) {
@@ -862,6 +867,7 @@ pub fn embedding_label(name: &str) -> String {
         "pca" => "PCA".into(),
         "tsne" => "t-SNE".into(),
         "pca_harmony" => "PCA, corrected".into(),
+        _ if is_tissue(name) => "Spatial".into(),
         other => other.to_string(),
     }
 }
@@ -1590,6 +1596,19 @@ mod tests {
         assert_eq!(names("cd3", &[], 9), "CD3E");
         // A column of texts is nothing to colour by.
         assert_eq!(search(&info, "not", 9), []);
+    }
+
+    #[test]
+    fn maps_are_called_as_they_are_known() {
+        for (name, label) in [
+            ("X_umap", "UMAP"),
+            ("spatial", "Spatial"),
+            ("X_spatial", "Spatial"),
+            ("X_mine", "mine"),
+        ] {
+            assert_eq!(embedding_label(name), label);
+        }
+        assert!(is_tissue("spatial") && !is_tissue("X_umap"));
     }
 
     #[test]

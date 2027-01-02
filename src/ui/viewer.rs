@@ -17,9 +17,9 @@ use gpui::{
 use serde_json::{json, Map, Value};
 
 use crate::data::{
-    drawn_key, embedding_label, palette_key, search, suggest, thousands, Column, Group, Hit, Info,
-    Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Plan, Section, Shelf, Sketch, Suggested,
-    Tip, Tips, View, FLAVORS, KINDS, METRICS, TESTS,
+    drawn_key, embedding_label, is_tissue, palette_key, search, suggest, thousands, Column, Group,
+    Hit, Info, Kind, Knob, Look, MarkerSet, Opt, OptKind, Params, Plan, Section, Shelf, Sketch,
+    Suggested, Tip, Tips, View, FLAVORS, KINDS, METRICS, TESTS,
 };
 use crate::engine::{self, Answer};
 use crate::settings::{self, Settings};
