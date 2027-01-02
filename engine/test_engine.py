@@ -628,10 +628,12 @@ print(top["feature_id"][:20].to_list())
         for at, spots in ((grid, True), (scattered, False)):
             data.obsm["spatial"] = at
             data.write_h5ad(path)
-            self.engine.ask("open", data="tissue", path=str(path))
+            opened = self.engine.ask("open", data="tissue", path=str(path))
+            # The window says so before it is asked.
+            self.assertEqual((opened["spots"], self.opened["spots"]), (spots, False))
             asked = {"data": "tissue", "column": "group", "tissue": "Immune_All_Low"}
             if spots:
-                with self.assertRaisesRegex(AssertionError, "spots of a tissue"):
+                with self.assertRaisesRegex(AssertionError, "has no one cell type"):
                     self.engine.ask("suggest_types", **asked)
             else:
                 self.assertEqual(set(self.engine.ask("suggest_types", **asked)["types"]), {"a", "b"})

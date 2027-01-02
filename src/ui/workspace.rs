@@ -2555,6 +2555,68 @@ mod tests {
     }
 
     #[gpui::test]
+    fn spots_of_a_tissue_get_neither_names_nor_cell_types(cx: &mut TestAppContext) {
+        if !crate::engine::tests::ready() {
+            return;
+        }
+        let folder = settings::home().join("spots");
+        std::fs::create_dir_all(&folder).unwrap();
+        let data = folder.join("spots.h5ad");
+        // As far apart as they were printed, on an image that is one grey.
+        let made = std::process::Command::new(std::env::var("CELLVIEW_PYTHON").unwrap())
+            .arg("-c")
+            .arg(
+                "import sys, anndata, numpy as np; \
+                 d = anndata.read_h5ad('samples/pbmc3k.h5ad')[:900].copy(); \
+                 d.obs['part'] = ['ab'[i % 2] for i in range(900)]; \
+                 d.obsm['spatial'] = np.indices((30, 30)).reshape(2, -1).T * 10.0; \
+                 d.uns['spatial'] = {'one': {'images': {'hires': \
+                 np.full((300, 300, 3), 200, np.uint8)}, \
+                 'scalefactors': {'tissue_hires_scalef': 1.0}}}; d.write_h5ad(sys.argv[1])",
+            )
+            .arg(&data)
+            .status();
+        assert!(made.unwrap().success());
+        let (view, cx) = open(cx);
+        cx.simulate_resize(gpui::size(px(1400.), px(1300.)));
+        view.update(cx, |w, cx| {
+            settings::change(cx, |s| s.labels = true);
+            w.open_paths(vec![data.clone()], cx)
+        });
+        until(&view, cx, "the file", |s| s.passing.is_some());
+        // Among the plots of the analysis too.
+        click(cx, "view-spatial");
+        until(&view, cx, "the tissue", |s| s.picture.is_some());
+        click(cx, "tab-0");
+        click(cx, "view-spatial");
+        let map = |s: &Seen| s.view == View::Embedding && s.by.as_deref() == Some("part");
+        let now = until(&view, cx, "the tissue", |s| map(s) && s.picture.is_some());
+        assert_eq!(now.error, None);
+
+        // Names have no place there, as a group lies here and there, and types no meaning.
+        assert!(cx.debug_bounds("labels").is_none());
+        assert!(cx.debug_bounds("option-names").is_none());
+        assert!(cx.debug_bounds("tissue").is_none());
+        click(cx, "no-types");
+        assert_eq!(seen(&view, cx).error, None);
+
+        // The image is turned off over the plot.
+        click(cx, "over-tissue");
+        let bare = until(&view, cx, "no image", |s| s.picture != now.picture);
+        assert_eq!(bare.tune["tissue"], false);
+        click(cx, "over-tissue");
+        until(&view, cx, "the image", |s| s.picture == now.picture);
+
+        // It is said on the page of what can follow as well.
+        cx.simulate_keystrokes("secondary-r");
+        until(&view, cx, "the analysis", |s| s.groups.len() > 2);
+        click(cx, "downstream");
+        let why = seen(&view, cx).unanswered;
+        assert!(why.contains(&("Types".into(), "Each spot holds several cells")));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[gpui::test]
     fn plots_are_put_into_a_grid_and_changed_there(cx: &mut TestAppContext) {
         if !crate::engine::tests::ready() {
             return;

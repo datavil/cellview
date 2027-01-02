@@ -2021,6 +2021,7 @@ class Dataset:
                 for key, name, species, types, size, _, _, of in samples.TISSUES
                 if found in (None, species)
             ],
+            "spots": self.spots,
             "least_genes": self.least_genes(),
             "notes": self.notes + self._left_with_file(),
         }
@@ -2915,9 +2916,8 @@ class Dataset:
         say: a model knows the types of its own alone, and is as sure of the cells of another."""
         import polars as pl
 
-        if self.has_spots():
-            raise Problem("Cell types are told of single cells. These are spots of a tissue, each of which "
-                          "holds several, and the names would be wrong.")
+        if self.spots:
+            raise Problem("Each spot of this tissue holds several cells, so it has no one cell type.")
         name, *_, folder, md5, _ = next(t for t in samples.TISSUES if t[0] == tissue)
         model = MODELS / f"{name}.pkl"
         if not model.is_file():
@@ -2940,18 +2940,23 @@ class Dataset:
                 types[group].append([label, count / totals[group]])
         return {"types": types}
 
-    def has_spots(self) -> bool:
+    @functools.cached_property
+    def spots(self) -> bool:
         """Whether a tissue was measured in spots and not cell by cell: spots lie as far apart as
         they were printed, and cells do not."""
         import numpy as np
 
         found = [e["name"] for e in self.raw.schema()["embeddings"] if e["name"].lower() in TISSUE]
-        if not found or self.raw.count_cells() < 50:
+        if not found:
             return False
         at = self.raw.embedding(found[0]).to_numpy()[:, :2].astype(float)
+        at = at[np.isfinite(at).all(axis=1)]
+        if len(at) < 50:
+            return False
+        from scipy.spatial import cKDTree
+
         some = at[np.linspace(0, len(at) - 1, 500).astype(int)]
-        apart = np.hypot(*(some[:, None] - at[None]).transpose(2, 0, 1))
-        nearest = np.partition(apart, 1, axis=1)[:, 1]
+        nearest = cKDTree(at).query(some, k=2)[0][:, 1]
         usual = np.median(nearest)
         return bool((np.abs(nearest - usual) <= 0.1 * usual).mean() > 0.9)
 

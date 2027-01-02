@@ -98,6 +98,7 @@ impl Viewer {
             Question::Types if !info.has_counts && info.layer_kind != "log" => {
                 Some("Needs raw counts or their logarithms")
             }
+            Question::Types if info.spots => Some(SPOTS),
             Question::Types if self.clusters().is_some() && self.clusters() == info.picked => {
                 Some("Colour by other groups first")
             }

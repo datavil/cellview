@@ -8,6 +8,7 @@
   h5ad that another app opens by default can show the icon of that app.
 - **The tissue image** is drawn behind the cells of a spatial plot, and in its script. Tissue image, over the plot and
   in the panel, turns it off. Names on cells is no longer offered there.
+- **Suggest cell types** is grey for spots of a tissue, and says why, instead of failing once a tissue is chosen.
 - The spatial plot has its name and an icon of its own.
 
 ## 0.2.0

@@ -79,6 +79,8 @@ const OVER: [(&str, &str); 12] = [
     ("cutoffs", "cutoffs"),
     ("threshold_lines", "cutoffs"),
 ];
+/// Why spots of a tissue get no cell types.
+const SPOTS: &str = "Each spot holds several cells";
 /// How wide the list beside the analysis is, with the plots it is judged by.
 /// How wide the panel is that adjusts the plot.
 const SIDEBAR: f32 = 300.;
@@ -3632,6 +3634,7 @@ impl Viewer {
         let of = |key: &String| tissues.iter().find(|t| t.key == *key);
         match &self.typing {
             _ if fixed => {}
+            _ if info.is_some_and(|i| i.spots) => asks = asks.child(Self::no_types()),
             Typing::Working => asks = asks.child(label("Looking at the cells…")),
             Typing::Asking(key) => {
                 let says = of(key).map_or(String::new(), |t| {
@@ -3725,6 +3728,22 @@ impl Viewer {
             .child(asks)
             .children(self.split_settings(cx))
             .children(about)
+    }
+
+    /// In place of the tissues where the cells have no types.
+    fn no_types() -> impl IntoElement {
+        div()
+            .id("no-types")
+            .debug_selector(|| "no-types".into())
+            .px(px(6.))
+            .py(px(1.5))
+            .rounded(px(4.))
+            .text_size(px(10.5))
+            .text_color(theme::muted())
+            .bg(theme::sunken())
+            .opacity(0.6)
+            .child("Suggest cell types")
+            .tooltip(tip(SPOTS))
     }
 
     /// The tissue the cells are from, which only the user knows.

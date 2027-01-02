@@ -122,8 +122,8 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   a name to use it. One that half the cells or fewer have is marked with a question mark. There are
   20 models, and those of your species are listed. One is downloaded (0.2 to 8 MB) only if you
   agree, and your data stay on your computer. A model gives cells of another tissue one of its own
-  names all the same, so check them against the markers. Spots of a tissue get no names, as each
-  holds several cells.
+  names all the same, so check them against the markers. For spots of a tissue the
+  button is grey, as each spot holds several cells.
 - **Split a group further**: click a group in the list, such as the T cells, and press **Subcluster**
   below it. Smaller groups are looked for in it alone, and every other group stays as it is. It is
   Leiden on the neighbours the analysis found, as scanpy's `restrict_to` does it. Variable genes and

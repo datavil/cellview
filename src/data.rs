@@ -77,6 +77,8 @@ pub struct Info {
     pub palettes: Palettes,
     /// The tissues cell types can be suggested for.
     pub tissues: Vec<Tissue>,
+    /// Whether a tissue was measured in spots, each with several cells, and not cell by cell.
+    pub spots: bool,
     /// The fewest genes of a cell to start from, less where only some were measured.
     pub least_genes: f64,
     pub notes: Vec<String>,
