@@ -91,8 +91,9 @@ Every file says at its head what it is for. Beyond that:
   writes, one for each column that has any. What each is called only the engine knows, as a file can
   have the name already: the window reads it from `named`.
 - The steps of the analysis are listed in the panel by `steps.rs`, by the name of what is done (Filtering,
-  Clustering), each with its settings. The bar under the view has the plots, as
-  icons (`plots` in `bar.rs`, which keeps it on one row by `fit`), and the pages about the analysis in the menu Report. A new setting goes in the step that
+  Clustering), each with its settings. The plots are a strip of icons
+  at the left of the view (`plots` in `bar.rs`), and the pages about the analysis one at its right (`report`), each in a column of its own (`STRIP`). The bar under the view
+  has only what belongs to the plot shown, on one row by `fit`. A new setting goes in the step that
   uses it, and in `marks`, or the step does not say that it changed.
 - Data that were analysed elsewhere have no list of steps until one asks for it (`is_processed` in `steps.rs`). What is
   said of them is `processed` in the engine, which names only what is in the file.

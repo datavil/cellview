@@ -264,7 +264,7 @@ impl Viewer {
     pub(super) fn questions(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let cards = Question::ALL.map(|q| self.question_card(q, cx));
         // Four in a row show all without scrolling, where their buttons have room.
-        let wide = self.stage_size(window).width >= px(770.);
+        let wide = self.stage_size(window).width >= px(765.);
         let across = if wide { 4 } else { 3 };
         let mut rows = Vec::new();
         let mut cards = cards.into_iter().peekable();

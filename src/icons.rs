@@ -1,5 +1,5 @@
-//! The small pictures of the plots, for their tabs and the list they are chosen from, and of
-//! the switches over a plot.
+//! The small pictures of the plots, for their tabs and the list they are chosen from, of
+//! the switches over a plot and of the pages about the analysis.
 //! They are drawn in one colour, that of the text beside them.
 
 use std::borrow::Cow;
@@ -23,12 +23,15 @@ icons!(
     "arrows",
     "blend",
     "box",
+    "code",
+    "compare",
     "conditions",
     "contours",
     "correlation",
     "counts",
     "cube",
     "cutoffs",
+    "data",
     "density",
     "dotplot",
     "elbow",
@@ -41,12 +44,15 @@ icons!(
     "markers",
     "matrix",
     "mean",
+    "methods",
     "names",
     "new",
+    "notebook",
     "order",
     "outline",
     "pair",
     "pca",
+    "plan",
     "points",
     "quality",
     "rename",

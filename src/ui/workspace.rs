@@ -1558,7 +1558,7 @@ mod tests {
     /// GPUI keeps after it is.
     #[track_caller]
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
-        // What can be read about the analysis is in a menu.
+        // What can be read about the analysis is at the right of it.
         const REPORT: [&str; 6] = [
             "view-code",
             "view-notebook",
@@ -1567,9 +1567,7 @@ mod tests {
             "view-methods",
             "view-compare",
         ];
-        if REPORT.contains(&selector) {
-            click(cx, "report");
-        } else if selector.starts_with("view-") {
+        if !REPORT.contains(&selector) && selector.starts_with("view-") {
             // A plot is chosen from a list in an empty tab, and from its icon in the analysis.
             let listed = cx.update(|window, cx| {
                 let window = window.root::<Workspace>().unwrap().unwrap();
@@ -1849,8 +1847,12 @@ mod tests {
         until(&view, cx, "the cells", |s| s.leaving.is_some());
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
-        // The icons stay in their place, whatever is beside them.
+        // The icons stay in their place, whatever is between them, and cover nothing of it.
         let place = cx.debug_bounds("view-elbow").unwrap();
+        let report = cx.debug_bounds("view-code").unwrap();
+        let stage = cx.debug_bounds("stage").unwrap();
+        assert!(cx.debug_bounds("plots").unwrap().right() <= stage.left());
+        assert!(cx.debug_bounds("report").unwrap().left() >= stage.right());
         for id in [
             "view-elbow",
             "view-X_pca",
@@ -1862,12 +1864,13 @@ mod tests {
             click(cx, id);
             until(&view, cx, id, |_| true);
             assert_eq!(cx.debug_bounds("view-elbow").unwrap(), place, "{id}");
+            if seen(&view, cx).page.is_none() {
+                assert_eq!(cx.debug_bounds("view-code").unwrap(), report, "{id}");
+            }
         }
         // There is nothing to compare one run with.
-        click(cx, "report");
-        assert!(cx.debug_bounds("view-code").is_some());
-        assert!(cx.debug_bounds("view-compare").is_none());
-        click(cx, "report");
+        click(cx, "view-compare");
+        assert_eq!(seen(&view, cx).page, None);
         click(cx, "step-clustering");
         until(&view, cx, "the clusters", |s| s.page == Some("clusters"));
         click(cx, "resolution-more");
@@ -1918,9 +1921,8 @@ mod tests {
         view.update(cx, |w, cx| w.open_paths(vec![data], cx));
         until(&view, cx, "the cells", |s| s.leaving.is_some());
         // Nothing was done yet that could be told.
-        click(cx, "report");
-        assert!(cx.debug_bounds("view-methods").is_none());
-        click(cx, "report");
+        click(cx, "view-methods");
+        assert_ne!(seen(&view, cx).page, Some("methods"));
         click(cx, "analyse");
         until(&view, cx, "the analysis", |s| s.groups.len() > 1);
         click(cx, "view-methods");
@@ -2115,11 +2117,17 @@ mod tests {
         until(&view, cx, "larger points", |s| s.picture != now.picture);
         assert!(!seen(&view, cx).tune["size"].is_null());
         let side = cx.debug_bounds("sidebar").unwrap();
-        assert_eq!(cx.debug_bounds("stage").unwrap().right(), side.left());
+        // Between them is the strip of the pages.
+        let beside = |cx: &mut VisualTestContext| {
+            let strip = cx.debug_bounds("report").unwrap();
+            assert!(strip.right() < side.left());
+            side.left() - px(46.)
+        };
+        assert_eq!(cx.debug_bounds("stage").unwrap().right(), beside(cx));
         click(cx, "view-data");
         assert!(cx.debug_bounds("page-data").unwrap().right() > side.left());
         click(cx, "view-X_umap");
-        assert_eq!(cx.debug_bounds("stage").unwrap().right(), side.left());
+        assert_eq!(cx.debug_bounds("stage").unwrap().right(), beside(cx));
 
         // The tab for plots has turned to the map as well.
         click(cx, "tab-0");
@@ -2702,16 +2710,18 @@ mod tests {
             cx.run_until_parked();
         };
         let stage = |cx: &mut VisualTestContext| cx.debug_bounds("stage").unwrap();
+        // The view has a strip of icons at each side of the plot.
+        const STRIP: f32 = 46.;
         widen(cx, 640.);
-        assert_eq!(stage(cx).left(), px(641.));
+        assert_eq!(stage(cx).left(), px(641. + STRIP));
 
         // A smaller window takes it from the panel, so that every button stays in reach.
         for width in [1300., 1040., 980.] {
             resize(cx, width);
             let now = stage(cx);
-            assert_eq!(now.size.width, px(359.), "at {width}");
+            assert_eq!(now.size.width, px(359. - 2. * STRIP), "at {width}");
             assert_eq!(
-                cx.debug_bounds("analysis").unwrap().left() + px(1.),
+                cx.debug_bounds("analysis").unwrap().left() + px(1. + STRIP),
                 now.left()
             );
             for button in ["labels", "arrows", "bar"] {
@@ -2728,17 +2738,17 @@ mod tests {
         // So does the other panel once it is brought back.
         resize(cx, 1040.);
         click(cx, "sidebar-toggle");
-        assert_eq!(stage(cx).left(), px(641.));
+        assert_eq!(stage(cx).left(), px(641. + STRIP));
         click(cx, "sidebar-toggle");
-        assert_eq!(stage(cx).size.width, px(359.));
+        assert_eq!(stage(cx).size.width, px(359. - 2. * STRIP));
         // With room again it is as wide as it was made, and no wider than it was seen.
         resize(cx, 1700.);
-        assert_eq!(stage(cx).left(), px(641.));
+        assert_eq!(stage(cx).left(), px(641. + STRIP));
         resize(cx, 1040.);
         widen(cx, 600.);
-        assert_eq!(stage(cx).size.width, px(359.));
+        assert_eq!(stage(cx).size.width, px(359. - 2. * STRIP));
         resize(cx, 1700.);
-        assert_eq!(stage(cx).left(), px(381.));
+        assert_eq!(stage(cx).left(), px(381. + STRIP));
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -4061,8 +4071,10 @@ mod tests {
             assert!(now.size.width <= before && now.right() < px(width - 300.));
             before = now.size.width;
         }
-        // The plots are a menu then, from which one is shown as from its icon.
-        click(cx, "plots-menu");
+        // The plots are beside it in the smallest window too.
+        cx.simulate_resize(gpui::size(px(980.), px(480.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("view-X_pca").unwrap().bottom() < px(480.));
         click(cx, "view-X_pca");
         until(&view, cx, "the other map", map);
         let session = view.read_with(cx, |w, cx| w.active().read(cx).session());

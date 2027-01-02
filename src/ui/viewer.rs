@@ -156,10 +156,6 @@ enum Dropdown {
     Chosen,
     Against,
     Palette,
-    /// What can be read about the analysis.
-    Report,
-    /// The plots of the analysis, where their icons have no room.
-    Plots,
     /// The ways to lay several plots out.
     Layout,
     AddPlot,
@@ -1824,7 +1820,7 @@ impl Viewer {
         let top = crate::ui::workspace::TOP;
         let list = if self.has_sidebar() { SIDEBAR } else { 0. };
         size(
-            whole.width - px(self.aside() + list),
+            whole.width - px(self.aside() + list + 2. * self.strip()),
             whole.height - px(top),
         )
     }
@@ -5096,12 +5092,7 @@ impl Viewer {
         let open = self.open == Some(which);
         let list = open.then(|| {
             let items = list(self, cx);
-            let wide = if [Dropdown::Report, Dropdown::Plots].contains(&which) {
-                330.
-            } else {
-                230.
-            };
-            let card = menu(wide).relative().top_0().left_0().child(
+            let card = menu(230.).relative().top_0().left_0().child(
                 div()
                     .id("menu-items")
                     .flex()
@@ -5223,13 +5214,7 @@ impl Viewer {
     fn controls(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let info = self.info.clone()?;
         let mut pills: Vec<gpui::AnyElement> = Vec::new();
-        // What is there for every plot comes first, so that the rest moves nothing.
         let fit = self.fit(window, cx);
-        if self.analysing {
-            pills.push(self.plots(&info, fit, cx));
-            pills.extend(self.report(fit, cx));
-        }
-        let always = pills.len();
         let words = self.bar_words(cx);
         // The name of a pill with what is chosen, and what is said of it.
         let said = |which: Dropdown, about: &'static str| {
@@ -5407,11 +5392,7 @@ impl Viewer {
             pills.push(
                 pill(
                     "reset-zoom",
-                    if fit == bar::Fit::Least {
-                        format!("{:.1}×", self.zoom)
-                    } else {
-                        format!("{:.1}× · Reset", self.zoom)
-                    },
+                    format!("{:.1}× · Reset", self.zoom),
                     false,
                     "Reset the zoom",
                 )
@@ -5425,10 +5406,6 @@ impl Viewer {
         }
         if pills.is_empty() {
             return None;
-        }
-        if always > 0 && pills.len() > always && fit != bar::Fit::Least {
-            let line = div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.));
-            pills.insert(always, line.bg(theme::border()).into_any_element());
         }
         // The plot keeps clear of them. Not while it is magnified, when there is a pill more
         // and the plot goes under them anyway.
@@ -5457,8 +5434,8 @@ impl Viewer {
                 .child(
                     group(pills)
                         .debug_selector(|| "bar".into())
-                        // It begins at the left, so the icons are where they were, whatever the
-                        // plot has beside them.
+                        // It begins at the left, so its first pill is where it was, whatever the
+                        // plot has beside it.
                         .when(self.analysing, |d| {
                             let mut d = d.justify_start().flex_wrap_reverse();
                             d.style().align_self = Some(gpui::AlignItems::FlexStart);
@@ -5555,7 +5532,7 @@ impl Viewer {
             .filter(|(tip, _)| !tip.lines.is_empty())?;
         let stage = self.stage_size(window);
         let top = crate::ui::workspace::TOP;
-        let at = *at - point(px(self.aside()), px(top));
+        let at = *at - point(px(self.aside() + self.strip()), px(top));
         let mut tip = div().absolute();
         tip = if at.x > stage.width * 0.6 {
             tip.right(stage.width - at.x + px(14.))
@@ -5959,13 +5936,13 @@ impl Render for Viewer {
                     .child(theme::on_page(|| {
                         let view = div().flex().flex_1().min_w_0().min_h_0();
                         let view = view.text_color(theme::text());
-                        match self.page() {
-                            Some(page) => view
-                                .flex_col()
-                                .child(self.behind(page, window, cx))
-                                .children(self.bar_under(page, window, cx)),
-                            None => view.child(self.stage(window, cx)),
-                        }
+                        let strips = self.strip() > 0.;
+                        view.children(strips.then(|| self.plots(cx)).flatten())
+                            .child(match self.page() {
+                                Some(page) => self.behind(page, window, cx),
+                                None => self.stage(window, cx).into_any_element(),
+                            })
+                            .children(strips.then(|| self.report(cx)))
                     }))
                     .children(sidebar),
             )

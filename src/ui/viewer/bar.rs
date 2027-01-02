@@ -1,6 +1,10 @@
-//! The bar under the view, which stays on one row. Where it has too little room it leaves out what is
-//! chosen, which the menus have, and then the icons of the plots, which become a menu.
+//! What is around the plot: the bar under it, and in the analysis a strip of icons at each side of it.
+//!
+//! The bar is about the plot shown, and stays on one row: where it has too little room it leaves out what
+//! is chosen, which the menus have. The strips have the plots the analysis is judged by, at the left, and
+//! the pages about the analysis, at the right. Each has a column of its own, so it covers nothing.
 
+use super::behind::Page;
 use super::grid::{map_icon, JUDGED_BY, LIES, MAKES};
 use super::*;
 
@@ -10,9 +14,10 @@ pub(super) enum Fit {
     Whole,
     /// Without what is chosen.
     Names,
-    /// With a menu of the plots too.
-    Least,
 }
+
+/// How wide the column of a strip is.
+pub(super) const STRIP: f32 = 46.;
 
 /// A pill with a menu: what it is for, and what is chosen.
 pub(super) struct Words {
@@ -39,6 +44,8 @@ struct Plot {
     says: &'static str,
     /// Why it is not to be had.
     why: Option<&'static str>,
+    /// Whether it is made only once it is opened.
+    to_make: bool,
 }
 
 impl Plot {
@@ -120,7 +127,8 @@ impl Viewer {
     pub(super) fn fit(&self, window: &Window, cx: &App) -> Fit {
         // A page puts the panel at the right away for a while, and the bar stays as it was.
         let list = if theme::sidebar() { SIDEBAR } else { 0. };
-        let stage = f32::from(window.viewport_size().width) - self.aside() - list;
+        let whole = f32::from(window.viewport_size().width);
+        let stage = whole - self.aside() - list - 2. * self.strip();
         // What is left of it beside the bar, and in the bar beside the pills.
         let room = stage - 32. - 8.;
         let width = |text: &str| pill_width(text, cx);
@@ -139,12 +147,6 @@ impl Viewer {
                 Fit::Names
             };
         }
-        let Some(info) = &self.info else {
-            return Fit::Whole;
-        };
-        let icons = 27. * self.plots_judged(info).len() as f32;
-        // The line between them too.
-        always += icons + width("Report ▾") + 11.;
         let names = [true, false].map(|groups| self.palette_name(groups, cx));
         let palette = names.into_iter().flatten();
         let palette = palette.map(|name| width(&format!("Palette: {name} ▾")));
@@ -152,10 +154,17 @@ impl Viewer {
         let by = width(&format!("Colour: {} ▾", self.colored_by()));
         if always + by + palette <= room {
             Fit::Whole
-        } else if always + width("Colour ▾") + width("Palette ▾") <= room {
-            Fit::Names
         } else {
-            Fit::Least
+            Fit::Names
+        }
+    }
+
+    /// How wide the strip at each side of the view is. While something runs there is none.
+    pub(super) fn strip(&self) -> f32 {
+        if self.analysing && self.info.is_some() && self.busy.is_none() {
+            STRIP
+        } else {
+            0.
         }
     }
 
@@ -169,6 +178,7 @@ impl Viewer {
             name: view.label().to_string(),
             says: view.tip(),
             why: self.why_not(view),
+            to_make: false,
         });
         let mut maps = Self::maps(info);
         maps.sort_by_key(|(name, _)| !name.contains("pca"));
@@ -186,6 +196,7 @@ impl Viewer {
                 },
                 why: (!there && !make).then_some("Run the analysis first"),
                 map: Some(name),
+                to_make: make,
             }
         });
         plots.chain(maps).collect()
@@ -204,70 +215,113 @@ impl Viewer {
         }
     }
 
-    /// The plots the analysis is judged by: an icon for each, or a menu.
-    pub(super) fn plots(&self, info: &Info, fit: Fit, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let plots = self.plots_judged(info);
-        if fit == Fit::Least {
-            let shown = plots.iter().find(|p| self.is_shown(p));
-            let name = shown.map_or("Plots".into(), |p| clip(&p.name, 12));
-            let says = "Plots of the analysis";
-            let name = format!("{name} ▾");
-            return self.pill_with_menu(
-                Dropdown::Plots,
-                "plots-menu",
-                name,
-                says,
-                cx,
-                |this, cx| {
-                    let line = |plot: Plot| {
-                        let id = SharedString::from(plot.id());
-                        let line = item(id, plot.name.clone(), this.is_shown(&plot))
-                            .child(label(plot.why.unwrap_or(plot.says)));
-                        if plot.why.is_some() {
-                            return line.opacity(0.6).into_any_element();
-                        }
-                        line.on_click(cx.listener(move |this, _, _, cx| {
-                            this.show_judged(plot.view, plot.map.clone(), cx)
-                        }))
-                        .into_any_element()
-                    };
-                    plots.into_iter().map(line).collect()
-                },
-            );
-        }
+    /// The plots the analysis is judged by, at the left of the view.
+    pub(super) fn plots(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let plots = self.plots_judged(self.info.as_ref()?);
         let icons = plots.into_iter().map(|plot| {
-            let (id, shown) = (plot.id(), self.is_shown(&plot));
-            let color = match plot.why {
-                Some(_) => theme::faint(),
-                None if shown => theme::on_ink(),
-                None => theme::muted(),
-            };
-            div()
-                .id(SharedString::from(id.clone()))
-                .debug_selector(move || id)
-                .px(px(5.))
-                .py(px(4.))
-                .rounded(px(5.))
-                .when(shown, |d| d.bg(theme::ink()))
-                .when(!shown && plot.why.is_none(), |d| {
-                    d.cursor_pointer().hover(|s| s.bg(theme::sunken()))
-                })
-                .when(plot.why.is_some(), |d| d.opacity(0.6))
-                .tooltip(named_tip(plot.name, plot.why.unwrap_or(plot.says)))
-                .child(crate::icons::icon(plot.icon, 16., color))
+            let shown = self.is_shown(&plot);
+            let says = plot.why.unwrap_or(plot.says);
+            let button = press(
+                plot.id(),
+                plot.icon,
+                shown,
+                plot.why.is_some(),
+                plot.to_make,
+            );
+            button
+                .tooltip(named_tip(plot.name, says))
                 // Pressing one that is not to be had says why.
                 .when(plot.why.is_none() || plot.map.is_none(), |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         this.show_judged(plot.view, plot.map.clone(), cx)
                     }))
                 })
+                .into_any_element()
         });
+        Some(self.upright("plots", icons.collect()))
+    }
+
+    /// The pages about the analysis, at the right of the view. One that is not there yet has its
+    /// place, so that the others keep theirs.
+    pub(super) fn report(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let icons = Page::REPORT.into_iter().map(|page| {
+            let there = self.has_page(page);
+            let id = format!("view-{}", page.key());
+            let shown = self.page() == Some(page);
+            let says = if there { page.about() } else { page.lacks() };
+            press(id, page.key(), shown, !there, false)
+                .tooltip(named_tip(page.label(), says))
+                .when(there, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.finish_editing(cx);
+                        this.open = None;
+                        this.reading = Some(page);
+                        cx.notify();
+                    }))
+                })
+                .into_any_element()
+        });
+        self.upright("report", icons.collect())
+    }
+
+    /// Icons under each other on a card like that of the bar, in a column beside the view.
+    fn upright(&self, name: &'static str, icons: Vec<gpui::AnyElement>) -> gpui::AnyElement {
+        // A page that is read lies on something darker than the plots do.
+        let behind = match self.page() {
+            Some(page) if !page.is_in_panel() => theme::bar(),
+            _ => theme::page(),
+        };
         div()
-            .debug_selector(|| "plots".into())
+            .flex_none()
+            .w(px(STRIP))
+            .h_full()
             .flex()
-            .flex_wrap()
-            .gap(px(1.))
-            .children(icons)
+            .flex_col()
+            .items_center()
+            .pt(px(ABOVE))
+            .pb(px(10.))
+            .bg(behind)
+            .child(
+                group(Vec::new())
+                    .id(name)
+                    .debug_selector(move || name.into())
+                    .flex_col()
+                    .flex_nowrap()
+                    .justify_start()
+                    // More maps than there is room for are scrolled to.
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(icons),
+            )
             .into_any_element()
     }
+}
+
+/// An icon of a strip: of what is `shown` now, is not to be had (`off`), or is there only once it is pressed
+/// (`to_make`).
+fn press(
+    id: String,
+    icon: &'static str,
+    shown: bool,
+    off: bool,
+    to_make: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let color = match shown {
+        true => theme::on_ink(),
+        false if off || to_make => theme::faint(),
+        false => theme::muted(),
+    };
+    div()
+        .id(SharedString::from(id.clone()))
+        .debug_selector(move || id)
+        .flex_none()
+        .px(px(6.))
+        .py(px(5.))
+        .rounded(px(5.))
+        .when(shown, |d| d.bg(theme::ink()))
+        .when(!shown && !off, |d| {
+            d.cursor_pointer().hover(|s| s.bg(theme::sunken()))
+        })
+        .when(off, |d| d.opacity(0.6))
+        .child(crate::icons::icon(icon, 16., color))
 }

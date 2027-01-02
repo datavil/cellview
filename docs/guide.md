@@ -44,7 +44,7 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
 - **The steps of the analysis** are a list at the left of the Analysis tab: filtering, doublet detection, feature
   selection, dimensionality reduction, neighbours and UMAP, and clustering. Each says how it is set or what came of
   it, and is ticked once it was run. Press one for its settings and for what they are judged by. Change one, and it is
-  marked with those after it that will be run again. The plots are apart from them, as icons in the bar under the view (a menu where that is narrow), and are adjusted at the right as any other. What was done can be read under Report there: the code, the plan, the data, the methods in words and what the last run changed.
+  marked with those after it that will be run again. The plots are apart from them, as icons at the left of the view, and are adjusted at the right as any other. A faded t-SNE is made when you press it. What was done can be read from the icons at the right of the view: the code, the plan, the data, the methods in words and what the last run changed.
 - **Data that are processed already** have no steps to do. If a file comes with a map (UMAP, t-SNE or PCA) and with
   clusters, cell types or a graph of neighbours, the list is replaced by “Already processed” and what was found in the
   file, and you can go on with Downstream analysis. “Process again…” shows the steps, for an analysis of your own.
@@ -71,8 +71,8 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   names, drawn groups, scores and splits. The analysis is kept for it until you run another.
   Variable genes as Seurat, Cell Ranger or Seurat v3 find them, and neighbours
   by Euclidean or cosine distance, to match an analysis made elsewhere. “Reset” puts all settings back, once you changed any.
-  The Cytoplex code is under “Code” in the Analysis tab, below the plots, and shown while it runs. “Notebook” has the same code in cells, one for each step. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
-- **Methods**, below “Code” in the Analysis tab: what the analysis shown did, in words for a paper, with its cutoffs,
+  The Cytoplex code is under “Code” at the right of the Analysis tab, and shown while it runs. “Notebook” has the same code in cells, one for each step. “Plan” says how Cytoplex would run it, and “Data” draws what the data are made of.
+- **Methods**, at the right of the Analysis tab: what the analysis shown did, in words for a paper, with its cutoffs,
   how many cells and genes were left, the settings of each step, what was made since (splits, scores, trajectory, activity)
   and the works to cite. It goes by what was run and not by settings changed since, and lists what only you can add.
 - **Analyse subset**, under the groups: all steps again on the cells of some groups only, from their
@@ -203,7 +203,7 @@ Everything cellview does, in words. For pictures, see the [README](../README.md)
   whole analysis as a Python script or a Jupyter notebook that runs without cellview. The notebook has the
   code of the script in cells, one for each step under its name, and no outputs until you run it. A table
   saved beside either, such as the cells you selected, is needed to run it. To read the steps as cells in
-  the window, choose Notebook under Report.
+  the window, choose Notebook at the right of the analysis.
 
 The files you open are never changed. Close the window whenever you like: at the next start it
 is where it was, with its tabs, plots and settings, and every file you open again has those it

@@ -3,7 +3,8 @@
 ## Unreleased
 
 - **Jupyter notebook**: Save has the whole analysis as a notebook too, with a cell for each step under its name. It is
-  the code of the Python script, runs without cellview and ends with the plot. Notebook under Report shows the steps so.
+  the code of the Python script, runs without cellview and ends with the plot. Notebook, at the right of
+  the analysis, shows the steps so.
 - **Work on .raw**: if a file keeps other genes or values in `.raw`, such as the counts of all genes, press `.raw` under
   its name to analyse those, and X to go back. Each keeps its own analysis.
 - **Processed data are taken as they are**: a file that comes with a map and clusters says “Already processed”, and what
@@ -32,6 +33,9 @@
 - **More to adjust in the quality control plots**: the fill, outline, smoothing, box and quartile lines of cell quality;
   the palette, or one fill, and the boxes and outliers of the highest expressed genes; the two colours of the variable
   genes; the colour, line and numbers of the PCA elbow.
+- **Icons at both sides of the analysis**: its plots at the left, and at the right the code, notebook, plan, data, methods
+  and comparison, which were in the menu Report. The t-SNE is faded until it is made. The bar under the plot has only
+  what belongs to that plot.
 
 ## 0.2.0
 

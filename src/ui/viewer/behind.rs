@@ -1,7 +1,8 @@
 //! What is behind the plots of the analysis: the code its settings write, also as a notebook, how Cytoplex would
 //! run it, what the data are made of, what was done in words for a paper, and the run before. Each is read in a window of its own over the stage.
 //! The steps that choose the cells and the clusters are pages too, drawn by `cells` and `clusters`.
-//! They are opened from the panel, as the questions of `questions` are, and not from the menu of the others.
+//! They are opened from the panel, as the questions of `questions` are, and not from the strip at the right of the
+//! view, which has the others.
 
 use super::*;
 use crate::data::Part;
@@ -24,6 +25,16 @@ impl Page {
         Page::Cells,
         Page::Clusters,
         Page::Questions,
+        Page::Code,
+        Page::Notebook,
+        Page::Plan,
+        Page::Data,
+        Page::Methods,
+        Page::Compare,
+    ];
+
+    /// Those in the strip at the right of the view, in their order.
+    pub(super) const REPORT: [Page; 6] = [
         Page::Code,
         Page::Notebook,
         Page::Plan,
@@ -55,7 +66,7 @@ impl Page {
         Self::ALL.into_iter().find(|p| p.key() == key)
     }
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Page::Cells => "Filtering",
             Page::Clusters => "Clustering",
@@ -69,7 +80,7 @@ impl Page {
         }
     }
 
-    fn about(self) -> &'static str {
+    pub(super) fn about(self) -> &'static str {
         match self {
             Page::Cells => "Which cells to keep",
             Page::Clusters => "How finely to split the cells",
@@ -80,6 +91,15 @@ impl Page {
             Page::Data => "What the data are made of now",
             Page::Methods => "Methods section for a paper",
             Page::Compare => "This run beside the previous one",
+        }
+    }
+
+    /// Why it is not there.
+    pub(super) fn lacks(self) -> &'static str {
+        match self {
+            Page::Compare => "Needs a second run",
+            Page::Methods => "Run the analysis first",
+            _ => "Nothing to show of these data",
         }
     }
 }
@@ -117,57 +137,6 @@ impl Viewer {
     pub(super) fn page(&self) -> Option<Page> {
         self.reading
             .filter(|page| self.analysing && self.busy.is_none() && self.has_page(*page))
-    }
-
-    /// The menu of what is behind the steps, and the one read now.
-    pub(super) fn report(&self, fit: bar::Fit, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let there = |page: &Page| !page.is_in_panel() && self.has_page(*page);
-        let pages: Vec<_> = Page::ALL.into_iter().filter(there).collect();
-        if pages.is_empty() {
-            return None;
-        }
-        let name = match self.page().filter(there) {
-            Some(page) if fit == bar::Fit::Whole => format!("Report: {} ▾", page.label()),
-            _ => "Report ▾".into(),
-        };
-        let says = "Code, methods and more";
-        Some(
-            self.pill_with_menu(Dropdown::Report, "report", name, says, cx, |this, cx| {
-                let line = |page: Page| {
-                    let id = SharedString::from(format!("view-{}", page.key()));
-                    item(id, page.label(), this.page() == Some(page))
-                        .child(label(page.about()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.finish_editing(cx);
-                            this.open = None;
-                            this.reading = Some(page);
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                };
-                pages.into_iter().map(line).collect()
-            }),
-        )
-    }
-
-    /// The bar under a page, which leads back to the plots and on to the other pages.
-    pub(super) fn bar_under(
-        &self,
-        page: Page,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Div> {
-        let info = self.info.clone()?;
-        let fit = self.fit(window, cx);
-        let mut pills = vec![self.plots(&info, fit, cx)];
-        pills.extend(self.report(fit, cx));
-        let behind = if page.is_in_panel() {
-            theme::page()
-        } else {
-            theme::bar()
-        };
-        let bar = div().flex_none().flex().bg(behind);
-        Some(bar.px(px(16.)).pb(px(10.)).pt(px(4.)).child(group(pills)))
     }
 
     pub(super) fn behind(
